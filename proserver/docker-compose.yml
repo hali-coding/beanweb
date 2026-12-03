@@ -1,0 +1,42 @@
+# BeanWeb Pro's server and its database. One compose project per environment
+# (COMPOSE_PROJECT_NAME=beanweb-pro-test / beanweb-pro on sysweb1), configured
+# by a `.env` beside this file that is placed by hand and never committed --
+# see .env.example and deploy/README.md.
+#
+# Never `docker compose down -v`: the volume is every user's desktop.
+services:
+  db:
+    image: postgres:17
+    environment:
+      POSTGRES_USER: beanweb
+      POSTGRES_DB: beanweb
+      POSTGRES_PASSWORD: ${DB_PASSWORD:?set DB_PASSWORD in .env}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -U beanweb -d beanweb']
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    restart: unless-stopped
+    # Deliberately no `ports:`. The database is reachable only from this
+    # project's own network; on a host without a firewall, a published port is
+    # a database on the internet.
+
+  proserver:
+    build: .
+    depends_on:
+      db:
+        condition: service_healthy
+    env_file: .env
+    environment:
+      # Fixed inside the container; PORT in .env picks the *host* port below.
+      PORT: '8090'
+      DATABASE_URL: postgres://beanweb:${DB_PASSWORD}@db:5432/beanweb
+    ports:
+      # Loopback only: nginx is the one client.
+      - '${BIND_ADDR:-127.0.0.1}:${PORT:-8090}:8090'
+    restart: unless-stopped
+
+volumes:
+  pgdata:

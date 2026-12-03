@@ -1,0 +1,29 @@
+name: Deploy BeanWeb Pro server to test
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'proserver/**'
+      - '.github/workflows/deploy-proserver-reusable.yml'
+      - '.github/workflows/deploy-proserver-test.yml'
+  workflow_dispatch:
+
+concurrency:
+  group: deploy-${{ github.workflow }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  deploy:
+    # Off until the hosts are set up by hand (deploy/README.md, BeanWeb Pro):
+    # set the repository variable PRO_DEPLOY_ENABLED=true to turn it on.
+    if: vars.PRO_DEPLOY_ENABLED == 'true' || github.event_name == 'workflow_dispatch'
+    uses: ./.github/workflows/deploy-proserver-reusable.yml
+    with:
+      environment_name: test
+      deploy_path: /var/www/beanweb-proserver-test/
+      compose_project: beanweb-pro-test
+    secrets: inherit

@@ -1,0 +1,176 @@
+/**
+ * Configuration, read from the environment once at startup.
+ *
+ * A pure function of `env` so the tests can build any configuration without
+ * touching `process.env`. Everything that can be wrong is reported at once,
+ * with the variable's name, and the server refuses to start rather than
+ * running half-configured: a sign-in provider missing its secret is a
+ * provider nobody can use, and finding that out from a user is too late.
+ *
+ * Providers are named in `AUTH_PROVIDERS` and configured with variables
+ * prefixed by their id in upper case -- `AUTH_PROVIDERS=okta,kiosk` reads
+ * `AUTH_OKTA_*` and `AUTH_KIOSK_*`. README.md has the full reference.
+ */
+
+const list = (v) =>
+  (v ?? '')
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean)
+
+const bool = (v, fallback) => {
+  if (v === undefined || v === '') return fallback
+  if (/^(1|true|yes|on)$/i.test(v)) return true
+  if (/^(0|false|no|off)$/i.test(v)) return false
+  throw new Error(`expected true or false, got "${v}"`)
+}
+
+const int = (v, fallback) => {
+  if (v === undefined || v === '') return fallback
+  const n = Number(v)
+  if (!Number.isInteger(n) || n < 0) throw new Error(`expected a whole number, got "${v}"`)
+  return n
+}
+
+/** `*` for every app, else a list of app ids. */
+const apps = (v, fallback) => {
+  if (v === undefined || v === '') return fallback
+  return v.trim() === '*' ? '*' : list(v)
+}
+
+const ID = /^[a-z][a-z0-9-]{0,31}$/
+
+export function loadConfig(env = process.env) {
+  const problems = []
+  const read = (name, fn) => {
+    try {
+      return fn(env[name])
+    } catch (e) {
+      problems.push(`${name}: ${e.message}`)
+      return undefined
+    }
+  }
+
+  const publicOrigin = env.PUBLIC_ORIGIN ?? ''
+  let origin
+  try {
+    origin = new URL(publicOrigin)
+    if (origin.origin !== publicOrigin.replace(/\/$/, '')) throw new Error()
+  } catch {
+    problems.push('PUBLIC_ORIGIN: required, the address users open, e.g. https://beanweb-pro.halicode.com')
+  }
+
+  const sessionSecret = env.SESSION_SECRET ?? ''
+  if (sessionSecret.length < 32) problems.push('SESSION_SECRET: required, at least 32 characters')
+
+  if (!env.DATABASE_URL) problems.push('DATABASE_URL: required, e.g. postgres://beanweb:…@db:5432/beanweb')
+
+  const providers = []
+  const ids = list(env.AUTH_PROVIDERS)
+  if (!ids.length) problems.push('AUTH_PROVIDERS: required, e.g. okta or okta,kiosk')
+  for (const id of ids) {
+    if (!ID.test(id)) {
+      problems.push(`AUTH_PROVIDERS: "${id}" is not a valid id (a-z, 0-9, -)`)
+      continue
+    }
+    const P = `AUTH_${id.toUpperCase().replace(/-/g, '_')}_`
+    const get = (name) => env[P + name]
+    const kind = get('KIND') ?? (id === 'kiosk' || id === 'guest' ? 'anonymous' : id === 'local' ? 'local' : '')
+    const common = {
+      id,
+      kind,
+      label: get('LABEL'),
+      /** Signing in is refused unless the user is in one of these groups. */
+      requireGroups: list(get('REQUIRE_GROUPS')),
+    }
+    if (kind === 'oidc') {
+      for (const name of ['ISSUER', 'CLIENT_ID', 'CLIENT_SECRET']) {
+        if (!get(name)) problems.push(`${P}${name}: required for an oidc provider`)
+      }
+      providers.push({
+        ...common,
+        label: common.label ?? `Log in with ${id[0].toUpperCase()}${id.slice(1)}`,
+        issuer: get('ISSUER'),
+        clientId: get('CLIENT_ID'),
+        clientSecret: get('CLIENT_SECRET'),
+        scopes: get('SCOPES') ?? 'openid profile email',
+        groupsClaim: get('GROUPS_CLAIM') ?? 'groups',
+        /** Only for a local development issuer on plain http. */
+        allowInsecure: read(P + 'ALLOW_INSECURE', (v) => bool(v, false)),
+      })
+    } else if (kind === 'anonymous') {
+      providers.push({
+        ...common,
+        label: common.label ?? 'Continue as Guest',
+        username: get('USERNAME') ?? id,
+        displayName: get('DISPLAY_NAME') ?? 'Guest',
+        groups: get('GROUPS') === undefined ? [id] : list(get('GROUPS')),
+        // Off by default: every visitor is the same user, and a public URL
+        // where strangers share one persisted disk is not a default anyone
+        // should get without asking for it.
+        persist: read(P + 'PERSIST', (v) => bool(v, false)),
+      })
+    } else if (kind === 'local') {
+      providers.push({
+        ...common,
+        label: common.label ?? 'Log In',
+        /** Failures in a row before the account refuses every attempt... */
+        maxAttempts: read(P + 'MAX_ATTEMPTS', (v) => int(v, 5)) || 5,
+        /** ...until this long after the last one. */
+        lockMinutes: read(P + 'LOCK_MINUTES', (v) => int(v, 15)),
+        /** Enforced when a password is set (accounts.mjs), not at sign-in. */
+        minPassword: read(P + 'MIN_PASSWORD', (v) => int(v, 10)),
+      })
+    } else {
+      problems.push(`${P}KIND: "${kind || '(unset)'}" -- expected oidc, local or anonymous`)
+    }
+  }
+
+  const config = {
+    port: read('PORT', (v) => int(v, 8090)),
+    host: env.HOST || '0.0.0.0',
+    publicOrigin: origin?.origin ?? '',
+    secureCookies: origin?.protocol === 'https:',
+    sessionSecret,
+    databaseUrl: env.DATABASE_URL,
+    providers,
+    /**
+     * With exactly this provider -- one of kind `anonymous` -- a visitor with
+     * no session is signed in on their first request, and the login screen
+     * never shows. Defaults to the sole provider when it is anonymous.
+     */
+    autoLogin:
+      env.AUTH_AUTO_LOGIN ??
+      (providers.length === 1 && providers[0].kind === 'anonymous' ? providers[0].id : null),
+    sessionHours: read('SESSION_HOURS', (v) => int(v, 12)),
+    idleMinutes: read('SESSION_IDLE_MINUTES', (v) => int(v, 120)),
+    admin: {
+      groups: list(env.ADMIN_GROUPS),
+      /** `provider:subject` pairs, for bootstrapping before any group exists. */
+      subjects: list(env.ADMIN_SUBJECTS),
+    },
+    /** What every signed-in user may do before any group widens it. */
+    defaults: {
+      apps: read('DEFAULT_APPS', (v) => apps(v, '*')),
+      allowInstall: read('DEFAULT_ALLOW_INSTALL', (v) => bool(v, true)),
+      allowFactoryReset: read('DEFAULT_ALLOW_FACTORY_RESET', (v) => bool(v, true)),
+      allowShutdown: read('DEFAULT_ALLOW_SHUTDOWN', (v) => bool(v, true)),
+      startup: env.DEFAULT_STARTUP === undefined ? null : list(env.DEFAULT_STARTUP),
+    },
+    quota: {
+      stateBytes: read('STATE_QUOTA_BYTES', (v) => int(v, 16 * 1024 * 1024)),
+      payloadBytes: read('PAYLOAD_QUOTA_BYTES', (v) => int(v, 64 * 1024 * 1024)),
+    },
+  }
+
+  if (config.autoLogin && !providers.some((p) => p.id === config.autoLogin && p.kind === 'anonymous')) {
+    problems.push(`AUTH_AUTO_LOGIN: "${config.autoLogin}" is not an anonymous provider in AUTH_PROVIDERS`)
+  }
+
+  if (problems.length) {
+    const err = new Error(`BeanWeb Pro is not configured:\n  ${problems.join('\n  ')}`)
+    err.problems = problems
+    throw err
+  }
+  return config
+}

@@ -5,6 +5,9 @@ import { useFs } from '@/store/fs'
 import { usePackages } from '@/store/packages'
 import { DEFAULT_CLOCK, useSettings } from '@/store/settings'
 import { DEFAULT_MODEL } from '@/lib/models'
+import { localBackend, setPayloadBackend, setStorageBackend } from '@/lib/storage'
+import { OPEN_POLICY, setPolicy } from '@/lib/policy'
+import { setSignOutHandler } from '@/lib/session'
 
 /**
  * Both Zustand stores are module singletons, so state written by one test would
@@ -39,6 +42,12 @@ if (!globalThis.ResizeObserver) {
 }
 
 beforeEach(() => {
+  // The editions' seams: the desktop's storage, no policy, no session. A Pro
+  // test installs its own and must not leave it for the next one.
+  setStorageBackend(localBackend)
+  setPayloadBackend(null)
+  setPolicy(OPEN_POLICY)
+  setSignOutHandler(null)
   localStorage.clear()
   useDesktop.setState({
     windows: {},

@@ -2,6 +2,7 @@ import { create } from 'zustand'
 
 import type { InstalledPackage, PackageFiles, PackageManifest } from '@/lib/packages/types'
 import { parseManifest } from '@/lib/packages/manifest'
+import { getPayloadBackend, kv, registerPendingWriter, type PayloadBackend } from '@/lib/storage'
 
 /**
  * What is installed, and what each installed thing is made of.
@@ -37,7 +38,7 @@ interface Record_ {
 
 function readRecord(): Partial<Record_> {
   try {
-    const raw = localStorage.getItem(STORAGE_KEY)
+    const raw = kv.get(STORAGE_KEY)
     return raw ? (JSON.parse(raw) as Partial<Record_>) : {}
   } catch {
     return {}
@@ -80,18 +81,24 @@ export function load(): InstalledPackage[] {
 }
 
 let saveTimer: number | undefined
+let unsaved: InstalledPackage[] | null = null
+
+function writeNow() {
+  clearTimeout(saveTimer)
+  if (!unsaved) return
+  const installed = unsaved
+  unsaved = null
+  kv.set(STORAGE_KEY, JSON.stringify({ installed } satisfies Record_))
+}
 
 function persist(installed: InstalledPackage[]) {
   clearTimeout(saveTimer)
+  unsaved = installed
   // Coalesce a burst of installs into one write, as store/fs.ts does.
-  saveTimer = setTimeout(() => {
-    try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify({ installed } satisfies Record_))
-    } catch {
-      /* Quota or private-mode failure: the session still works in memory. */
-    }
-  }, 250) as unknown as number
+  saveTimer = setTimeout(writeNow, 250) as unknown as number
 }
+
+registerPendingWriter(writeNow)
 
 /* --- payloads, in IndexedDB ---------------------------------------------- */
 
@@ -170,8 +177,7 @@ async function withDb<T>(fn: (db: IDBDatabase) => Promise<T>, fallback: T): Prom
   }
 }
 
-/** Read one package's files. Null when this browser cannot store them. */
-export function readPayload(id: string): Promise<PackageFiles | null> {
+function idbRead(id: string): Promise<PackageFiles | null> {
   return withDb(
     (db) =>
       new Promise<PackageFiles | null>((resolve, reject) => {
@@ -183,8 +189,7 @@ export function readPayload(id: string): Promise<PackageFiles | null> {
   )
 }
 
-/** False when the payload could not be stored, which install must not ignore. */
-export function writePayload(id: string, files: PackageFiles): Promise<boolean> {
+function idbWrite(id: string, files: PackageFiles): Promise<boolean> {
   return withDb(
     (db) =>
       new Promise<boolean>((resolve, reject) => {
@@ -198,7 +203,7 @@ export function writePayload(id: string, files: PackageFiles): Promise<boolean> 
   )
 }
 
-export function deletePayload(id: string): Promise<boolean> {
+function idbDelete(id: string): Promise<boolean> {
   return withDb(
     (db) =>
       new Promise<boolean>((resolve, reject) => {
@@ -211,6 +216,21 @@ export function deletePayload(id: string): Promise<boolean> {
     false,
   )
 }
+
+/* --- where payloads go ---------------------------------------------------- */
+
+/** IndexedDB, unless an edition installed another backend (`lib/storage.ts`). */
+const idbBackend: PayloadBackend = { read: idbRead, write: idbWrite, delete: idbDelete }
+const payloads = (): PayloadBackend => getPayloadBackend() ?? idbBackend
+
+/** Read one package's files. Null when this browser cannot store them. */
+export const readPayload = (id: string): Promise<PackageFiles | null> => payloads().read(id)
+
+/** False when the payload could not be stored, which install must not ignore. */
+export const writePayload = (id: string, files: PackageFiles): Promise<boolean> =>
+  payloads().write(id, files)
+
+export const deletePayload = (id: string): Promise<boolean> => payloads().delete(id)
 
 /* --- the store ----------------------------------------------------------- */
 

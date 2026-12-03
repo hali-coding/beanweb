@@ -24,6 +24,13 @@ on:
         required: false
         type: string
         default: apache
+      edition:
+        description: >-
+          Which BeanWeb to build -- `desktop` (single-user, everything in the
+          browser) or `pro` (multi-user, signs in against proserver/).
+        required: false
+        type: string
+        default: desktop
 
 jobs:
   deploy:
@@ -56,9 +63,17 @@ jobs:
           npm ci
 
       - name: 🔨 Build
+        env:
+          EDITION: ${{ inputs.edition }}
         run: |
-          echo -e "${MAGENTA}🔨 Building the app...${RESET}"
-          npm run build
+          case "$EDITION" in
+            desktop) npm_script=build; out=dist ;;
+            pro)     npm_script=build:pro; out=dist-pro ;;
+            *) echo "unknown edition: $EDITION" >&2; exit 1 ;;
+          esac
+          echo -e "${MAGENTA}🔨 Building the ${EDITION} edition...${RESET}"
+          npm run "$npm_script"
+          echo "OUT_DIR=$out" >> "$GITHUB_ENV"
           echo -e "${GREEN}✅ Build complete!${RESET}"
 
       - name: 🔐 Configure SSH
@@ -80,10 +95,10 @@ jobs:
           REMOTE_USER: ${{ inputs.remote_user }}
           DEPLOY_PATH: ${{ inputs.deploy_path }}
         run: |
-          echo -e "${CYAN}📤 Uploading dist/ to ${SERVER_IP}:${DEPLOY_PATH}...${RESET}"
+          echo -e "${CYAN}📤 Uploading ${OUT_DIR}/ to ${SERVER_IP}:${DEPLOY_PATH}...${RESET}"
           rsync -avz --delete \
             -e "ssh -i ~/.ssh/deploy_key" \
-            dist/ "${REMOTE_USER}@${SERVER_IP}:${DEPLOY_PATH}"
+            "${OUT_DIR}/" "${REMOTE_USER}@${SERVER_IP}:${DEPLOY_PATH}"
           echo -e "${GREEN}✅ Upload complete!${RESET}"
 
       - name: 🧪 Test web server config

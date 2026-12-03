@@ -2,6 +2,7 @@ import { useId, useMemo } from 'react'
 import { PrefsIcon } from '@/lib/icons'
 import { Box, Button, CheckBox, RadioButton } from '@/widgets/controls'
 import { confirmFactoryReset } from '@/lib/disk'
+import { getPolicy, volumeLocation } from '@/lib/policy'
 import { canStartup } from '@/lib/startup'
 import { useFs } from '@/store/fs'
 import { useSettings, type ClockFormat } from '@/store/settings'
@@ -120,19 +121,21 @@ export function Preferences() {
         <dl className="prefs-specs">
           <dt>Volume</dt>
           <dd>
-            {nodeCount} node{nodeCount === 1 ? '' : 's'} in localStorage
+            {nodeCount} node{nodeCount === 1 ? '' : 's'} {volumeLocation()}
           </dd>
           <dt>Mounted at</dt>
           <dd className="b-fixed">beanweb.fs.v1</dd>
         </dl>
-        <div className="prefs-action">
-          <Button onClick={() => void confirmFactoryReset()}>Factory Reset…</Button>
-          <p className="prefs-note">
-            Restores BeanWeb to how it was first switched on: the original
-            disk, no installed apps, and every setting here back to its
-            default. Also offered by <em>About BeanWeb</em>.
-          </p>
-        </div>
+        {getPolicy().allowFactoryReset && (
+          <div className="prefs-action">
+            <Button onClick={() => void confirmFactoryReset()}>Factory Reset…</Button>
+            <p className="prefs-note">
+              Restores BeanWeb to how it was first switched on: the original
+              disk, no installed apps, and every setting here back to its
+              default. Also offered by <em>About BeanWeb</em>.
+            </p>
+          </div>
+        )}
       </Box>
     </div>
   )

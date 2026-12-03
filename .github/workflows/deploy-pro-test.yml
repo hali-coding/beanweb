@@ -1,0 +1,27 @@
+name: Deploy BeanWeb Pro to test
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: deploy-${{ github.workflow }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  deploy:
+    # Off until the hosts are set up by hand (deploy/README.md, BeanWeb Pro):
+    # set the repository variable PRO_DEPLOY_ENABLED=true to turn it on.
+    if: vars.PRO_DEPLOY_ENABLED == 'true' || github.event_name == 'workflow_dispatch'
+    uses: ./.github/workflows/deploy-reusable.yml
+    with:
+      environment_name: test
+      edition: pro
+      deploy_path: /var/www/beanweb-pro-test/
+      remote_user: ci
+      web_server: nginx
+    secrets: inherit

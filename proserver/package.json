@@ -1,0 +1,23 @@
+{
+  "name": "beanweb-proserver",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "description": "BeanWeb Pro's server: sign-in, users and groups, and each user's roaming desktop.",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "start": "node server.mjs",
+    "dev": "node --env-file-if-exists=.env.dev server.mjs",
+    "dev:idp": "node dev/idp.mjs",
+    "test": "node --test test/*.test.mjs"
+  },
+  "dependencies": {
+    "openid-client": "^6.9.1",
+    "pg": "^8.23.1"
+  },
+  "devDependencies": {
+    "oidc-provider": "^9.16.0"
+  }
+}

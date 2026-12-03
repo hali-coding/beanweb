@@ -12,6 +12,7 @@
  * costs nothing.
  */
 
+import { kv } from '@/lib/storage'
 import type { Level, Pack } from './level'
 
 const STORAGE_KEY = 'beanweb.beanchallenge.v1'
@@ -32,7 +33,7 @@ export type Progress = Record<string, PackProgress>
  */
 export function readProgress(): Progress {
   try {
-    const raw = localStorage.getItem(STORAGE_KEY)
+    const raw = kv.get(STORAGE_KEY)
     if (!raw) return {}
     const parsed = JSON.parse(raw) as Record<string, Partial<PackProgress>>
     const out: Progress = {}
@@ -59,11 +60,7 @@ export function readProgress(): Progress {
  * level and then opening the next one would drop the completion.
  */
 function persist(progress: Progress) {
-  try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(progress))
-  } catch {
-    /* Quota or private-mode failure: the session still works in memory. */
-  }
+  kv.set(STORAGE_KEY, JSON.stringify(progress))
 }
 
 function update(packId: string, change: (p: PackProgress) => PackProgress): Progress {
@@ -85,11 +82,7 @@ export function setCurrent(packId: string, levelId: string): Progress {
 
 /** Forget every pack's progress. Used by the factory reset. */
 export function clearProgress() {
-  try {
-    localStorage.removeItem(STORAGE_KEY)
-  } catch {
-    /* Private mode: there was nothing stored to forget. */
-  }
+  kv.remove(STORAGE_KEY)
 }
 
 /** Wipe one pack's record. Used by *Game -> New game*. */

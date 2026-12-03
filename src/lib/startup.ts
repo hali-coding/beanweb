@@ -1,5 +1,6 @@
 import { getApp, launchApp } from '@/apps/registry'
 import { useSettings } from '@/store/settings'
+import { getPolicy } from '@/lib/policy'
 import type { MenuItem } from '@/widgets/Menu'
 
 /**
@@ -45,7 +46,10 @@ export function startupMenuItem(appId: string): MenuItem | null {
  * reinstalling it puts it back, the way a pin behaves.
  */
 export function launchStartupApps(): void {
-  for (const id of useSettings.getState().startup) {
+  // A Pro policy can fix the list for everyone in a group -- a kiosk that
+  // always comes up on the one app it exists for.
+  const list = getPolicy().startup ?? useSettings.getState().startup
+  for (const id of list) {
     if (!canStartup(id)) continue
     if (id === 'tracker') launchApp('tracker', { path: '/boot/home' }, 'home')
     else launchApp(id)

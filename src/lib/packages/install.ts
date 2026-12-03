@@ -1,6 +1,7 @@
 import { registerPackageApp, unregisterPackageApp } from '@/apps/packageApp'
 import { getApp } from '@/apps/registry'
 import { useDesktop } from '@/store/desktop'
+import { getPolicy } from '@/lib/policy'
 import { joinPath, useFs } from '@/store/fs'
 import { deletePayload, usePackages, writePayload } from '@/store/packages'
 import { decodeText, readPackage } from './archive'
@@ -52,6 +53,8 @@ export function stubPath(name: string, id: string): string {
   return joinPath(APPS_DIR, clean || id)
 }
 
+const INSTALL_OFF = 'Installing and removing applications is turned off for your account.'
+
 export interface InstallResult {
   installed?: InstalledPackage
   /** Why nothing was installed. Absent when the user simply cancelled. */
@@ -70,6 +73,14 @@ export async function installPackage(
 ): Promise<InstallResult> {
   const desktop = useDesktop.getState()
   const gen = generation
+
+  // A Pro policy can turn installing off. The server refuses the payload as
+  // well; this is only so the answer comes before the confirmation, not after.
+  if (!getPolicy().allowInstall) {
+    const message = INSTALL_OFF
+    await desktop.showAlert('stop', 'Coffee Shop', message)
+    return { error: message }
+  }
 
   let contents: PackageContents
   try {
@@ -212,6 +223,10 @@ export async function uninstallPackage(id: string): Promise<boolean> {
   const desktop = useDesktop.getState()
   const pkg = usePackages.getState().get(id)
   if (!pkg) return false
+  if (!getPolicy().allowInstall) {
+    await desktop.showAlert('stop', 'Coffee Shop', INSTALL_OFF)
+    return false
+  }
 
   const answer = await desktop.showAlert(
     'stop',

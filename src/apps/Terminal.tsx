@@ -3,6 +3,7 @@ import { TerminalIcon } from '@/lib/icons'
 import { basename, dirname, resolvePath, useFs } from '@/store/fs'
 import { useDesktop } from '@/store/desktop'
 import { exportNode, importFromHost } from '@/lib/transfer'
+import { getPolicy } from '@/lib/policy'
 import { appForFile, launchApp, listApps, registerApp } from './registry'
 import type { AppProps } from './registry'
 import './terminal.css'
@@ -264,7 +265,8 @@ export function Terminal({ windowId, args }: AppProps) {
           break
 
         case 'whoami':
-          emit('baron')
+          // The signed-in user under Pro; the desktop has always had one, Baron.
+          emit(getPolicy().user?.name ?? 'baron')
           break
 
         case 'fortune':

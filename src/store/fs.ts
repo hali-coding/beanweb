@@ -1,4 +1,5 @@
 import { create } from 'zustand'
+import { kv, registerPendingWriter } from '@/lib/storage'
 
 /**
  * A small in-memory filesystem, persisted to localStorage.
@@ -237,7 +238,7 @@ function seed(): Record<string, FsNode> {
 
 function load(): Record<string, FsNode> {
   try {
-    const raw = localStorage.getItem(STORAGE_KEY)
+    const raw = kv.get(STORAGE_KEY)
     if (!raw) return seed()
     const parsed = JSON.parse(raw) as Record<string, FsNode>
     // A missing root means the payload is not one of ours; start clean.
@@ -249,17 +250,25 @@ function load(): Record<string, FsNode> {
 }
 
 let saveTimer: number | undefined
+let unsaved: Record<string, FsNode> | null = null
+
+function writeNow() {
+  clearTimeout(saveTimer)
+  if (!unsaved) return
+  const nodes = unsaved
+  unsaved = null
+  // The backend swallows a quota failure: the session still works in memory.
+  kv.set(STORAGE_KEY, JSON.stringify(nodes))
+}
+
 function persist(nodes: Record<string, FsNode>) {
   clearTimeout(saveTimer)
+  unsaved = nodes
   // Coalesce bursts of edits (e.g. a text editor autosaving) into one write.
-  saveTimer = setTimeout(() => {
-    try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(nodes))
-    } catch {
-      /* Quota or private-mode failure: the session still works in memory. */
-    }
-  }, 250) as unknown as number
+  saveTimer = setTimeout(writeNow, 250) as unknown as number
 }
+
+registerPendingWriter(writeNow)
 
 interface FsStore {
   nodes: Record<string, FsNode>

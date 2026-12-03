@@ -5,8 +5,11 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
+    "dev:pro": "vite --mode pro",
     "build": "tsc -b && vite build",
+    "build:pro": "tsc -b && vite build --mode pro",
     "preview": "vite preview",
+    "preview:pro": "vite preview --mode pro",
     "typecheck": "tsc -b --noEmit",
     "build:pkgs": "node pkgs/build.mjs",
     "test": "vitest run",

@@ -10,7 +10,7 @@ import { useSettings } from '@/store/settings'
 import { exportNode, importFiles, importFromHost } from '@/lib/transfer'
 import { pinMenuItem } from '@/lib/pins'
 import { startupMenuItem } from '@/lib/startup'
-import { appForFile, getApp, launchApp, registerApp } from './registry'
+import { appForFile, getApp, launchApp, registerApp, useApps } from './registry'
 import type { AppProps } from './registry'
 import './tracker.css'
 
@@ -63,10 +63,14 @@ export function Tracker({ windowId, args }: AppProps) {
   const remove = useFs((s) => s.remove)
   const listOf = useFs((s) => s.list)
 
+  // An application stub whose app is not registered is left out of the
+  // listing: under a Pro policy that leaves the app out, /boot/apps should not
+  // offer an icon that opens nothing.
+  const apps = useApps()
   const entries = useMemo(() => {
     void nodes
-    return listOf(path)
-  }, [nodes, listOf, path])
+    return listOf(path).filter((n) => n.kind !== 'app' || !n.appId || apps.some((a) => a.id === n.appId))
+  }, [nodes, listOf, path, apps])
 
   const navigate = useCallback(
     (next: string) => {
