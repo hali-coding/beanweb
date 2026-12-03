@@ -1,1 +1,5 @@
 *.png filter=lfs diff=lfs merge=lfs -text
+
+# Installed on Linux straight from a checkout (deploy/README.md): a CRLF copy
+# of a shell script fails on its first line, and core.autocrlf would make one.
+deploy/backup/* text eol=lf
