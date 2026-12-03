@@ -115,7 +115,11 @@ export function Basic({ windowId, args }: AppProps) {
    * Make sure this program has a screen window, and hand it the keyboard only
    * when the user asked for it by name. A window reopened underneath a running
    * program must not steal the caret out of the listing, so everything but
-   * *Show screen* passes `focus: false` and puts focus back where it was.
+   * *Show screen* passes `focus: false` and puts focus back where it was --
+   * on whichever window was active, which is not always this one. At boot the
+   * startup apps are all launched before any of them mounts, so by the time
+   * this runs a later one (Pulse, say) is in front, and refocusing the listing
+   * would pull BASIC over it against the order the user chose.
    *
    * Held in a ref because `host` must not be rebuilt when it changes: a new
    * host identity would rebuild `run`, and a Run in flight reads the host it
@@ -128,11 +132,13 @@ export function Basic({ windowId, args }: AppProps) {
         if (focus) useDesktop.getState().focusWindow(existing)
         return
       }
+      const before = useDesktop.getState().activeId
       const opened = launchApp('basic-screen', { owner: windowId }, `${session.name} — Screen`)
       session.screenWindow = opened
       if (opened) placeScreen(windowId, opened)
-      // openWindow focuses whatever it opened; the listing is where typing goes.
-      if (!focus) useDesktop.getState().focusWindow(windowId)
+      // openWindow focuses whatever it opened, so hand focus back to the window
+      // that had it -- normally the listing, where typing goes.
+      if (!focus) useDesktop.getState().focusWindow(before ?? windowId)
     },
     [session, windowId],
   )

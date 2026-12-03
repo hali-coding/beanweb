@@ -1,6 +1,6 @@
 import { useCallback, useEffect } from 'react'
 import { Button } from '@/widgets/controls'
-import { launchApp } from '@/apps/registry'
+import { launchStartupApps } from '@/lib/startup'
 import { selectShutdown, useDesktop } from '@/store/desktop'
 import { factoryReset } from '@/lib/disk'
 
@@ -37,8 +37,9 @@ export function Shutdown() {
 
   const onReboot = useCallback(() => {
     reboot()
-    // The same window Desktop opens on a cold start.
-    launchApp('tracker', { path: '/boot/home' }, 'home')
+    // The same windows Desktop opens on a cold start. Read after the reset's
+    // wipe, so a factory reset boots on the default list, not the old one.
+    launchStartupApps()
   }, [reboot])
 
   // Restart never shows the parked window; it boots straight back up. Reset is

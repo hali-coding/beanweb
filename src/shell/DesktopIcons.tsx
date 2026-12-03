@@ -3,6 +3,7 @@ import { useContextMenu, type MenuItem } from '@/widgets/Menu'
 import { CoffeeShopIcon, DiskIcon, FolderIcon, TerminalIcon, TrashIcon } from '@/lib/icons'
 import type { IconProps } from '@/lib/icons'
 import { canPin } from '@/lib/pins'
+import { startupMenuItem } from '@/lib/startup'
 import { launchApp, useApps } from '@/apps/registry'
 import { useDesktop } from '@/store/desktop'
 import { useSettings } from '@/store/settings'
@@ -15,6 +16,9 @@ interface DeskIcon {
   open: () => void | Promise<void>
   /** A folder icon offers a shell in it; the others have nothing to add. */
   cwd?: string
+  /** Set on an icon that opens an application rather than a folder, so its
+   *  menu can offer *Launch at Startup*. */
+  appId?: string
   /** Set on an icon the user pinned; it is what "Remove from Desktop" removes. */
   pinnedApp?: string
   /** Set on the overflow icon: the pins with no room left on the desktop. */
@@ -52,12 +56,14 @@ const FIXED: DeskIcon[] = [
     label: 'Terminal',
     Icon: TerminalIcon,
     open: () => void launchApp('terminal'),
+    appId: 'terminal',
   },
   {
     id: 'coffeeshop',
     label: 'Coffee Shop',
     Icon: CoffeeShopIcon,
     open: () => void launchApp('coffeeshop'),
+    appId: 'coffeeshop',
   },
 ]
 
@@ -152,6 +158,7 @@ export function DesktopIcons() {
           label: app.name,
           Icon: app.icon,
           open: () => void launchApp(appId),
+          appId,
           pinnedApp: appId,
         },
       ]
@@ -169,10 +176,17 @@ export function DesktopIcons() {
 
   const menuFor = useCallback(
     (icon: DeskIcon): MenuItem[] => {
-      const { cwd, pinnedApp, more } = icon
+      const { cwd, appId, pinnedApp, more } = icon
       // The overflow icon's menu is what it holds: opening it and right-clicking
       // it are the same act.
       if (more) return more.map((m) => ({ label: m.label, onSelect: () => void m.open() }))
+      // An application's own settings: whether it opens at boot, and -- for a
+      // pin -- the way back off the desktop. Folders have neither.
+      const boot = appId ? startupMenuItem(appId) : null
+      const own: MenuItem[] = [
+        ...(boot ? [boot] : []),
+        ...(pinnedApp ? [{ label: 'Remove from Desktop', onSelect: () => unpinApp(pinnedApp) }] : []),
+      ]
       return [
         { label: 'Open', onSelect: () => void icon.open() },
         ...(cwd
@@ -181,9 +195,7 @@ export function DesktopIcons() {
               { label: 'Open Terminal here', onSelect: () => void launchApp('terminal', { cwd }) },
             ]
           : []),
-        ...(pinnedApp
-          ? [{ separator: true }, { label: 'Remove from Desktop', onSelect: () => unpinApp(pinnedApp) }]
-          : []),
+        ...(own.length ? [{ separator: true }, ...own] : []),
       ]
     },
     [unpinApp],

@@ -19,6 +19,12 @@
   gap: 4px;
 }
 
+.prefs-startup {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 4px 12px;
+}
+
 .prefs-note {
   margin: 8px 0 0;
   font-size: var(--fs-small);

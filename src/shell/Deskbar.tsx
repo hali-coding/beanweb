@@ -7,6 +7,7 @@ import { useDesktop } from '@/store/desktop'
 import { useSettings } from '@/store/settings'
 import { useViewport } from '@/wm/useViewport'
 import { pinMenuItem } from '@/lib/pins'
+import { startupMenuItem } from '@/lib/startup'
 import { useAppMenuItems } from './appMenu'
 
 /** Ticks once a second, isolated so the rest of the Deskbar never re-renders. */
@@ -119,6 +120,7 @@ export function Deskbar() {
               onClick={() => onAppClick(win.id, win.minimized)}
               onContextMenu={(e) => {
                 const pin = pinMenuItem(win.appId)
+                const boot = startupMenuItem(win.appId)
                 context.open(e, [
                   {
                     label: win.minimized ? 'Show' : 'Hide',
@@ -127,6 +129,7 @@ export function Deskbar() {
                   // A running app is the one someone just reached for, which
                   // makes its entry the natural place to keep it.
                   ...(pin ? [pin] : []),
+                  ...(boot ? [boot] : []),
                   { separator: true },
                   // Through requestClose, so an app holding unsaved work still
                   // gets to ask -- the rule the whole desktop closes windows by.

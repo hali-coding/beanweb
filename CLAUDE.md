@@ -150,8 +150,11 @@ wording comes from. Restart skips the parked window and boots straight back up.
   bevels cannot drift from every other window; only the R5-bold tab title and
   the static centred position are its own.
 - `reboot()` clears windows, alerts and panels but **not** `fs` — a reboot keeps
-  the disk. Relaunching the boot Tracker is left to the component, because
-  `registry.ts` imports the store and the store must not import it back. It
+  the disk. Relaunching the startup apps is left to the component
+  (`launchStartupApps()`, the same call `Desktop` makes on a cold start),
+  because `registry.ts` imports the store and the store must not import it
+  back. After a factory reset it reads the list *after* the wipe, so the reset
+  desktop boots on the default home Tracker rather than the old list. It
   also bumps `boots`, which `Desktop` keys `DesktopIcons` on, so a dragged icon
   goes back to the column after any reboot as it would after a reload.
 - **Factory Reset is a third mode, `'reset'`**: Restart with the wipe at the
@@ -941,14 +944,16 @@ element**. Everything above them — metrics, the `--z-*` ladder, and
   it leaks between tests, and to `DEFAULTS` in `store/settings.ts`, or it will
   not compile — which is what puts it in the factory reset. Besides the theme, clock, model and key, the record
   holds `trackerView` (icon or list, one choice for every Tracker window,
-  which reads it rather than keeping a copy) and `pinned` (see the desktop
-  icon column under Conventions).
+  which reads it rather than keeping a copy), `pinned` (see the desktop
+  icon column under Conventions) and `startup` (see *Launch at Startup*,
+  beside it).
 
 ## Preferences
 
 `apps/Preferences.tsx` is the settings panel: an **Appearance** box holding the
-light/dark radios, a **Clock** box holding the 12/24-hour radios, and a **Disk**
-box holding the node count and *Factory Reset…*.
+light/dark radios, a **Clock** box holding the 12/24-hour radios, a **Startup**
+box with a checkbox per Be-menu app, and a **Disk** box holding the node count
+and *Factory Reset…*.
 R5 kept one preflet per setting in a Preferences folder; there is not enough
 here for a folder, so this is one panel of labelled `Box`es — the shape a
 preflet had, with more than one box in it.
@@ -1213,6 +1218,17 @@ because the project has no backend to proxy through.
   because the icon layer is `pointer-events: none` so the desktop under it
   keeps its clicks, and `.b-desktop` clips.
   Dragged positions are still per-session.
+- **Launch at Startup is the pins' sibling.** `settings.startup` is the list of
+  app ids the desktop opens on boot and on every reboot, in list order so the
+  last is in front; `lib/startup.ts` is its one rule (any app that is not
+  hidden -- Terminal and Coffee Shop included, since opening one is not
+  drawing it twice) and its one menu item, a checked *Launch at Startup*
+  offered on an app in Tracker, a Deskbar entry, an app's desktop icon and as
+  a checklist in Preferences. It defaults to `['tracker']`, which opens on
+  home as every boot always did. **Missing is not empty**: a record without
+  the field boots on that default, while `[]` is someone who unticked
+  everything and gets a bare desktop. An id that no longer resolves is kept
+  and skipped, as a pin is.
 - **A desktop icon's label wraps to two lines; it does not ellipsise.**
   `Coffee Shop` on one 72px line came out `Coffee S…`, which reads as a
   different name. The clamp is two lines because the pitch is fixed, and a

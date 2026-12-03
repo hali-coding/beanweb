@@ -59,6 +59,7 @@ beforeEach(() => {
     clock: DEFAULT_CLOCK,
     trackerView: 'icon',
     pinned: [],
+    startup: ['tracker'],
   })
   usePackages.setState({ installed: [] })
   document.documentElement.removeAttribute('data-theme')
