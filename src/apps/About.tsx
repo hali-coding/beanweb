@@ -1,6 +1,6 @@
 import { AboutIcon, LeafIcon } from '@/lib/icons'
 import { Button } from '@/widgets/controls'
-import { confirmResetDisk } from '@/lib/disk'
+import { confirmFactoryReset } from '@/lib/disk'
 import { useDesktop } from '@/store/desktop'
 import { useFs } from '@/store/fs'
 import { registerApp } from './registry'
@@ -55,7 +55,7 @@ export function About({ windowId }: AppProps) {
       </p>
 
       <div className="about-buttons">
-        <Button onClick={() => void confirmResetDisk()}>Reset disk…</Button>
+        <Button onClick={() => void confirmFactoryReset()}>Factory Reset…</Button>
         <span className="b-spacer" />
         <Button isDefault onClick={() => void requestClose(windowId)}>
           OK

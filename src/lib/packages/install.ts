@@ -69,6 +69,7 @@ export async function installPackage(
   sourceId: string,
 ): Promise<InstallResult> {
   const desktop = useDesktop.getState()
+  const gen = generation
 
   let contents: PackageContents
   try {
@@ -118,7 +119,7 @@ export async function installPackage(
     ['Cancel', existing ? 'Replace' : 'Install'],
     1,
   )
-  if (answer !== 1) return {}
+  if (answer !== 1 || gen !== generation) return {}
 
   const iconBytes = manifest.icon ? files[manifest.icon] : undefined
   const iconSvg =
@@ -136,22 +137,66 @@ export async function installPackage(
    * The payload first. If it cannot be stored there is nothing to run, and
    * recording it as installed anyway would leave a menu entry that opens an
    * empty window for the rest of the profile's life.
+   *
+   * Tracked in `committing` so a factory reset can wait for it: until it
+   * settles this package is in no list the wipe can see.
    */
-  if (!(await writePayload(manifest.id, files))) {
-    const message = 'This browser cannot store package files, so nothing was installed.'
-    await desktop.showAlert('stop', 'Coffee Shop', message)
-    return { error: message }
-  }
+  const commit = (async (): Promise<InstallResult | null> => {
+    const stored = await writePayload(manifest.id, files)
+    if (gen !== generation) {
+      if (stored) await deletePayload(manifest.id)
+      return {}
+    }
+    if (!stored) return null
 
-  if (existing) unregisterPackageApp(manifest.id)
-  usePackages.getState().put(pkg)
-  registerPackageApp(pkg)
+    // Synchronous from here on, so nothing can be cancelled halfway through.
+    if (existing) unregisterPackageApp(manifest.id)
+    usePackages.getState().put(pkg)
+    registerPackageApp(pkg)
 
-  const fs = useFs.getState()
-  const stub = stubPath(manifest.name, manifest.id)
-  if (!fs.exists(stub)) fs.mkapp(stub, manifest.id)
+    const fs = useFs.getState()
+    const stub = stubPath(manifest.name, manifest.id)
+    if (!fs.exists(stub)) fs.mkapp(stub, manifest.id)
 
-  return { installed: pkg }
+    return { installed: pkg }
+  })()
+  committing.add(commit)
+  const result = await commit.finally(() => committing.delete(commit))
+  if (result) return result
+
+  const message = 'This browser cannot store package files, so nothing was installed.'
+  await desktop.showAlert('stop', 'Coffee Shop', message)
+  return { error: message }
+}
+
+/**
+ * Bumped by `cancelInstalls`. An install records the value it started under
+ * and commits nothing once it has moved.
+ */
+let generation = 0
+
+/** Installs past their confirmation, between writing the payload and recording it. */
+const committing = new Set<Promise<unknown>>()
+
+/**
+ * Abandon every install in flight, for the factory reset.
+ *
+ * An install the user has already approved is invisible to the wipe while its
+ * payload is being written -- it is in neither the index nor the registry yet
+ * -- and closing Coffee Shop does not stop it. Left alone it would finish
+ * after the wipe and register itself, stub and all, on the freshly reset
+ * desktop. So: bump the generation, which makes every install that has not
+ * yet committed back out (deleting a payload it wrote, since a reset is taking
+ * everything anyway), and wait for the ones mid-write to do so. Once this
+ * resolves, `usePackages` lists every package there will be.
+ *
+ * An install still waiting on its confirmation is not waited for -- the
+ * reboot drops that alert, so it may never answer -- but it checks the
+ * generation when it does, and commits nothing.
+ */
+export async function cancelInstalls(): Promise<void> {
+  generation++
+  await Promise.allSettled([...committing])
 }
 
 /**
@@ -188,6 +233,19 @@ export async function uninstallPackage(id: string): Promise<boolean> {
     if (useDesktop.getState().windows[winId]) return false
   }
 
+  await removePackage(id)
+  return true
+}
+
+/**
+ * The removal itself, with no prompt and no windows closed -- the caller has
+ * already done both. `uninstallPackage` asks about one package; the factory
+ * reset asks once about all of them and quits every window first.
+ */
+export async function removePackage(id: string): Promise<void> {
+  const pkg = usePackages.getState().get(id)
+  if (!pkg) return
+
   unregisterPackageApp(id)
   usePackages.getState().drop(id)
   await deletePayload(id)
@@ -195,8 +253,6 @@ export async function uninstallPackage(id: string): Promise<boolean> {
   const fs = useFs.getState()
   const stub = stubPath(pkg.manifest.name, id)
   if (fs.nodes[stub]?.appId === id) fs.remove(stub)
-
-  return true
 }
 
 /**

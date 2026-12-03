@@ -104,6 +104,7 @@ Verified to print:
 | `key <sel> <Key>` | e.g. `key .term-input Enter` |
 | `text <sel>` / `count <sel>` | read the DOM |
 | `eval <js>` | run JS in the page, print the JSON result |
+| `viewport <w> <h>` | resize the page, e.g. `viewport 320 480` for the narrow layout (starts at 1280x820) |
 | `ss [name]` | screenshot into `shots/` |
 | `sleep <ms>` | wait |
 | `errors` | console errors and failed requests seen so far |

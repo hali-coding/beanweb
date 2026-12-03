@@ -461,4 +461,5 @@ registerApp({
   minW: 320,
   minH: 400,
   singleton: true,
+  category: 'game',
 })

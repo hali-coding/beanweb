@@ -6,12 +6,12 @@ import { FolderIcon, TextFileIcon, AppIcon, TrackerIcon } from '@/lib/icons'
 import type { FsNode } from '@/store/fs'
 import { basename, dirname, joinPath, useFs } from '@/store/fs'
 import { useDesktop } from '@/store/desktop'
+import { useSettings } from '@/store/settings'
 import { exportNode, importFiles, importFromHost } from '@/lib/transfer'
+import { pinMenuItem } from '@/lib/pins'
 import { appForFile, getApp, launchApp, registerApp } from './registry'
 import type { AppProps } from './registry'
 import './tracker.css'
-
-type ViewMode = 'icon' | 'list'
 
 function iconFor(node: FsNode, size: number) {
   if (node.kind === 'dir') return <FolderIcon size={size} />
@@ -40,7 +40,10 @@ function sizeOf(node: FsNode) {
 
 export function Tracker({ windowId, args }: AppProps) {
   const [path, setPath] = useState(args?.path ?? '/boot/home')
-  const [mode, setMode] = useState<ViewMode>('icon')
+  // A view over the setting, never a copy of it: the choice outlives the
+  // window and the session, and every open Tracker follows it together.
+  const mode = useSettings((s) => s.trackerView)
+  const setMode = useSettings((s) => s.setTrackerView)
   const [selected, setSelected] = useState<string | null>(null)
   const [dropping, setDropping] = useState(false)
   const context = useContextMenu()
@@ -161,22 +164,28 @@ export function Tracker({ windowId, args }: AppProps) {
   // uses, so an action cannot behave differently depending on how it was
   // reached -- the reason `lib/disk.ts` owns its own confirmation too.
   const menuForNode = useCallback(
-    (node: FsNode): MenuItem[] => [
-      { label: 'Open', onSelect: () => openNode(node) },
-      ...(node.kind === 'dir'
-        ? [
-            {
-              label: 'Open Terminal here',
-              onSelect: () => launchApp('terminal', { cwd: node.path }),
-            },
-          ]
-        : []),
-      ...(node.kind === 'text'
-        ? [{ label: 'Export…', onSelect: () => exportNode(node.path) }]
-        : []),
-      { separator: true },
-      { label: 'Move to Trash', onSelect: () => void trashNode(node.path) },
-    ],
+    (node: FsNode): MenuItem[] => {
+      // An application can be pinned to the desktop -- R5's "make a link on
+      // the desktop", minus the link file.
+      const pin = node.kind === 'app' && node.appId ? pinMenuItem(node.appId) : null
+      return [
+        { label: 'Open', onSelect: () => openNode(node) },
+        ...(pin ? [pin] : []),
+        ...(node.kind === 'dir'
+          ? [
+              {
+                label: 'Open Terminal here',
+                onSelect: () => launchApp('terminal', { cwd: node.path }),
+              },
+            ]
+          : []),
+        ...(node.kind === 'text'
+          ? [{ label: 'Export…', onSelect: () => exportNode(node.path) }]
+          : []),
+        { separator: true },
+        { label: 'Move to Trash', onSelect: () => void trashNode(node.path) },
+      ]
+    },
     [openNode, trashNode],
   )
 
@@ -191,7 +200,7 @@ export function Tracker({ windowId, args }: AppProps) {
       { label: 'Icon view', checked: mode === 'icon', onSelect: () => setMode('icon') },
       { label: 'List view', checked: mode === 'list', onSelect: () => setMode('list') },
     ],
-    [atRoot, mode, navigate, newFolder, path],
+    [atRoot, mode, navigate, newFolder, path, setMode],
   )
 
   // Right-clicking an item selects it first: every item action reads
@@ -253,7 +262,7 @@ export function Tracker({ windowId, args }: AppProps) {
         ],
       },
     ],
-    [atRoot, requestClose, trashNode, exportable, mode, navigate, newFolder, nodes, openNode, path, selected, windowId],
+    [atRoot, requestClose, trashNode, exportable, mode, navigate, newFolder, nodes, openNode, path, selected, setMode, windowId],
   )
 
   return (

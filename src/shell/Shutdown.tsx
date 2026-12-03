@@ -2,6 +2,7 @@ import { useCallback, useEffect } from 'react'
 import { Button } from '@/widgets/controls'
 import { launchApp } from '@/apps/registry'
 import { selectShutdown, useDesktop } from '@/store/desktop'
+import { factoryReset } from '@/lib/disk'
 
 /** Milliseconds between two windows being asked to quit. */
 const STEP_MS = 320
@@ -40,11 +41,20 @@ export function Shutdown() {
     launchApp('tracker', { path: '/boot/home' }, 'home')
   }, [reboot])
 
-  // Restart never shows the parked window; it boots straight back up.
+  // Restart never shows the parked window; it boots straight back up. Reset is
+  // a restart with the wipe in between, run only now that every window has
+  // quit -- and awaited, because removing a package's payload is async.
   useEffect(() => {
-    if (phase !== 'down' || mode !== 'restart') return
-    const timer = setTimeout(onReboot, STEP_MS)
-    return () => clearTimeout(timer)
+    if (phase !== 'down' || mode === 'shutdown') return
+    let cancelled = false
+    const timer = setTimeout(async () => {
+      if (mode === 'reset') await factoryReset()
+      if (!cancelled) onReboot()
+    }, STEP_MS)
+    return () => {
+      cancelled = true
+      clearTimeout(timer)
+    }
   }, [phase, mode, onReboot])
 
   /*
@@ -70,15 +80,29 @@ export function Shutdown() {
 
   if (!shutdown) return null
 
+  // Only Shut Down parks. Restart and Reset reach 'down' too, but boot again a
+  // step later, so they keep their own title and a status line until then
+  // rather than flashing "safe to turn off" at someone who is not.
   const down = shutdown.phase === 'down'
-  const title = down
-    ? 'System is Shut Down'
-    : shutdown.mode === 'restart'
-      ? 'Restarting'
-      : 'Shutting Down'
+  const parked = down && shutdown.mode === 'shutdown'
+  const title =
+    shutdown.mode === 'reset'
+      ? 'Factory Reset'
+      : shutdown.mode === 'restart'
+        ? 'Restarting'
+        : parked
+          ? 'System is Shut Down'
+          : 'Shutting Down'
+  const status = shutdown.quitting
+    ? `Quitting ${shutdown.quitting}…`
+    : !down
+      ? 'Asking applications to quit…'
+      : shutdown.mode === 'reset'
+        ? 'Restoring factory defaults…'
+        : 'Starting up…'
 
   return (
-    <div className={down ? 'b-shutdown b-shutdown--down' : 'b-shutdown'}>
+    <div className={parked ? 'b-shutdown b-shutdown--down' : 'b-shutdown'}>
       <div
         className="b-window b-window--active b-window--front b-shutdown-window"
         role="dialog"
@@ -97,7 +121,7 @@ export function Shutdown() {
               {/* R5 alerts keep a blank column where the icon would sit. */}
               <div className="b-shutdown-gutter" />
               <div className="b-shutdown-main">
-                {down ? (
+                {parked ? (
                   <>
                     <p className="b-shutdown-text">
                       It is now safe to turn off your browser tab.
@@ -110,9 +134,7 @@ export function Shutdown() {
                   </>
                 ) : (
                   <p className="b-shutdown-text" role="status" aria-live="polite">
-                    {shutdown.quitting
-                      ? `Quitting ${shutdown.quitting}…`
-                      : 'Asking applications to quit…'}
+                    {status}
                   </p>
                 )}
               </div>

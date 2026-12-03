@@ -20,6 +20,7 @@
  *   text <selector>       print textContent
  *   count <selector>      print how many match
  *   eval <js>             run in the page, print the result
+ *   viewport <w> <h>      resize the page (starts at 1280x820)
  *   ss [name]             screenshot -> .claude/skills/run-beanweb/shots/
  *   sleep <ms>
  *   quit
@@ -251,6 +252,12 @@ async function repl() {
         case 'count': console.log(await page.locator(arg).count()); break
         case 'eval': console.log(JSON.stringify(await page.evaluate(arg))); break
         case 'ss': await shot(page, arg || `shot-${Date.now()}`); break
+        case 'viewport': {
+          const [w, h] = arg.split(/\s+/).map(Number)
+          await page.setViewportSize({ width: w, height: h })
+          console.log(`viewport ${w}x${h}`)
+          break
+        }
         case 'sleep': await page.waitForTimeout(Number(arg) || 200); break
         case 'errors': console.log(errors.length ? errors.join('\n') : '(none)'); break
         case 'quit': rl.close(); break

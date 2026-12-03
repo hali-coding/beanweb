@@ -83,6 +83,15 @@ export function setCurrent(packId: string, levelId: string): Progress {
   return update(packId, (p) => ({ ...p, current: levelId }))
 }
 
+/** Forget every pack's progress. Used by the factory reset. */
+export function clearProgress() {
+  try {
+    localStorage.removeItem(STORAGE_KEY)
+  } catch {
+    /* Private mode: there was nothing stored to forget. */
+  }
+}
+
 /** Wipe one pack's record. Used by *Game -> New game*. */
 export function resetPack(packId: string): Progress {
   return update(packId, () => ({ completed: [], current: '' }))

@@ -1,7 +1,7 @@
 import { useId } from 'react'
 import { PrefsIcon } from '@/lib/icons'
 import { Box, Button, RadioButton } from '@/widgets/controls'
-import { confirmResetDisk } from '@/lib/disk'
+import { confirmFactoryReset } from '@/lib/disk'
 import { useFs } from '@/store/fs'
 import { useSettings, type ClockFormat } from '@/store/settings'
 import { registerApp } from './registry'
@@ -101,10 +101,11 @@ export function Preferences() {
           <dd className="b-fixed">beanweb.fs.v1</dd>
         </dl>
         <div className="prefs-action">
-          <Button onClick={() => void confirmResetDisk()}>Reset disk…</Button>
+          <Button onClick={() => void confirmFactoryReset()}>Factory Reset…</Button>
           <p className="prefs-note">
-            Discards every file you have created or edited and restores the
-            original contents. Also offered by <em>About BeanWeb</em>.
+            Restores BeanWeb to how it was first switched on: the original
+            disk, no installed apps, and every setting here back to its
+            default. Also offered by <em>About BeanWeb</em>.
           </p>
         </div>
       </Box>
@@ -122,4 +123,5 @@ registerApp({
   minW: 300,
   minH: 260,
   singleton: true,
+  category: 'system',
 })

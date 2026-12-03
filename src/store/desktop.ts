@@ -49,6 +49,10 @@ interface DesktopStore {
   keyPrompts: KeyPromptState[]
   /** Non-null once Shut Down or Restart is under way. */
   shutdown: ShutdownState | null
+  /** Bumped by every reboot. Session-only state outside the store -- the
+   *  desktop icons' dragged positions -- keys on it to start over, the way it
+   *  would after a reload. */
+  boots: number
 
   openWindow: (opts: OpenOptions) => WindowId
   /** Ask the window's close guard first; use this for anything user-initiated. */
@@ -107,6 +111,7 @@ export const useDesktop = create<DesktopStore>((set, get) => ({
   savePanels: [],
   keyPrompts: [],
   shutdown: null,
+  boots: 0,
 
   openWindow: (opts) => {
     if (opts.singleton) {
@@ -284,12 +289,32 @@ export const useDesktop = create<DesktopStore>((set, get) => ({
 
   beginShutdown: async (mode) => {
     if (get().shutdown) return false
-    const label = mode === 'restart' ? 'Restart' : 'Shut Down'
     const open = get().order.length
 
-    // R5 only stopped to ask when something was still running; an empty desktop
-    // goes straight down.
-    if (open > 0) {
+    if (mode === 'reset') {
+      // Always asks, even on an empty desktop: going down is cheap to undo,
+      // and this is not. One alert names everything that is lost.
+      const answer = await get().showAlert(
+        'stop',
+        'Factory Reset',
+        'BeanWeb will be restored to how it was first switched on:\n\n' +
+          '  \u2022 every file you created or edited is discarded\n' +
+          '  \u2022 every app installed from Coffee Shop is removed\n' +
+          '  \u2022 theme, clock, Tracker view and desktop pins are reset\n' +
+          '  \u2022 the Claude API key and model choice are forgotten\n' +
+          '  \u2022 Bean Challenge progress is cleared\n\n' +
+          (open > 0
+            ? 'Open applications are asked to quit first, and one holding unsaved work can stop this.\n\n'
+            : '') +
+          'This cannot be undone.',
+        ['Cancel', 'Reset'],
+        0,
+      )
+      if (answer !== 1 || get().shutdown) return false
+    } else if (open > 0) {
+      // R5 only stopped to ask when something was still running; an empty
+      // desktop goes straight down.
+      const label = mode === 'restart' ? 'Restart' : 'Shut Down'
       const answer = await get().showAlert(
         'warn',
         label,
@@ -357,6 +382,7 @@ export const useDesktop = create<DesktopStore>((set, get) => ({
     closing.clear()
     quitting = false
     set({
+      boots: get().boots + 1,
       windows: {},
       order: [],
       activeId: null,

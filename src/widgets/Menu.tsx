@@ -125,13 +125,19 @@ export function useContextMenu() {
     setState({ items, anchor: new DOMRect(e.clientX, e.clientY, 0, 0) })
   }, [])
 
+  /** The same menu at a point, for an opener that is not a right-click. */
+  const openAt = useCallback((x: number, y: number, items: MenuItem[]) => {
+    if (items.length === 0) return
+    setState({ items, anchor: new DOMRect(x, y, 0, 0) })
+  }, [])
+
   const close = useCallback(() => setState(null), [])
 
   const menu = state ? (
     <MenuPanel items={state.items} anchor={state.anchor} onClose={close} />
   ) : null
 
-  return { open, close, menu }
+  return { open, openAt, close, menu }
 }
 
 /** A window's menu bar. Once open, hovering a sibling title switches menus. */
