@@ -799,7 +799,10 @@ window because installing was already one function neither app owned
   icon, name, and one dim line of version, size and date, because by then the
   question is *which one*, not *what is it*. Both were one table of 16px
   glyphs once, which served neither. Every icon in both panes goes through
-  `packageIcon`, never a generic glyph and never raw markup.
+  `packageIcon`, never a generic glyph and never raw markup. `packageIcon`
+  rewrites the root `<svg>` to `100%` of its box (turning fixed dimensions
+  into a `viewBox` first), so a `width="128"` icon cannot spill out of a 32px
+  desktop glyph or a 16px menu row wherever it is drawn.
 - **The artwork is sized by its frame, not by the SVG.** `packageIcon` wraps
   a package's markup in a fixed-size span but cannot reach inside it, so a
   32-unit icon would paint 32px in a 48px card; the `-art` boxes stretch the
@@ -1204,7 +1207,11 @@ because the project has no backend to proxy through.
   `useApps()`, with only dragged positions held as state: an uninstalled
   package's pin is kept but not drawn, and reappears if it is reinstalled. A
   column that would run off the foot of the screen wraps to a second one,
-  and Trash stays at the foot of the first.
+  and Trash stays at the foot of the first. Pins that would run off the
+  *right* edge fold into one *N more* icon in the last free slot, whose
+  double-click, tap or right-click lists them -- not a scrolling layer,
+  because the icon layer is `pointer-events: none` so the desktop under it
+  keeps its clicks, and `.b-desktop` clips.
   Dragged positions are still per-session.
 - **A desktop icon's label wraps to two lines; it does not ellipsise.**
   `Coffee Shop` on one 72px line came out `Coffee S…`, which reads as a

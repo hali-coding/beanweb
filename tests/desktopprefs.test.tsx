@@ -142,6 +142,46 @@ describe('pinning an application to the desktop', () => {
     expect(where('StyledEdit')).toEqual([96, 16 + (overflow - 1) * 76])
   })
 
+  it('folds the pins that do not fit across a narrow screen into one icon', async () => {
+    // 240px holds two columns of five rows: four fixed icons, Trash, and room
+    // for four more before the last free slot has to hold the rest.
+    const size = { innerWidth: window.innerWidth, innerHeight: window.innerHeight }
+    const resize = (w: number, h: number) => {
+      Object.defineProperty(window, 'innerWidth', { configurable: true, value: w })
+      Object.defineProperty(window, 'innerHeight', { configurable: true, value: h })
+      fireEvent(window, new Event('resize'))
+    }
+    const pins = ['pulse', 'draw', 'tetris', 'basic', 'claude', 'styledit']
+    act(() => useSettings.setState({ pinned: pins }))
+    render(<Desktop />)
+    await waitFor(() => expect(deskLabels()).toHaveLength(11))
+
+    try {
+      resize(240, 480)
+      await waitFor(() => expect(deskLabels()).toContain('2 more'))
+      expect(deskLabels()).not.toContain('Claude')
+      expect(deskLabels()).not.toContain('StyledEdit')
+      // Every icon, the folded one included, lies wholly on the screen.
+      for (const icon of $$('.b-desktop-icon')) {
+        const x = Number(icon.style.transform.match(/(\d+)px/)![1])
+        expect(x + 72).toBeLessThanOrEqual(240)
+      }
+
+      // Opening it lists what it holds, and each entry launches.
+      const before = windowCount()
+      fireEvent.doubleClick(byText('.b-desktop-icon', '2 more')!)
+      await waitFor(() => expect($('.b-menu')).toBeTruthy())
+      expect(labels()).toEqual(['Claude', 'StyledEdit'])
+      fireEvent.click(byText('.b-menu-item', 'StyledEdit')!)
+      await waitFor(() => expect(windowCount()).toBe(before + 1))
+    } finally {
+      resize(size.innerWidth, size.innerHeight)
+    }
+    // And with the room back, they unfold.
+    await waitFor(() => expect(deskLabels()).toContain('StyledEdit'))
+    expect(deskLabels()).not.toContain('2 more')
+  })
+
   it('keeps the pins across a reload, deduped and validated', async () => {
     useSettings.getState().pinApp('draw')
     useSettings.getState().pinApp('draw')

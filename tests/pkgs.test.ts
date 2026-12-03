@@ -4,6 +4,9 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 
+import { createElement } from 'react'
+import { renderToStaticMarkup } from 'react-dom/server'
+
 import { packageIcon } from '@/apps/packageApp'
 import { AppIcon } from '@/lib/icons'
 import { readPackage } from '@/lib/packages/archive'
@@ -162,5 +165,30 @@ describe('pkgs/build.mjs init', () => {
   it('refuses a directory name that is not one', () => {
     expect(() => init('Bean Paint', '--into', tmp)).toThrow()
     expect(() => init('../escape', '--into', tmp)).toThrow()
+  })
+})
+
+describe('a package icon', () => {
+  it('sizes an icon to its box, whatever size the file says', () => {
+    // A 128px icon must not spill out of a 32px desktop glyph or a 16px row.
+    const draw = (svg: string) => {
+      const Icon = packageIcon(svg)
+      const host = document.createElement('div')
+      host.innerHTML = renderToStaticMarkup(createElement(Icon, { size: 32 }))
+      return host.querySelector('svg')!
+    }
+    const fixed = draw('<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128px"><rect width="128" height="128"/></svg>')
+    expect(fixed.getAttribute('width')).toBe('100%')
+    expect(fixed.getAttribute('height')).toBe('100%')
+    // Scaled down rather than cropped to its top-left corner.
+    expect(fixed.getAttribute('viewBox')).toBe('0 0 128 128')
+
+    const own = draw('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" width="64" height="64"/>')
+    expect(own.getAttribute('viewBox')).toBe('0 0 32 32')
+    expect(own.getAttribute('width')).toBe('100%')
+
+    // A relative size says nothing about the drawing's coordinates.
+    const relative = draw('<svg xmlns="http://www.w3.org/2000/svg" width="50%" height="50%"/>')
+    expect(relative.hasAttribute('viewBox')).toBe(false)
   })
 })

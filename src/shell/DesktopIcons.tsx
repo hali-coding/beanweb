@@ -17,6 +17,8 @@ interface DeskIcon {
   cwd?: string
   /** Set on an icon the user pinned; it is what "Remove from Desktop" removes. */
   pinnedApp?: string
+  /** Set on the overflow icon: the pins with no room left on the desktop. */
+  more?: DeskIcon[]
 }
 
 interface Point {
@@ -64,13 +66,16 @@ const TRASH: DeskIcon = { id: 'trash', label: 'Trash', Icon: TrashIcon, open: ()
 /** The column's metrics: a 16px margin and a fixed 76px pitch. */
 const MARGIN = 16
 const PITCH = 76
+/** Columns sit 80px apart, and an icon is 72px wide. */
+const COL_PITCH = PITCH + 4
+const ICON_W = 72
 /** Room left under the column for the dock a narrow viewport puts at the foot. */
 const FOOT = 46
 /** The fixed icons plus Trash never wrap, however short the window. */
 const MIN_ROWS = FIXED.length + 1
 
 const at = (col: number, row: number): Point => ({
-  x: MARGIN + col * (PITCH + 4),
+  x: MARGIN + col * COL_PITCH,
   y: MARGIN + row * PITCH,
 })
 
@@ -88,6 +93,32 @@ function layout(count: number, rows: number): { icons: Point[]; trash: Point } {
     n < rows - 1 ? at(0, n) : at(1 + Math.floor((n - rows + 1) / rows), (n - rows + 1) % rows),
   )
   return { icons, trash: at(0, rows - 1) }
+}
+
+/**
+ * How many whole columns fit across `w`. An unmeasured viewport reports 0;
+ * that is no reason to fold every pin away, so it counts as unlimited.
+ */
+function columnsIn(w: number): number {
+  if (w <= 0) return Infinity
+  return Math.max(1, Math.floor((w - MARGIN - ICON_W) / COL_PITCH) + 1)
+}
+
+/**
+ * When the pins outgrow the screen, the last free slot becomes one icon
+ * holding the rest -- opening it lists them. Scrolling the desktop is not an
+ * option: the icon layer is `pointer-events: none` so the desktop under it
+ * gets its clicks, and `.b-desktop` clips. The fixed icons never fold away,
+ * even on a screen too narrow to hold them.
+ */
+function foldOverflow(stack: DeskIcon[], room: number): DeskIcon[] {
+  if (stack.length <= room) return stack
+  const keep = Math.max(FIXED.length, room - 1)
+  const rest = stack.slice(keep)
+  return [
+    ...stack.slice(0, keep),
+    { id: 'more', label: `${rest.length} more`, Icon: FolderIcon, open: () => {}, more: rest },
+  ]
 }
 
 /** True when the primary input has no hover, i.e. a touchscreen. */
@@ -108,7 +139,7 @@ export function DesktopIcons() {
   const pinned = useSettings((s) => s.pinned)
   const unpinApp = useSettings((s) => s.unpinApp)
   const apps = useApps()
-  const { h } = useViewport()
+  const { w, h } = useViewport()
 
   const icons: Placed[] = useMemo(() => {
     const pins: DeskIcon[] = pinned.flatMap((appId) => {
@@ -126,18 +157,22 @@ export function DesktopIcons() {
       ]
     })
     const rows = Math.max(MIN_ROWS, Math.floor((h - MARGIN - FOOT) / PITCH))
-    // Pins sit between the fixed icons and Trash, which keeps the foot.
-    const stack = [...FIXED, ...pins]
+    // Pins sit between the fixed icons and Trash, which keeps the foot. What
+    // does not fit across the screen either is folded into one icon.
+    const stack = foldOverflow([...FIXED, ...pins], columnsIn(w) * rows - 1)
     const slots = layout(stack.length, rows)
     return [
       ...stack.map((icon, n) => ({ ...icon, ...(moved[icon.id] ?? slots.icons[n]) })),
       { ...TRASH, ...(moved[TRASH.id] ?? slots.trash) },
     ]
-  }, [apps, h, moved, pinned])
+  }, [apps, h, moved, pinned, w])
 
   const menuFor = useCallback(
     (icon: DeskIcon): MenuItem[] => {
-      const { cwd, pinnedApp } = icon
+      const { cwd, pinnedApp, more } = icon
+      // The overflow icon's menu is what it holds: opening it and right-clicking
+      // it are the same act.
+      if (more) return more.map((m) => ({ label: m.label, onSelect: () => void m.open() }))
       return [
         { label: 'Open', onSelect: () => void icon.open() },
         ...(cwd
@@ -152,6 +187,16 @@ export function DesktopIcons() {
       ]
     },
     [unpinApp],
+  )
+
+  /** A double-click or a tap: launch, or list what the overflow icon holds. */
+  const { openAt } = context
+  const activate = useCallback(
+    (icon: DeskIcon, x: number, y: number) => {
+      if (icon.more) openAt(x, y, menuFor(icon))
+      else void icon.open()
+    },
+    [menuFor, openAt],
   )
 
   // Same approach as windows: the DOM leads during the drag, state trails.
@@ -184,7 +229,7 @@ export function DesktopIcons() {
         el.style.transform = `translate3d(${d.x}px, ${d.y}px, 0)`
       }
 
-      const up = () => {
+      const up = (ev: PointerEvent) => {
         window.removeEventListener('pointermove', move)
         window.removeEventListener('pointerup', up)
         window.removeEventListener('pointercancel', up)
@@ -192,7 +237,7 @@ export function DesktopIcons() {
           setMoved((prev) => ({ ...prev, [d.id]: { x: d.x, y: d.y } }))
         } else if (coarse) {
           // A tap is an open on touch; there is no double-click to wait for.
-          void icon.open()
+          activate(icon, ev.clientX, ev.clientY)
         }
       }
 
@@ -200,7 +245,7 @@ export function DesktopIcons() {
       window.addEventListener('pointerup', up)
       window.addEventListener('pointercancel', up)
     },
-    [],
+    [activate],
   )
 
   return (
@@ -216,7 +261,7 @@ export function DesktopIcons() {
             e.stopPropagation()
             onPointerDown(e, icon)
           }}
-          onDoubleClick={() => void icon.open()}
+          onDoubleClick={(e) => activate(icon, e.clientX, e.clientY)}
           onContextMenu={(e) => {
             setSelected(icon.id)
             context.open(e, menuFor(icon))

@@ -37,6 +37,7 @@ export function packageIcon(svg: string | undefined): ComponentType<IconProps> {
     const parsed = new DOMParser().parseFromString(svg, 'image/svg+xml')
     const root = parsed.documentElement
     if (parsed.querySelector('parsererror') || root.localName !== 'svg') return AppIcon
+    fitToBox(root)
     markup = sanitize(root)
   } catch {
     return AppIcon
@@ -53,6 +54,32 @@ export function packageIcon(svg: string | undefined): ComponentType<IconProps> {
       />
     )
   }
+}
+
+/**
+ * Make an icon's root `<svg>` fill whatever box it is drawn in.
+ *
+ * The wrapping span is sized, but an SVG with its own `width="128"` keeps it
+ * and spills out of a 32px desktop glyph or a 16px menu row. Sizing it here
+ * rather than with CSS at each place an icon is drawn means a new place cannot
+ * forget to. Fixed dimensions become a `viewBox` first, when there is not one
+ * already, so the artwork scales down instead of being cropped to its corner.
+ */
+function fitToBox(svg: Element) {
+  if (!svg.hasAttribute('viewBox')) {
+    const w = pixels(svg.getAttribute('width'))
+    const h = pixels(svg.getAttribute('height'))
+    if (w && h) svg.setAttribute('viewBox', `0 0 ${w} ${h}`)
+  }
+  svg.setAttribute('width', '100%')
+  svg.setAttribute('height', '100%')
+}
+
+/** A length in user units, or null: a bare number or `px`, nothing relative. */
+function pixels(raw: string | null): number | null {
+  const m = raw?.trim().match(/^(\d+(?:\.\d+)?)(px)?$/)
+  const n = m ? Number(m[1]) : NaN
+  return n > 0 ? n : null
 }
 
 /** Put an installed package into the registry, so it launches like any app. */
