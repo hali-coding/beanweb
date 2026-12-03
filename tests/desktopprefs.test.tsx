@@ -201,10 +201,17 @@ describe('pinning an application to the desktop', () => {
 
 describe('applications launched at startup', () => {
   const appIds = () => Object.values(useDesktop.getState().windows).map((w) => w.appId)
-  /** The front-most window's app: what the last startup launch put on top. */
+  /**
+   * The front-most window's app: the highest z among live windows, which is
+   * what `WindowLayer` draws on top. Not `order.at(-1)` -- that is creation
+   * order, and focusing an earlier window raises its z without moving it.
+   */
   const frontApp = () => {
-    const { order, windows } = useDesktop.getState()
-    return windows[order.at(-1)!]?.appId
+    const { windows, activeId } = useDesktop.getState()
+    const live = Object.values(windows).filter((w) => !w.minimized)
+    const front = live.reduce((a, b) => (b.z > a.z ? b : a))
+    expect(front.id).toBe(activeId)
+    return front.appId
   }
 
   it('boots on a home Tracker by default', async () => {
@@ -226,6 +233,17 @@ describe('applications launched at startup', () => {
     // About is hidden, so it is no more launchable at boot than from the menu.
     await waitFor(() => expect(windowCount()).toBe(3))
     expect(appIds().sort()).toEqual(['pulse', 'terminal', 'tracker'])
+    expect(frontApp()).toBe('pulse')
+  })
+
+  it('keeps the chosen order when an earlier app opens windows as it mounts', async () => {
+    // BASIC opens its screen window from a mount effect, which runs after
+    // every startup app has already been launched. It must hand focus back to
+    // Pulse, not take it for its own listing.
+    act(() => useSettings.setState({ startup: ['basic', 'pulse'] }))
+    render(<Desktop />)
+    await waitFor(() => expect(appIds()).toContain('basic-screen'))
+    expect(appIds().sort()).toEqual(['basic', 'basic-screen', 'pulse'])
     expect(frontApp()).toBe('pulse')
   })
 
