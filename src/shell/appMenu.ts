@@ -3,6 +3,8 @@ import { useMemo } from 'react'
 import type { MenuItem } from '@/widgets/Menu'
 import { launchApp, useApps, type AppCategory } from '@/apps/registry'
 import { useDesktop } from '@/store/desktop'
+import { getPolicy } from '@/lib/policy'
+import { canSignOut } from '@/lib/session'
 
 /**
  * The Be menu's sections, top to bottom, each set off by a separator rather
@@ -37,15 +39,29 @@ export function useAppMenuItems(): MenuItem[] {
     // installed would show two separators back to back.
     const sections = SECTIONS.map(itemsOf).filter((items) => items.length > 0)
 
+    // R5 spelled these without an ellipsis even though both can stop to ask.
+    // Under Pro, Log Out sits between them, named for whoever it signs out,
+    // and a policy can take the other two away from a kiosk.
+    const { allowShutdown, user } = getPolicy()
+    const power: MenuItem[] = [
+      ...(allowShutdown ? [{ label: 'Restart', onSelect: () => void beginShutdown('restart') }] : []),
+      ...(canSignOut()
+        ? [
+            {
+              label: user ? `Log Out ${user.displayName || user.name}…` : 'Log Out…',
+              onSelect: () => void beginShutdown('logout'),
+            },
+          ]
+        : []),
+      ...(allowShutdown ? [{ label: 'Shut Down', onSelect: () => void beginShutdown('shutdown') }] : []),
+    ]
+
     return [
       ...sections.flatMap((items, i) => [...(i > 0 ? [{ separator: true }] : []), ...items]),
       { separator: true },
       { label: 'About BeanWeb…', onSelect: () => launchApp('about') },
       ...itemsOf('system'),
-      { separator: true },
-      // R5 spelled these without an ellipsis even though both can stop to ask.
-      { label: 'Restart', onSelect: () => void beginShutdown('restart') },
-      { label: 'Shut Down', onSelect: () => void beginShutdown('shutdown') },
+      ...(power.length ? [{ separator: true }, ...power] : []),
     ]
   }, [apps, beginShutdown])
 }

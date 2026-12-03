@@ -23,6 +23,9 @@ interface DeskIcon {
   pinnedApp?: string
   /** Set on the overflow icon: the pins with no room left on the desktop. */
   more?: DeskIcon[]
+  /** The app this icon opens. Left off the desktop when it is not registered,
+   *  which is what a Pro policy that leaves the app out amounts to. */
+  requires?: string
 }
 
 interface Point {
@@ -43,6 +46,7 @@ const FIXED: DeskIcon[] = [
     Icon: DiskIcon,
     open: () => void launchApp('tracker', { path: '/' }, 'beanweb'),
     cwd: '/',
+    requires: 'tracker',
   },
   {
     id: 'home',
@@ -50,6 +54,7 @@ const FIXED: DeskIcon[] = [
     Icon: FolderIcon,
     open: () => void launchApp('tracker', { path: '/boot/home' }, 'home'),
     cwd: '/boot/home',
+    requires: 'tracker',
   },
   {
     id: 'terminal',
@@ -57,6 +62,7 @@ const FIXED: DeskIcon[] = [
     Icon: TerminalIcon,
     open: () => void launchApp('terminal'),
     appId: 'terminal',
+    requires: 'terminal',
   },
   {
     id: 'coffeeshop',
@@ -64,6 +70,7 @@ const FIXED: DeskIcon[] = [
     Icon: CoffeeShopIcon,
     open: () => void launchApp('coffeeshop'),
     appId: 'coffeeshop',
+    requires: 'coffeeshop',
   },
 ]
 
@@ -166,7 +173,8 @@ export function DesktopIcons() {
     const rows = Math.max(MIN_ROWS, Math.floor((h - MARGIN - FOOT) / PITCH))
     // Pins sit between the fixed icons and Trash, which keeps the foot. What
     // does not fit across the screen either is folded into one icon.
-    const stack = foldOverflow([...FIXED, ...pins], columnsIn(w) * rows - 1)
+    const fixed = FIXED.filter((icon) => !icon.requires || apps.some((a) => a.id === icon.requires))
+    const stack = foldOverflow([...fixed, ...pins], columnsIn(w) * rows - 1)
     const slots = layout(stack.length, rows)
     return [
       ...stack.map((icon, n) => ({ ...icon, ...(moved[icon.id] ?? slots.icons[n]) })),

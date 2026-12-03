@@ -54,7 +54,10 @@ describe('the keystore', () => {
 
   it('refuses a tampered payload rather than returning rubbish', async () => {
     const sealed = await seal(KEY)
-    const flipped = { ...sealed!, data: `A${sealed!.data.slice(1)}` }
+    // Always a different first character: writing a fixed 'A' left the payload
+    // untouched whenever the random IV already began with one (1 run in 64).
+    const first = sealed!.data[0] === 'A' ? 'B' : 'A'
+    const flipped = { ...sealed!, data: `${first}${sealed!.data.slice(1)}` }
     expect(await unseal(flipped)).toBeNull()
   })
 

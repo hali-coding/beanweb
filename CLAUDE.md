@@ -4,19 +4,27 @@ A browser-resident tribute to the **BeOS R5** desktop: yellow partial-width wind
 tabs, grey beveled widgets, a Deskbar in the top-right corner. No backend — the
 filesystem, shell, and window manager all run in the tab.
 
+That is the **desktop** edition, and it is still the default build. The
+**Pro** edition (`--mode pro`) is the same desktop with sign-in, users and
+groups on a central server (`proserver/`) and a desktop that roams with its
+user — see **Pro edition** below.
+
 ## Commands
 
 ```bash
 npm run dev        # Vite dev server with HMR
+npm run dev:pro    # the Pro edition (needs proserver/ on :8090)
 npm run build      # tsc -b && vite build  -> dist/
+npm run build:pro  # the Pro edition       -> dist-pro/
 npm run preview    # serve the production build
 npm run build:pkgs # pack pkgs/* into installable .pkg files
 npm run typecheck  # types only
-npm test           # vitest run  (707 tests)
+npm test           # vitest run  (749 tests)
 npm run test:watch # vitest, watch mode
 ```
 
-CI runs typecheck -> test -> build on every PR (`.github/workflows/pr.yml`),
+CI runs typecheck -> test -> build (both editions) on every PR, and the Pro
+server's suite against a Postgres service container (`.github/workflows/pr.yml`),
 and `.github/workflows/packages.yml` builds `pkgs/` into an installable
 **packages** artifact when the packages or the format change. On main it also
 publishes those exact files to the test server's Coffee Shop catalogue
@@ -30,6 +38,10 @@ their defaults still describe the legacy Apache box, kept as a way back until
 it is decommissioned. Nothing in CI
 writes to `/etc`; `deploy/README.md` is the by-hand half. On sysweb1: reload
 nginx, never restart it, and prefix every path, port and name with `beanweb`.
+The Pro edition has its own pair, `beanweb-pro-test.halicode.com` and
+`beanweb-pro.halicode.com`, with the Pro server on `127.0.0.1:8084`/`8085`
+(compose `beanweb-pro-test`/`beanweb-pro`, each with its own Postgres). Its
+test deploys wait for the repository variable `PRO_DEPLOY_ENABLED`.
 
 ## Testing
 
@@ -68,9 +80,15 @@ Both have already been wrong while the suite was green — drive the browser.
 
 ```text
 src/
-  main.tsx    entry: CSS in cascade order, then `import './apps'`, then render
+  main.tsx    desktop entry: CSS in cascade order, then `import './boot'`
+  boot.tsx    shared by both editions: `import './apps'`, packages, render
+  pro/        the Pro edition's entry, login screen, server client and
+              storage backend -- never imported by anything outside it
   styles/     tokens.css (R5 palette) + reset, widgets, wm, shell
   lib/        types.ts, icons.tsx (original 32-unit-grid SVGs), theme.ts,
+              storage.ts (where every store's record goes: the seam
+              the editions differ by), policy.ts (what the user may do),
+              session.ts (Log Out's seam), edition.ts (the build flag),
               disk.ts (factory reset: the confirmation and the wipe),
               keystore.ts (sealed storage for the API key),
               transfer.ts (import/export between the host and the disk),
@@ -87,6 +105,7 @@ src/
   shell/      Desktop, Deskbar, DesktopIcons, Alerts, SavePanel, Shutdown,
               ThemeCurtain, useShortcuts
 tests/        vitest + jsdom; setup.ts resets the stores between tests
+proserver/    the Pro server (Node + Postgres): its own package, tests, Docker
 ```
 
 The CSS import order in `main.tsx` is load-bearing — `tokens` must come first,
@@ -157,6 +176,16 @@ wording comes from. Restart skips the parked window and boots straight back up.
   desktop boots on the default home Tracker rather than the old list. It
   also bumps `boots`, which `Desktop` keys `DesktopIcons` on, so a dragged icon
   goes back to the column after any reboot as it would after a reload.
+- **Log Out is a fourth mode, `'logout'`, Pro only.** It quits every window
+  the same way, and a refusing guard abandons it signed in. Once the last
+  window has gone, `Shutdown.tsx` saves (`saveBeforeSignOut`, every pending
+  write flushed), ends the session (`endSession`) and the page reloads. If the
+  save fails -- the network, a conflict, a session already over -- it asks:
+  *Stay Logged In* boots the desktop again, *Log Out Anyway* leaves without
+  those edits. Refusing outright would protect edits that can no longer be
+  saved, and leave a session open on a machine someone is walking away from.
+  The menu item exists only when `canSignOut()`, never in the desktop
+  edition.
 - **Factory Reset is a third mode, `'reset'`**: Restart with the wipe at the
   bottom. It always confirms, even on an empty desktop, with one alert naming
   everything lost; it quits every window exactly as Restart does, and only
@@ -940,6 +969,10 @@ element**. Everything above them — metrics, the `--z-*` ladder, and
   `.b-desktop` sets `isolation: isolate` and a menu portalled to the body would
   otherwise paint straight over a curtain rendered inside it. Reduced motion
   skips the curtain and swaps the palette outright.
+- **Every store reads and writes through `kv` in `lib/storage.ts`, never
+  `localStorage` directly** -- that is what sends a Pro user's records to the
+  server. A debounced store also registers its pending write with
+  `registerPendingWriter`, or Log Out's flush cannot see it.
 - A new persisted setting must be added to `tests/setup.ts`'s reset literal, or
   it leaks between tests, and to `DEFAULTS` in `store/settings.ts`, or it will
   not compile — which is what puts it in the factory reset. Besides the theme, clock, model and key, the record
@@ -947,6 +980,100 @@ element**. Everything above them — metrics, the `--z-*` ladder, and
   which reads it rather than keeping a copy), `pinned` (see the desktop
   icon column under Conventions) and `startup` (see *Launch at Startup*,
   beside it).
+
+## Pro edition
+
+`vite --mode pro` builds BeanWeb for a company: people sign in,
+users and groups live in Postgres behind `proserver/`, each user's desktop
+roams between browsers, and a group policy decides which apps they see. The
+longer aim is a kiosk for running a small company's internal apps, with or
+without accounts. `proserver/README.md` is the server's reference;
+`deploy/README.md` has the hosts.
+
+- **The mode is the only switch.** `vite.config.ts` picks the entry by
+  `mode`, and `lib/edition.ts` reads `import.meta.env.MODE` -- not an env
+  file that could be left out of a commit and build Pro thinking it was the
+  desktop.
+- **Two entry files, never an `if`.** `index.html` names `src/main.tsx`; under
+  `--mode pro`, the `beanweb-edition` plugin in `vite.config.ts` rewrites it to
+  `src/pro/main.tsx` (`order: 'pre'`, or Vite has already bundled the tag).
+  Nothing outside `src/pro/` imports from it, so the desktop bundle carries
+  no Pro code by construction, and `pr.yml` greps `dist/` for `/api/pro` to
+  keep it that way. `lib/edition.ts`'s `isPro` is for wording, never for
+  choosing what to import.
+- **One page load is one user.** Every store reads its record when its module
+  is evaluated, so `pro/main.tsx` asks who is signed in, fetches *all* their
+  records, installs the backends, and only then `await import('../boot')`.
+  Signing out reloads the page. Do not try to swap users in place: a dozen
+  module singletons would each need emptying, and missing one shows the next
+  person the last one's files. `pro/main.tsx` may statically import only
+  modules that read no record -- `lib/storage`, `lib/policy`, `lib/session`.
+- **The seam is under the stores, not in place of them.** `kv` is
+  synchronous; the Pro backend (`pro/serverBackend.ts`) is an in-memory map
+  hydrated before boot that writes back behind `set`. The filesystem's
+  synchronous callers never learned anything changed. Package payloads are
+  already async and swap through `setPayloadBackend`.
+- **Every record carries its version, and a stale write is refused (409).**
+  Two tabs each writing the whole disk is otherwise last-write-wins, silently.
+  On a conflict that record stops being written for the life of the page and
+  one alert says to reload -- losing this tab's newest edits is bad, quietly
+  destroying the other session's is worse. A refusal that cannot change (401
+  session over, 403, 413 quota) stops the same way, with one alert per cause;
+  only a failure that can pass (network, 5xx) is retried. `flush()` rejects
+  while anything is unsaved. Never use `fetch(…, { keepalive })` for this: its
+  body limit is 64 KiB and the disk is one record.
+- **The stores debounce before the backend does**, so for 250 ms an edit is
+  in a store's timer and the backend knows nothing of it. `beforeunload` calls
+  `writePendingNow()` *before* asking `dirty()`, and a hidden tab flushes
+  through `kv.flush()`, never the backend's alone -- otherwise the last edit
+  before closing the tab is lost without the browser's "leave site?".
+- **A policy is presentation; the server is enforcement.** `appAllowed` is
+  checked once, in `registerApp`, so an app a policy leaves out simply does
+  not exist, and the Be menu, desktop icons, Tracker's `/boot/apps`, startup
+  and `appForFile` need no checks of their own. Hidden helper apps are always
+  allowed (the BASIC screen follows BASIC). A package registers the same way,
+  so a policy with an app *list* hides user-installed packages unless their
+  ids are on it. But every app is code already in
+  the page; what has to hold -- a user reaching only their own rows, no
+  payload without `allowInstall`, no write from a non-persisting session,
+  admin on every admin route -- is checked in `proserver/app.mjs`.
+- **Claude is never offered in Pro** (`PRO_EXCLUDED_APPS` in `pro/api.ts`).
+  The sealed key is one browser's and cannot roam, and a key in the browser on
+  a public host is what the Claude section below rules out. It comes back
+  with a server-side proxy holding an org key.
+- **Sign-in is modular on both sides, by *kind*.** The server's
+  `auth/index.mjs` maps a provider kind to a module (`oidc` for Okta, Entra,
+  Google, Keycloak; `local` for names and passwords in Postgres, managed
+  with `accounts.mjs` on the server; `anonymous` for a kiosk guest); the client's
+  `pro/authKinds.tsx` maps a provider's `kind` -- `redirect`, `credentials`,
+  `auto` -- to what the login screen shows. A new provider of an existing kind
+  is configuration only. OIDC goes through `openid-client` (PKCE, state,
+  nonce); never hand-roll it.
+- **The session is an HttpOnly cookie scoped to `/api/pro`**, and only its
+  hash is stored. CSRF is SameSite=Lax plus an exact `Origin` match on every
+  non-GET request. `GET /session` answers `{ user: null }` with a 200 when
+  nobody is signed in, so the login screen's first question logs no error.
+- **A guest does not persist by default.** An anonymous provider maps every
+  visitor to one user; persisting that on a public address means strangers
+  sharing a disk, so it is opt-in (`AUTH_<ID>_PERSIST`). A non-persisting
+  session gets the memory backends and the server refuses its writes.
+- **Policies are a union.** Defaults are the floor and each group can only
+  widen them, so adding someone to a group never takes anything away.
+- **The Pro login screen is a replica window**, like the parked Shut Down
+  one, and imports no store.
+- `proserver/` is standalone like `coffeeshop/`: its own `package.json`,
+  `node --test` suite (`TEST_DATABASE_URL`, one schema per file), Dockerfile
+  and compose file. Postgres is never given a published port -- sysweb1 has
+  no firewall -- and the volume is every user's desktop: never `down -v`.
+  `proserver/dev/idp.mjs` is a throwaway OIDC issuer for development and the
+  tests, which run the whole OIDC round trip against it.
+
+Not built yet: an admin window over `/api/pro/admin` (the API is there;
+bootstrap admins come from `ADMIN_GROUPS`/`ADMIN_SUBJECTS`), packages pushed to
+a group from the catalogue, an idle auto-logout and a single-app kiosk mode,
+Claude through a server proxy, a self-service password change for local
+accounts, per-file sync instead of whole-disk writes, and a top-level CSP on the Pro
+hosts.
 
 ## Preferences
 
@@ -1110,7 +1237,8 @@ because the project has no backend to proxy through.
   **not** acceptable for a public deploy. If this is ever hosted, the app needs
   a server-side proxy first.
 - **The SDK is imported dynamically, and it is the only code-split in the
-  build.** It is the heaviest dependency here and the one no other app touches,
+  desktop build** (the Pro build also splits the desktop from its login
+  screen). It is the heaviest dependency here and the one no other app touches,
   so a static import put a quarter of the bundle in front of every desktop that
   never opens Claude; `loadSDK()` fetches it on the first call to the API and
   the entry chunk drops from 614 kB to 451 kB. Memoise the module, never the

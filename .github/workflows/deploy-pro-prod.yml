@@ -1,0 +1,22 @@
+name: Deploy BeanWeb Pro to prod
+
+on:
+  workflow_dispatch:
+
+concurrency:
+  group: deploy-${{ github.workflow }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  deploy:
+    uses: ./.github/workflows/deploy-reusable.yml
+    with:
+      environment_name: production
+      edition: pro
+      deploy_path: /var/www/beanweb-pro/
+      remote_user: ci
+      web_server: nginx
+    secrets: inherit

@@ -5,6 +5,7 @@ updates:
     directories:
       - /
       - /coffeeshop
+      - /proserver
     schedule:
       interval: weekly
     groups:

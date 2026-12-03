@@ -1,6 +1,7 @@
 import { useSyncExternalStore, type ComponentType } from 'react'
 import type { IconProps } from '@/lib/icons'
 import { useDesktop } from '@/store/desktop'
+import { appAllowed } from '@/lib/policy'
 
 export interface AppProps {
   windowId: string
@@ -66,6 +67,9 @@ function emit() {
 }
 
 export function registerApp(def: AppDef) {
+  // An app the signed-in user's policy leaves out is never registered, so
+  // nothing that lists or launches apps has to check it again (lib/policy.ts).
+  if (!appAllowed(def.id, def.hidden)) return
   apps.set(def.id, def)
   emit()
 }

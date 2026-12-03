@@ -2,6 +2,8 @@ import { create } from 'zustand'
 import { DEFAULT_MODEL } from '@/lib/models'
 import { isSealed, seal, unseal, type Sealed } from '@/lib/keystore'
 import type { Theme } from '@/lib/theme'
+import { kv, registerPendingWriter } from '@/lib/storage'
+import { isPro } from '@/lib/edition'
 
 /** How the Deskbar writes the time. */
 export type ClockFormat = '12h' | '24h'
@@ -101,7 +103,7 @@ const DEFAULTS: Persisted = {
 
 function readRecord(): Partial<Record_> & { apiKey?: unknown } {
   try {
-    const raw = localStorage.getItem(STORAGE_KEY)
+    const raw = kv.get(STORAGE_KEY)
     return raw ? (JSON.parse(raw) as Partial<Record_>) : {}
   } catch {
     return {}
@@ -154,17 +156,34 @@ let saveTimer: number | undefined
 /** Every commit takes a ticket. Sealing is async, so a write that returns to
  *  find a newer commit behind it drops its result rather than clobbering it. */
 let generation = 0
+/** The state a pending timer will write, so `kv.flush()` can write it now. */
+let unsaved: { state: Persisted; mine: number } | null = null
 
 function persist(state: Persisted) {
   clearTimeout(saveTimer)
   const mine = ++generation
-  saveTimer = setTimeout(() => void writeRecord(state, mine), 250) as unknown as number
+  unsaved = { state, mine }
+  saveTimer = setTimeout(writeNow, 250) as unknown as number
 }
+
+function writeNow(): Promise<void> {
+  clearTimeout(saveTimer)
+  if (!unsaved) return Promise.resolve()
+  const { state, mine } = unsaved
+  unsaved = null
+  return writeRecord(state, mine)
+}
+
+registerPendingWriter(writeNow)
 
 async function writeRecord(state: Persisted, mine: number) {
   // A browser that cannot seal gets `null`, and the key stays in memory for the
   // session. Falling back to plain text is the one thing this must not do.
-  const key = state.apiKey ? await seal(state.apiKey) : null
+  //
+  // The Pro edition never writes it at all. Its records live on a server, and
+  // the sealing key is one browser's -- a roaming ciphertext nobody else can
+  // open is worth less than nothing. Claude is not offered there yet anyway.
+  const key = state.apiKey && !isPro ? await seal(state.apiKey) : null
   if (mine !== generation) return
   const record: Record_ = {
     key,
@@ -175,11 +194,7 @@ async function writeRecord(state: Persisted, mine: number) {
     pinned: state.pinned,
     startup: state.startup,
   }
-  try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(record))
-  } catch {
-    /* Quota or private-mode failure: the session still works in memory. */
-  }
+  kv.set(STORAGE_KEY, JSON.stringify(record))
 }
 
 interface SettingsStore extends Persisted {

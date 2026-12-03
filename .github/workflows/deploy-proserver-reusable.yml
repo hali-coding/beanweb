@@ -1,0 +1,161 @@
+name: Deploy BeanWeb Pro server (reusable)
+
+# Ships proserver/ -- its Dockerfile and docker-compose.yml included -- and
+# rebuilds it on the server, the same shape as the Coffee Shop backend's
+# workflow. The difference is the secrets: the database password, the session
+# secret and every identity provider's client secret live in a `.env` placed
+# on the server by hand (deploy/README.md), never in this repository or in
+# CI. The upload therefore excludes it from `--delete`, and the deploy stops
+# before touching anything if it is missing.
+
+on:
+  workflow_call:
+    inputs:
+      environment_name:
+        description: GitHub environment holding this target's SERVER_IP/SERVER_KEY secrets
+        required: true
+        type: string
+      remote_user:
+        description: SSH user on the remote server
+        required: false
+        type: string
+        default: ci
+      deploy_path:
+        description: Remote directory holding proserver's docker-compose.yml and its .env
+        required: true
+        type: string
+      compose_project:
+        description: >-
+          Compose project name, so --remove-orphans only ever reaches this
+          environment's containers, and the database volume is this
+          environment's own.
+        required: true
+        type: string
+
+jobs:
+  deploy:
+    name: 🔑 Test, build and deploy the Pro server
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: ${{ inputs.environment_name }}
+
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: beanweb
+          POSTGRES_PASSWORD: ci
+          POSTGRES_DB: beanweb_test
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U beanweb" --health-interval 5s
+          --health-timeout 3s --health-retries 20
+
+    env:
+      BLUE: '\033[1;34m'
+      MAGENTA: '\033[1;35m'
+      YELLOW: '\033[1;33m'
+      CYAN: '\033[1;36m'
+      GREEN: '\033[1;32m'
+      RESET: '\033[0m'
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: proserver/package-lock.json
+
+      - name: 📦 Install dependencies
+        working-directory: proserver
+        run: |
+          npm config set audit false
+          npm config set fund false
+          npm ci
+
+      - name: 🧪 Test
+        working-directory: proserver
+        env:
+          TEST_DATABASE_URL: postgres://beanweb:ci@localhost:5432/beanweb_test
+        run: |
+          echo -e "${MAGENTA}🧪 Running the server suite...${RESET}"
+          npm test
+          echo -e "${GREEN}✅ Tests passed!${RESET}"
+
+      - name: 🔐 Configure SSH
+        env:
+          SERVER_KEY: ${{ secrets.SERVER_KEY }}
+          SERVER_IP: ${{ secrets.SERVER_IP }}
+        run: |
+          mkdir -p ~/.ssh
+          chmod 700 ~/.ssh
+          printf '%s\n' "$SERVER_KEY" > ~/.ssh/deploy_key
+          chmod 600 ~/.ssh/deploy_key
+          ssh-keyscan -H "$SERVER_IP" >> ~/.ssh/known_hosts
+
+      - name: 🔎 Check the server's configuration is in place
+        env:
+          SERVER_IP: ${{ secrets.SERVER_IP }}
+          REMOTE_USER: ${{ inputs.remote_user }}
+          DEPLOY_PATH: ${{ inputs.deploy_path }}
+        run: |
+          ssh -i ~/.ssh/deploy_key "${REMOTE_USER}@${SERVER_IP}" \
+            "test -s '${DEPLOY_PATH}/.env'" || {
+            echo "::error::${DEPLOY_PATH}.env is missing on the server -- see deploy/README.md (BeanWeb Pro)"
+            exit 1
+          }
+
+      - name: 📤 Upload server source
+        env:
+          SERVER_IP: ${{ secrets.SERVER_IP }}
+          REMOTE_USER: ${{ inputs.remote_user }}
+          DEPLOY_PATH: ${{ inputs.deploy_path }}
+        run: |
+          echo -e "${CYAN}📤 Uploading proserver/ to ${SERVER_IP}:${DEPLOY_PATH}...${RESET}"
+          # `.env` is excluded, which also protects it from --delete.
+          rsync -avz --delete \
+            --exclude '.env' \
+            --exclude '.env.*' \
+            --exclude 'node_modules' \
+            --exclude 'test' \
+            --exclude 'dev' \
+            -e "ssh -i ~/.ssh/deploy_key" \
+            proserver/ "${REMOTE_USER}@${SERVER_IP}:${DEPLOY_PATH}"
+
+      - name: 🔨 Rebuild and restart
+        env:
+          SERVER_IP: ${{ secrets.SERVER_IP }}
+          REMOTE_USER: ${{ inputs.remote_user }}
+          DEPLOY_PATH: ${{ inputs.deploy_path }}
+          PROJECT: ${{ inputs.compose_project }}
+        run: |
+          ssh -i ~/.ssh/deploy_key "${REMOTE_USER}@${SERVER_IP}" \
+            "cd '${DEPLOY_PATH}' && COMPOSE_PROJECT_NAME='${PROJECT}' docker compose up -d --build --remove-orphans"
+
+      - name: 🩺 Verify the server is healthy
+        env:
+          SERVER_IP: ${{ secrets.SERVER_IP }}
+          REMOTE_USER: ${{ inputs.remote_user }}
+          DEPLOY_PATH: ${{ inputs.deploy_path }}
+          PROJECT: ${{ inputs.compose_project }}
+        run: |
+          ssh -i ~/.ssh/deploy_key "${REMOTE_USER}@${SERVER_IP}" bash -s -- "${DEPLOY_PATH}" "${PROJECT}" <<'EOF'
+            set -e
+            cd "$1"
+            export COMPOSE_PROJECT_NAME="$2"
+            cid="$(docker compose ps -q proserver)"
+            for _ in $(seq 1 24); do
+              status="$(docker inspect --format='{{.State.Health.Status}}' "$cid" 2>/dev/null || echo starting)"
+              if [ "$status" = "healthy" ]; then
+                echo "healthy"
+                exit 0
+              fi
+              sleep 5
+            done
+            echo "proserver did not become healthy in time" >&2
+            docker compose logs --tail=50 proserver >&2
+            exit 1
+          EOF
+          echo -e "${GREEN}🎉 Deploy finished!${RESET}"

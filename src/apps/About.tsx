@@ -1,6 +1,7 @@
 import { AboutIcon, LeafIcon } from '@/lib/icons'
 import { Button } from '@/widgets/controls'
 import { confirmFactoryReset } from '@/lib/disk'
+import { getPolicy, volumeLocation } from '@/lib/policy'
 import { useDesktop } from '@/store/desktop'
 import { useFs } from '@/store/fs'
 import { registerApp } from './registry'
@@ -40,7 +41,9 @@ export function About({ windowId }: AppProps) {
           {window.screen.width}×{window.screen.height} @ {window.devicePixelRatio.toFixed(2)}×
         </dd>
         <dt>Volume</dt>
-        <dd>{nodeCount} nodes in localStorage</dd>
+        <dd>
+          {nodeCount} nodes {volumeLocation()}
+        </dd>
         <dt>Source</dt>
         <dd>
           <a className="about-link" href={REPO_URL} target="_blank" rel="noreferrer">
@@ -55,7 +58,9 @@ export function About({ windowId }: AppProps) {
       </p>
 
       <div className="about-buttons">
-        <Button onClick={() => void confirmFactoryReset()}>Factory Reset…</Button>
+        {getPolicy().allowFactoryReset && (
+          <Button onClick={() => void confirmFactoryReset()}>Factory Reset…</Button>
+        )}
         <span className="b-spacer" />
         <Button isDefault onClick={() => void requestClose(windowId)}>
           OK

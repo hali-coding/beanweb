@@ -65,9 +65,10 @@ export interface KeyPromptState {
  * Shut Down parks the desktop; Restart quits everything and boots again; Reset
  * quits everything, restores factory defaults, and boots again. Reset rides
  * the same sequence so an app holding unsaved work can refuse it -- and then
- * nothing at all is wiped.
+ * nothing at all is wiped. Log Out (Pro edition only) quits everything the
+ * same way, saves the desktop to the server and ends the session.
  */
-export type ShutdownMode = 'shutdown' | 'restart' | 'reset'
+export type ShutdownMode = 'shutdown' | 'restart' | 'reset' | 'logout'
 
 export interface ShutdownState {
   mode: ShutdownMode

@@ -314,7 +314,7 @@ export const useDesktop = create<DesktopStore>((set, get) => ({
     } else if (open > 0) {
       // R5 only stopped to ask when something was still running; an empty
       // desktop goes straight down.
-      const label = mode === 'restart' ? 'Restart' : 'Shut Down'
+      const label = mode === 'restart' ? 'Restart' : mode === 'logout' ? 'Log Out' : 'Shut Down'
       const answer = await get().showAlert(
         'warn',
         label,

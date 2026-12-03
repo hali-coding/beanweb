@@ -1,0 +1,28 @@
+/* The Pro edition's own chrome: only the login screen so far. Everything else
+   is the desktop's, unchanged. Loaded after shell.css by pro/main.tsx. */
+
+.pro-login-main {
+  align-items: stretch;
+}
+.pro-login-providers {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.pro-login-form {
+  display: grid;
+  gap: 6px;
+  text-align: left;
+}
+.pro-login-form label {
+  display: grid;
+  grid-template-columns: 72px 1fr;
+  align-items: center;
+  gap: 6px;
+}
+.pro-login-error {
+  margin: 0;
+  color: var(--panel-text);
+  font-weight: 700;
+  font-size: var(--fs-plain);
+}

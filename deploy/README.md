@@ -138,3 +138,105 @@ The reusable workflows still carry an `apache` branch and defaults that match
 the legacy Apache box, kept only as a way back while that box still exists.
 Once it is decommissioned, drop the branch and make the sysweb1 values the
 defaults.
+
+## BeanWeb Pro
+
+The multi-user edition gets two hosts of its own on sysweb1, beside the
+desktop edition's two:
+
+| Target | Host | Static root | Pro server | Coffee Shop |
+|---|---|---|---|---|
+| test | `beanweb-pro-test.halicode.com` | `/var/www/beanweb-pro-test` | `127.0.0.1:8084`, compose `beanweb-pro-test` | the existing `127.0.0.1:8081` |
+| prod | `beanweb-pro.halicode.com` | `/var/www/beanweb-pro` | `127.0.0.1:8085`, compose `beanweb-pro` | the existing `127.0.0.1:8080` |
+
+Ports 8082 and 8083 are another project's; 8084/8085 were free on
+2026-12-03 -- check `ss -ltn` again before installing.
+
+Pro reuses the `test` and `production` GitHub environments: it is the same
+project, deployed by the same key. Its workflows:
+
+| Workflow | Does |
+|---|---|
+| `deploy-pro-test.yml` / `deploy-pro-prod.yml` | `npm run build:pro`, rsync `dist-pro/` to the static root |
+| `deploy-proserver-test.yml` / `deploy-proserver-prod.yml` | test `proserver/` against Postgres, rsync it, `docker compose up -d --build`, wait for healthy |
+
+The two test workflows only run on a push to main once the repository
+variable `PRO_DEPLOY_ENABLED` is `true` -- until the setup below is done they
+would fail on every push. Both run by hand at any time; prod is manual only.
+
+### Names Pro claims on sysweb1
+
+| Kind | Name |
+|---|---|
+| Static roots | `/var/www/beanweb-pro-test`, `/var/www/beanweb-pro` |
+| Server source + `.env` | `/var/www/beanweb-proserver-test`, `/var/www/beanweb-proserver` |
+| Ports | `127.0.0.1:8084` test, `127.0.0.1:8085` prod |
+| Compose projects | `beanweb-pro-test`, `beanweb-pro` (each with its own `db` container and `pgdata` volume) |
+| nginx | `sites-available/beanweb-pro-test.halicode.com`, `beanweb-pro.halicode.com`; logs `beanweb-pro-test.*`, `beanweb-pro.*` |
+| Certificates | `--cert-name beanweb-pro-test`, `beanweb-pro` |
+
+### One-time setup, per environment (test shown)
+
+1. **DNS.** A proxied Cloudflare A record `beanweb-pro-test` -> `5.135.7.243`.
+2. **Directories.**
+   ```bash
+   sudo mkdir -p /var/www/{beanweb-pro-test,beanweb-proserver-test}
+   sudo chown ci /var/www/{beanweb-pro-test,beanweb-proserver-test}
+   ```
+3. **Certificate**, once the record reaches the box:
+   ```bash
+   sudo certbot certonly --non-interactive --webroot -w /var/www/letsencrypt \
+     --cert-name beanweb-pro-test -d beanweb-pro-test.halicode.com \
+     --deploy-hook 'systemctl reload nginx'
+   ```
+4. **Site file:** `install-site.sh deploy/nginx/beanweb-pro-test.halicode.com`.
+5. **The identity provider.** Test uses **local accounts** instead
+   (`AUTH_PROVIDERS=local`), so this step is for prod -- or for test, if it
+   moves to Okta later. In Okta: *Applications -> Create App
+   Integration -> OIDC -> Web Application*, grant type *Authorization Code*,
+   sign-in redirect URI
+   `https://beanweb-pro-test.halicode.com/api/pro/auth/okta/callback`
+   (the path segment is the provider id in `AUTH_PROVIDERS`). Assign the
+   people or groups who may use it.
+
+   **Okta sends no groups until you ask it to.** On the authorization server
+   (*Security -> API -> Authorization Servers -> default -> Claims*) add a
+   claim named `groups`, included in the *ID Token*, value type *Groups*,
+   filter e.g. *Starts with* `beanweb-` -- and add `groups` to
+   `AUTH_OKTA_SCOPES` if the claim is tied to a scope. Without it every user
+   arrives with no groups, which is the defaults and no admins.
+6. **The server's `.env`**, from `proserver/.env.example`, never committed:
+   ```bash
+   cd /var/www/beanweb-proserver-test
+   install -m 600 /dev/null .env && $EDITOR .env
+   # PORT=8084, PUBLIC_ORIGIN=https://beanweb-pro-test.halicode.com,
+   # DB_PASSWORD=$(openssl rand -hex 24), SESSION_SECRET=$(openssl rand -base64 48),
+   # the AUTH_OKTA_* values from step 5, ADMIN_GROUPS=…
+   ```
+   The deploy refuses to run without it, and excludes it from `rsync --delete`.
+   Losing `DB_PASSWORD` does not lose data -- the volume keeps it -- but the
+   server cannot connect until the old one is back.
+7. **Deploy:** `gh workflow run deploy-proserver-test.yml` then
+   `gh workflow run deploy-pro-test.yml`, and once both are green set
+   `gh variable set PRO_DEPLOY_ENABLED --body true`.
+8. **With local accounts, the first one.** Nobody can sign in until an
+   account exists, and the password is typed on the server, never passed
+   around:
+   ```bash
+   ssh -t ci@sysweb1.halicode.com
+   cd /var/www/beanweb-proserver-test
+   docker compose -p beanweb-pro-test exec proserver node accounts.mjs add <name> --groups beanweb-admins
+   ```
+
+Verify as for any sysweb1 site, plus:
+
+| Check | Expect |
+|---|---|
+| `curl https://beanweb-pro-test.halicode.com/api/pro/health` | `{"ok":true}` |
+| `curl https://beanweb-pro-test.halicode.com/api/pro/auth/providers` | the configured providers |
+| `docker ps` | `beanweb-pro-test-db-1` with `5432/tcp` and **no** host port |
+| the desktop edition's two sites | unchanged |
+
+**Never run `docker compose down -v`** in a Pro server directory: the
+`pgdata` volume is every user's desktop. Back it up with
+`docker compose exec db pg_dump -U beanweb beanweb > backup.sql`.

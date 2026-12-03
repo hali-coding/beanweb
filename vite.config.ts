@@ -1,13 +1,45 @@
-import { defineConfig } from 'vite'
+import { defineConfig, type Plugin } from 'vite'
 import react from '@vitejs/plugin-react'
 import { fileURLToPath, URL } from 'node:url'
 
-export default defineConfig({
-  plugins: [react()],
+/**
+ * The edition is chosen by Vite mode: `vite` / `vite build` make the
+ * single-user desktop, `--mode pro` the multi-user Pro edition. `lib/edition.ts`
+ * reads the same mode, so there is one switch and nothing to keep in step.
+ *
+ * The two have separate entry files, and this is what picks one: index.html
+ * names the desktop's, and under Pro it is rewritten to `src/pro/main.tsx`. A
+ * separate entry, rather than an `if` inside one, is what keeps every line of
+ * Pro out of the desktop bundle by construction -- CI (`pr.yml`) greps the
+ * desktop's built output for `/api/pro` and fails if it is there. The pre-paint theme script is pointed at the
+ * local copy Pro keeps of the theme, since its settings live on the server.
+ */
+function edition(mode: string): Plugin {
+  return {
+    name: 'beanweb-edition',
+    // `pre`: before Vite resolves the script tag into a bundled asset.
+    transformIndexHtml: {
+      order: 'pre',
+      handler(html) {
+        if (mode !== 'pro') return html
+        const out = html
+          .replace('/src/main.tsx', '/src/pro/main.tsx')
+          .replace("'beanweb.settings.v1'", "'beanweb.pro.theme'")
+        if (out.includes('"/src/main.tsx"') || !out.includes('/src/pro/main.tsx')) {
+          throw new Error('beanweb-edition: could not find the entry script in index.html')
+        }
+        return out
+      },
+    },
+  }
+}
+
+export default defineConfig(({ mode }) => ({
+  plugins: [react(), edition(mode)],
   resolve: {
     alias: { '@': fileURLToPath(new URL('./src', import.meta.url)) },
   },
-  build: { target: 'es2022' },
+  build: { target: 'es2022', outDir: mode === 'pro' ? 'dist-pro' : 'dist' },
   server: {
     // Coffee Shop (src/lib/packages/coffeeshop.ts) fetches this path as
     // same-origin, the way it is once nginx reverse-proxies it in
@@ -20,6 +52,12 @@ export default defineConfig({
         target: 'http://localhost:8080',
         changeOrigin: true,
       },
+      // The Pro edition's server (proserver/, `npm run dev` there, :8090).
+      // Not `changeOrigin`: the server checks the Origin of every write
+      // against the address the browser is actually on.
+      '/api/pro': {
+        target: 'http://localhost:8090',
+      },
     },
   },
-})
+}))
