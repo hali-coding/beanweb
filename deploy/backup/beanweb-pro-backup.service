@@ -1,0 +1,11 @@
+# /etc/systemd/system/beanweb-pro-backup.service -- see beanweb-pro-backup.
+[Unit]
+Description=Dump the BeanWeb Pro databases
+Requires=docker.service
+After=docker.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/beanweb-pro-backup beanweb-pro-test beanweb-pro
+Nice=10
+IOSchedulingClass=idle

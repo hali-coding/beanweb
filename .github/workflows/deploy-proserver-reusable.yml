@@ -150,6 +150,10 @@ jobs:
               status="$(docker inspect --format='{{.State.Health.Status}}' "$cid" 2>/dev/null || echo starting)"
               if [ "$status" = "healthy" ]; then
                 echo "healthy"
+                # The image this build replaced is now untagged. Prune it -- only
+                # this project's, by label, never another site's on the host.
+                project="$(docker inspect -f '{{index .Config.Labels "com.docker.compose.project"}}' "$cid")"
+                docker image prune -f --filter "label=com.docker.compose.project=$project" >/dev/null
                 exit 0
               fi
               sleep 5

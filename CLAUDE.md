@@ -41,7 +41,13 @@ nginx, never restart it, and prefix every path, port and name with `beanweb`.
 The Pro edition has its own pair, `beanweb-pro-test.halicode.com` and
 `beanweb-pro.halicode.com`, with the Pro server on `127.0.0.1:8084`/`8085`
 (compose `beanweb-pro-test`/`beanweb-pro`, each with its own Postgres). Its
-test deploys wait for the repository variable `PRO_DEPLOY_ENABLED`.
+test deploys wait for the repository variable `PRO_DEPLOY_ENABLED`. Both
+GitHub environments deploy from `main` only, and `production` needs an
+approval on every run. Server images build on `node:24-trixie-slim` (about
+340 MB rather than 1.8 GB), and each backend deploy prunes the image it
+replaced, filtered by its own compose project label so no other site's
+images are touched. The Pro databases are dumped nightly by
+`deploy/backup/` (installed by hand; `deploy/README.md`).
 
 ## Testing
 
