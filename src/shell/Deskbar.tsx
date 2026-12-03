@@ -6,6 +6,7 @@ import { getApp } from '@/apps/registry'
 import { useDesktop } from '@/store/desktop'
 import { useSettings } from '@/store/settings'
 import { useViewport } from '@/wm/useViewport'
+import { pinMenuItem } from '@/lib/pins'
 import { useAppMenuItems } from './appMenu'
 
 /** Ticks once a second, isolated so the rest of the Deskbar never re-renders. */
@@ -116,18 +117,22 @@ export function Deskbar() {
               data-active={win.id === activeId && !win.minimized}
               title={win.title}
               onClick={() => onAppClick(win.id, win.minimized)}
-              onContextMenu={(e) =>
+              onContextMenu={(e) => {
+                const pin = pinMenuItem(win.appId)
                 context.open(e, [
                   {
                     label: win.minimized ? 'Show' : 'Hide',
                     onSelect: () => onAppClick(win.id, win.minimized),
                   },
+                  // A running app is the one someone just reached for, which
+                  // makes its entry the natural place to keep it.
+                  ...(pin ? [pin] : []),
                   { separator: true },
                   // Through requestClose, so an app holding unsaved work still
                   // gets to ask -- the rule the whole desktop closes windows by.
                   { label: 'Close', onSelect: () => void requestClose(win.id) },
                 ])
-              }
+              }}
             >
               {Icon ? <Icon size={16} className="b-deskbar-app-icon" /> : null}
               <span className="b-deskbar-app-name">{win.title}</span>

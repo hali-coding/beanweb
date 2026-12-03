@@ -12,7 +12,7 @@ npm run build      # tsc -b && vite build  -> dist/
 npm run preview    # serve the production build
 npm run build:pkgs # pack pkgs/* into installable .pkg files
 npm run typecheck  # types only
-npm test           # vitest run  (695 tests)
+npm test           # vitest run  (707 tests)
 npm run test:watch # vitest, watch mode
 ```
 
@@ -71,9 +71,10 @@ src/
   main.tsx    entry: CSS in cascade order, then `import './apps'`, then render
   styles/     tokens.css (R5 palette) + reset, widgets, wm, shell
   lib/        types.ts, icons.tsx (original 32-unit-grid SVGs), theme.ts,
-              disk.ts (the shared reset-disk confirmation),
+              disk.ts (factory reset: the confirmation and the wipe),
               keystore.ts (sealed storage for the API key),
               transfer.ts (import/export between the host and the disk),
+              pins.ts (which apps may be pinned to the desktop),
               basic/ (the BASIC engine), beanchallenge/ (the game's rules),
               draw/ (the vector document model and the SVG file format),
               packages/ (the .pkg format and the sandbox protocol)
@@ -150,7 +151,18 @@ wording comes from. Restart skips the parked window and boots straight back up.
   the static centred position are its own.
 - `reboot()` clears windows, alerts and panels but **not** `fs` — a reboot keeps
   the disk. Relaunching the boot Tracker is left to the component, because
-  `registry.ts` imports the store and the store must not import it back.
+  `registry.ts` imports the store and the store must not import it back. It
+  also bumps `boots`, which `Desktop` keys `DesktopIcons` on, so a dragged icon
+  goes back to the column after any reboot as it would after a reload.
+- **Factory Reset is a third mode, `'reset'`**: Restart with the wipe at the
+  bottom. It always confirms, even on an empty desktop, with one alert naming
+  everything lost; it quits every window exactly as Restart does, and only
+  once the last one has gone does `Shutdown.tsx` await `factoryReset()` and
+  boot. So a window whose guard refuses abandons the reset with *nothing*
+  wiped — wiping first would leave StyledEdit editing a file that no longer
+  exists and a package window running with no payload behind it. Only Shut
+  Down parks: Restart and Reset reach `'down'` too, but keep their own title
+  and a status line for the beat before they boot.
 
 ## BASIC graphics and the screen window
 
@@ -267,7 +279,8 @@ language, not drawing — user-defined `TYPE`s first, then `DEFINT`, `STATIC`,
    (`{ windowId, args }`), plus `src/apps/myapp.css` if it needs styles.
 2. End the file with `registerApp({ id, name, component, icon, defaultW,
    defaultH, minW, minH })`. Add `singleton: true` to reuse one window,
-   `hidden: true` to keep it out of the Deskbar menu.
+   `hidden: true` to keep it out of the Deskbar menu, `category: 'game'` to
+   list it with the games rather than the applications.
 3. Add `import './MyApp'` to `src/apps/index.ts`.
 4. Draw an icon in `lib/icons.tsx` on the same 32-unit grid.
 
@@ -922,13 +935,17 @@ element**. Everything above them — metrics, the `--z-*` ladder, and
   otherwise paint straight over a curtain rendered inside it. Reduced motion
   skips the curtain and swaps the palette outright.
 - A new persisted setting must be added to `tests/setup.ts`'s reset literal, or
-  it leaks between tests.
+  it leaks between tests, and to `DEFAULTS` in `store/settings.ts`, or it will
+  not compile — which is what puts it in the factory reset. Besides the theme, clock, model and key, the record
+  holds `trackerView` (icon or list, one choice for every Tracker window,
+  which reads it rather than keeping a copy) and `pinned` (see the desktop
+  icon column under Conventions).
 
 ## Preferences
 
 `apps/Preferences.tsx` is the settings panel: an **Appearance** box holding the
 light/dark radios, a **Clock** box holding the 12/24-hour radios, and a **Disk**
-box holding the node count and *Reset disk…*.
+box holding the node count and *Factory Reset…*.
 R5 kept one preflet per setting in a Preferences folder; there is not enough
 here for a folder, so this is one panel of labelled `Box`es — the shape a
 preflet had, with more than one box in it.
@@ -941,10 +958,17 @@ preflet had, with more than one box in it.
   power, and a setting belongs in the settings panel. The radios are a view over
   `useSettings`, never their own state, so a theme restored from localStorage
   arrives already marked.
-- **`lib/disk.ts` owns the reset confirmation**, because About offers it too and
+- **`lib/disk.ts` owns the factory reset**, because About offers it too and
   a destructive action's wording must not drift between the two places that
-  offer it. It reads the stores through `getState()` for the same reason
-  `launchApp` does: it is an action, not a subscription.
+  offer it. `factoryReset()` is an explicit list of everything that outlives a
+  reload — the disk, every setting (the API key included, via
+  `useSettings.reset()` and its typed `DEFAULTS`), every installed package
+  (`removePackage`, the prompt-free core of `uninstallPackage`) and Bean
+  Challenge's progress. **A new persisted key has to be added there as well
+  as to `tests/setup.ts`**; `tests/factoryreset.test.tsx` pushes every one off
+  its default first and fails if the wipe misses it. Not `localStorage.clear()`
+  and a reload: a debounced write still pending would land after the clear, and
+  the packages store's open IndexedDB connection blocks a `deleteDatabase`.
 - **The clock setting defaults to the locale's own habit**, resolved once as
   `DEFAULT_CLOCK` in `store/settings.ts` rather than written as a constant.
   Picking either literal would have changed the time under half the people who
@@ -1137,6 +1161,16 @@ because the project has no backend to proxy through.
   places wired today: the desktop (the Be menu, as R5 did), a desktop icon,
   a Tracker item and a Tracker's empty space, a window tab, and a Deskbar
   entry.
+- **The Be menu is sectioned by `AppDef.category`**, with separators and no
+  captions: the applications (`native`, the default), the games (`game` —
+  Tetris and Bean Challenge), then what Coffee Shop installed (`package`). A
+  section with nothing in it is left out, so there is no doubled separator
+  until something is installed. `system` is Preferences, listed under *About
+  BeanWeb…* rather than among the applications, because it is about the
+  desktop rather than something you do on it. `package` is set by
+  `registerPackageApp` and is not a manifest field: a third-party app cannot
+  list itself among the system's own. `shell/appMenu.ts` builds it once for
+  both the Deskbar and the desktop's right-click.
 - **Only override the native menu where there is something better.** A text
   field keeps the browser's, because ours cannot paste — the clipboard is the
   browser's to give — and replacing it would take away the one item the user
@@ -1161,6 +1195,17 @@ because the project has no backend to proxy through.
   a user reaches for cold — the store is one, which is why it sits above Trash
   rather than only in the Deskbar menu. **Trash keeps the foot of the column**,
   so anything new is inserted above it and Trash moves down.
+- **The user's pins go between the literal and Trash.** *Pin to Desktop* on an
+  app in Tracker or on a running app's Deskbar entry adds its id to
+  `settings.pinned`; *Remove from Desktop* on the icon (or the same two places)
+  takes it off. `lib/pins.ts` is the one rule for what may be pinned — never a
+  hidden app, never one the literal already carries — so the three menus
+  cannot disagree. The icon list is *derived* from the literal, the pins and
+  `useApps()`, with only dragged positions held as state: an uninstalled
+  package's pin is kept but not drawn, and reappears if it is reinstalled. A
+  column that would run off the foot of the screen wraps to a second one,
+  and Trash stays at the foot of the first.
+  Dragged positions are still per-session.
 - **A desktop icon's label wraps to two lines; it does not ellipsise.**
   `Coffee Shop` on one 72px line came out `Coffee S…`, which reads as a
   different name. The clamp is two lines because the pitch is fixed, and a

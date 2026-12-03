@@ -1,26 +1,51 @@
 import { useDesktop } from '@/store/desktop'
 import { useFs } from '@/store/fs'
+import { usePackages } from '@/store/packages'
+import { useSettings } from '@/store/settings'
+import { clearProgress } from '@/lib/beanchallenge/progress'
+import { removePackage } from '@/lib/packages/install'
 
 /**
- * Confirm, then restore the seeded disk.
+ * Factory reset: confirm, quit every application, then restore everything a
+ * first boot would find.
  *
  * Lives here rather than in either caller because About and Preferences both
  * offer it, and a destructive action's wording must not be able to drift
- * between the two places that offer it. Reads the stores through `getState()`
- * for the same reason `launchApp` does -- it is an action, not a subscription,
- * and nothing renders from it.
+ * between the two places that offer it.
  *
- * Resolves true only if the disk was actually reset.
+ * It is the Restart sequence with a wipe at the bottom, not a wipe followed by
+ * a restart. Quitting first is the whole point: a window with unsaved work can
+ * refuse, and then nothing has been touched -- where wiping first would leave
+ * StyledEdit pointing at a file that no longer exists and a package's window
+ * running with no code behind it. `beginShutdown('reset')` raises the one
+ * confirmation; `shell/Shutdown.tsx` calls `factoryReset` once every window
+ * has gone, then boots.
+ *
+ * Resolves true if the sequence was started.
  */
-export async function confirmResetDisk(): Promise<boolean> {
-  const answer = await useDesktop.getState().showAlert(
-    'stop',
-    'Reset filesystem',
-    'Every file you have created or edited will be discarded and the\noriginal disk contents restored.\n\nThis cannot be undone.',
-    ['Cancel', 'Reset'],
-    0,
-  )
-  if (answer !== 1) return false
+export function confirmFactoryReset(): Promise<boolean> {
+  return useDesktop.getState().beginShutdown('reset')
+}
+
+/**
+ * The wipe. Every piece of state that outlives a reload is listed here, and a
+ * new one has to be added -- the same rule as `tests/setup.ts`'s reset literal.
+ *
+ * - the disk (`beanweb.fs.v1`), which also takes `/boot/home/packages`
+ * - every setting (`beanweb.settings.v1`), the sealed API key included; the
+ *   keystore's own CryptoKey is left, since with nothing sealed it opens nothing
+ * - every installed package: index, payload and registration
+ * - Bean Challenge's progress
+ *
+ * Not `localStorage.clear()` plus a reload: a debounced write still pending
+ * would land after the clear, and the packages store's open IndexedDB
+ * connection would block a `deleteDatabase` indefinitely.
+ */
+export async function factoryReset(): Promise<void> {
   useFs.getState().reset()
-  return true
+  useSettings.getState().reset()
+  // A snapshot: removePackage drops each from the list being walked.
+  const installed = usePackages.getState().installed.map((p) => p.manifest.id)
+  for (const id of installed) await removePackage(id)
+  clearProgress()
 }

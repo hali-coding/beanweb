@@ -70,6 +70,7 @@ export function registerPackageApp(pkg: InstalledPackage) {
     minH: manifest.window.minH,
     singleton: manifest.singleton,
     extensions: manifest.extensions,
+    category: 'package',
   })
 }
 

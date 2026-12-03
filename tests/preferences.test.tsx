@@ -123,7 +123,12 @@ describe('Preferences', () => {
   })
 })
 
-describe('resetting the disk', () => {
+/*
+ * The whole sequence -- quitting windows, the wipe, the reboot -- is in
+ * tests/factoryreset.test.tsx. These only check that both places offering it
+ * raise the same confirmation, and that backing out of it changes nothing.
+ */
+describe('factory reset from Preferences and About', () => {
   const writeAFile = () => {
     useFs.getState().write('/boot/home/scratch.txt', 'temporary')
     return Object.keys(useFs.getState().nodes).length
@@ -134,7 +139,7 @@ describe('resetting the disk', () => {
     await launch('Preferences')
 
     const withFile = writeAFile()
-    fireEvent.click(byText('.prefs .b-button', 'Reset disk'))
+    fireEvent.click(byText('.prefs .b-button', 'Factory Reset'))
     await waitFor(() => expect($('.b-alert')).toBeTruthy())
     expect($('.b-alert-text')?.textContent).toContain('cannot be undone')
 
@@ -144,36 +149,20 @@ describe('resetting the disk', () => {
     expect(useFs.getState().nodes['/boot/home/scratch.txt']).toBeTruthy()
   })
 
-  it('restores the seeded disk on confirm', async () => {
-    render(<Desktop />)
-    await launch('Preferences')
-
-    const seeded = Object.keys(useFs.getState().nodes).length
-    writeAFile()
-
-    fireEvent.click(byText('.prefs .b-button', 'Reset disk'))
-    await waitFor(() => expect($('.b-alert')).toBeTruthy())
-    fireEvent.click(alertButton('Reset'))
-
-    await waitFor(() =>
-      expect(useFs.getState().nodes['/boot/home/scratch.txt']).toBeUndefined(),
-    )
-    expect(Object.keys(useFs.getState().nodes)).toHaveLength(seeded)
-  })
-
   it('About offers the same warning, from the same helper', async () => {
     render(<Desktop />)
     await launch('About BeanWeb')
 
-    writeAFile()
-    fireEvent.click(byText('.about .b-button', 'Reset disk'))
+    fireEvent.click(byText('.about .b-button', 'Factory Reset'))
     await waitFor(() => expect($('.b-alert')).toBeTruthy())
-    expect($('.b-alert-text')?.textContent).toContain('cannot be undone')
+    const about = $('.b-alert-text')?.textContent
+    fireEvent.click(alertButton('Cancel'))
+    await waitFor(() => expect($('.b-alert')).toBeNull())
 
-    fireEvent.click(alertButton('Reset'))
-    await waitFor(() =>
-      expect(useFs.getState().nodes['/boot/home/scratch.txt']).toBeUndefined(),
-    )
+    await launch('Preferences')
+    fireEvent.click(byText('.prefs .b-button', 'Factory Reset'))
+    await waitFor(() => expect($('.b-alert')).toBeTruthy())
+    expect($('.b-alert-text')?.textContent).toBe(about)
   })
 })
 

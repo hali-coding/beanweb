@@ -40,6 +40,28 @@ describe('right-click menus', () => {
     expect($('.b-menu')).toBeFalsy()
   })
 
+  it('splits the Be menu into sections, with no empty one and no captions', async () => {
+    render(<Desktop />)
+    await waitFor(() => expect($('.b-window')).toBeTruthy())
+
+    fireEvent.contextMenu($('.b-workspace')!)
+    await waitFor(() => expect($('.b-menu')).toBeTruthy())
+    // Items and separators in paint order.
+    const rows = $$('.b-menu-separator, .b-menu-item').map((n) =>
+      n.classList.contains('b-menu-separator') ? '---' : n.querySelectorAll('span')[1]?.textContent,
+    )
+    const sections = rows.join('|').split('|---|').map((s) => s.split('|'))
+    // Nothing installed, so no third-party section and no doubled separator.
+    expect(sections).toHaveLength(4)
+    expect(sections[0]).toContain('Terminal')
+    expect(sections[0]).not.toContain('Preferences')
+    expect(sections[1]).toEqual(['Tetris', 'Bean Challenge'])
+    // Preferences sits with About rather than among the applications.
+    expect(sections[2]).toEqual(['About BeanWeb…', 'Preferences'])
+    expect(sections[3]).toEqual(['Restart', 'Shut Down'])
+    expect($('.b-menu-heading')).toBeNull()
+  })
+
   it('offers Open on a desktop icon, and a shell in a folder', async () => {
     render(<Desktop />)
     await waitFor(() => expect($('.b-window')).toBeTruthy())

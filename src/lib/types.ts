@@ -61,8 +61,13 @@ export interface KeyPromptState {
   resolve: (key: string | null) => void
 }
 
-/** Shut Down parks the desktop; Restart quits everything and boots again. */
-export type ShutdownMode = 'shutdown' | 'restart'
+/**
+ * Shut Down parks the desktop; Restart quits everything and boots again; Reset
+ * quits everything, restores factory defaults, and boots again. Reset rides
+ * the same sequence so an app holding unsaved work can refuse it -- and then
+ * nothing at all is wiped.
+ */
+export type ShutdownMode = 'shutdown' | 'restart' | 'reset'
 
 export interface ShutdownState {
   mode: ShutdownMode

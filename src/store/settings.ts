@@ -24,6 +24,9 @@ function localeClockFormat(): ClockFormat {
 
 export const DEFAULT_CLOCK: ClockFormat = localeClockFormat()
 
+/** How Tracker lays out a folder. One setting for every Tracker window. */
+export type TrackerView = 'icon' | 'list'
+
 /**
  * Desktop settings, persisted to localStorage.
  *
@@ -56,6 +59,10 @@ interface Persisted {
   theme: Theme
   /** 12- or 24-hour Deskbar clock; the locale's own habit until changed. */
   clock: ClockFormat
+  /** Icon or list view, for every Tracker window -- R5 kept it per folder. */
+  trackerView: TrackerView
+  /** App ids pinned to the desktop, in the order they were pinned. */
+  pinned: string[]
 }
 
 /**
@@ -68,6 +75,23 @@ interface Record_ {
   model: string
   theme: Theme
   clock: ClockFormat
+  trackerView: TrackerView
+  pinned: string[]
+}
+
+/**
+ * What every setting is on a desktop nobody has touched. `load()` falls back to
+ * these and `reset()` restores them, so a factory reset and a first boot cannot
+ * disagree. Typed as `Persisted` on purpose: a new setting does not compile
+ * until it has a default here, which is what stops one surviving a reset.
+ */
+const DEFAULTS: Persisted = {
+  apiKey: '',
+  model: DEFAULT_MODEL,
+  theme: 'light',
+  clock: DEFAULT_CLOCK,
+  trackerView: 'icon',
+  pinned: [],
 }
 
 function readRecord(): Partial<Record_> & { apiKey?: unknown } {
@@ -93,10 +117,16 @@ function readRecord(): Partial<Record_> & { apiKey?: unknown } {
 function load(): Persisted {
   const parsed = readRecord()
   return {
-    apiKey: typeof parsed.apiKey === 'string' ? parsed.apiKey : '',
-    model: typeof parsed.model === 'string' && parsed.model ? parsed.model : DEFAULT_MODEL,
-    theme: parsed.theme === 'dark' ? 'dark' : 'light',
-    clock: parsed.clock === '12h' || parsed.clock === '24h' ? parsed.clock : DEFAULT_CLOCK,
+    apiKey: typeof parsed.apiKey === 'string' ? parsed.apiKey : DEFAULTS.apiKey,
+    model: typeof parsed.model === 'string' && parsed.model ? parsed.model : DEFAULTS.model,
+    theme: parsed.theme === 'dark' ? 'dark' : DEFAULTS.theme,
+    clock: parsed.clock === '12h' || parsed.clock === '24h' ? parsed.clock : DEFAULTS.clock,
+    trackerView: parsed.trackerView === 'list' ? 'list' : DEFAULTS.trackerView,
+    // Ids only, deduped. An id whose app is not registered -- a package since
+    // removed -- is kept and simply not drawn, so reinstalling brings it back.
+    pinned: Array.isArray(parsed.pinned)
+      ? [...new Set(parsed.pinned.filter((id): id is string => typeof id === 'string' && id !== ''))]
+      : DEFAULTS.pinned,
   }
 }
 
@@ -116,7 +146,14 @@ async function writeRecord(state: Persisted, mine: number) {
   // session. Falling back to plain text is the one thing this must not do.
   const key = state.apiKey ? await seal(state.apiKey) : null
   if (mine !== generation) return
-  const record: Record_ = { key, model: state.model, theme: state.theme, clock: state.clock }
+  const record: Record_ = {
+    key,
+    model: state.model,
+    theme: state.theme,
+    clock: state.clock,
+    trackerView: state.trackerView,
+    pinned: state.pinned,
+  }
   try {
     localStorage.setItem(STORAGE_KEY, JSON.stringify(record))
   } catch {
@@ -131,6 +168,11 @@ interface SettingsStore extends Persisted {
   setTheme: (theme: Theme) => void
   toggleTheme: () => void
   setClock: (clock: ClockFormat) => void
+  setTrackerView: (view: TrackerView) => void
+  pinApp: (id: string) => void
+  unpinApp: (id: string) => void
+  /** Every setting back to `DEFAULTS`, the API key included. Factory reset. */
+  reset: () => void
 }
 
 /**
@@ -139,7 +181,14 @@ interface SettingsStore extends Persisted {
  * instead of remembering to thread it through each setter.
  */
 function snapshot(s: SettingsStore): Persisted {
-  return { apiKey: s.apiKey, model: s.model, theme: s.theme, clock: s.clock }
+  return {
+    apiKey: s.apiKey,
+    model: s.model,
+    theme: s.theme,
+    clock: s.clock,
+    trackerView: s.trackerView,
+    pinned: s.pinned,
+  }
 }
 
 export const useSettings = create<SettingsStore>((set, get) => {
@@ -159,6 +208,16 @@ export const useSettings = create<SettingsStore>((set, get) => {
     setTheme: (theme) => commit({ theme }),
     toggleTheme: () => commit({ theme: get().theme === 'dark' ? 'light' : 'dark' }),
     setClock: (clock) => commit({ clock }),
+    setTrackerView: (trackerView) => commit({ trackerView }),
+    pinApp: (id) => {
+      if (!get().pinned.includes(id)) commit({ pinned: [...get().pinned, id] })
+    },
+    unpinApp: (id) => {
+      if (get().pinned.includes(id)) commit({ pinned: get().pinned.filter((p) => p !== id) })
+    },
+    // A fresh array, never DEFAULTS.pinned itself: pinApp spreads into a new
+    // one anyway, but a shared default is one careless push from a leak.
+    reset: () => commit({ ...DEFAULTS, pinned: [] }),
   }
 })
 

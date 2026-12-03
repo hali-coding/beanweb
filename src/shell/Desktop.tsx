@@ -1,6 +1,7 @@
 import { useEffect, useRef } from 'react'
 import { WindowLayer } from '@/wm/WindowLayer'
 import { launchApp } from '@/apps/registry'
+import { useDesktop } from '@/store/desktop'
 import { useContextMenu } from '@/widgets/Menu'
 import { useAppMenuItems } from './appMenu'
 import { Deskbar } from './Deskbar'
@@ -17,6 +18,10 @@ export function Desktop() {
   const booted = useRef(false)
   const context = useContextMenu()
   const appItems = useAppMenuItems()
+  // Remounts the icons on every reboot, so a dragged icon goes back to the
+  // column as it would after a reload -- and pins removed by a factory reset
+  // take their dragged positions with them.
+  const boots = useDesktop((s) => s.boots)
 
   // Open a Tracker on home the first time the desktop mounts, so the session
   // starts with something on screen. The ref survives StrictMode's double
@@ -54,7 +59,7 @@ export function Desktop() {
           if (e.target === e.currentTarget) context.open(e, appItems)
         }}
       >
-        <DesktopIcons />
+        <DesktopIcons key={boots} />
         <WindowLayer />
       </div>
       {context.menu}

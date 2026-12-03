@@ -100,6 +100,29 @@ describe('installing a package', () => {
     forget(PKG)
   })
 
+  it('is listed in a section of its own, apart from the built-ins', async () => {
+    render(<Desktop />)
+    await install(pkgBytes())
+    expect(getApp(PKG)?.category).toBe('package')
+
+    // The desktop's right-click is the same list as the Deskbar's.
+    fireEvent.contextMenu($('.b-workspace')!)
+    await waitFor(() => expect($('.b-menu')).toBeTruthy())
+    const rows = $$('.b-menu-separator, .b-menu-item').map((n) =>
+      n.classList.contains('b-menu-separator') ? '---' : n.querySelectorAll('span')[1]?.textContent,
+    )
+    // Its own section, after the games and before About.
+    const at = rows.indexOf('Bean Paint')
+    expect(rows[at - 1]).toBe('---')
+    expect(rows[at - 2]).toBe('Bean Challenge')
+    expect(rows[at + 1]).toBe('---')
+    expect(rows[at + 2]).toBe('About BeanWeb…')
+    // ...and nowhere else.
+    expect(rows.filter((r) => r === 'Bean Paint')).toHaveLength(1)
+
+    forget(PKG)
+  })
+
   it('claims the file types its manifest declares', async () => {
     render(<Desktop />)
     expect(appForFile('sketch.bpaint')).toBeUndefined()

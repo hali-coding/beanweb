@@ -52,7 +52,14 @@ beforeEach(() => {
   useFs.getState().reset()
   // Explicit literal, not a reset() action: a new persisted field keeps its
   // previous value across tests until it is added here.
-  useSettings.setState({ apiKey: '', model: DEFAULT_MODEL, theme: 'light', clock: DEFAULT_CLOCK })
+  useSettings.setState({
+    apiKey: '',
+    model: DEFAULT_MODEL,
+    theme: 'light',
+    clock: DEFAULT_CLOCK,
+    trackerView: 'icon',
+    pinned: [],
+  })
   usePackages.setState({ installed: [] })
   document.documentElement.removeAttribute('data-theme')
 })

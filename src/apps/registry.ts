@@ -7,6 +7,16 @@ export interface AppProps {
   args?: Record<string, string>
 }
 
+/**
+ * Which section of the Be menu an app is listed under. `native` ships with
+ * BeanWeb, `game` ships with it and is for play, `system` is about the desktop
+ * itself and sits beside *About BeanWeb…* rather than among the applications,
+ * and `package` is anything installed from Coffee Shop -- set by
+ * `registerPackageApp`, never by a package's own manifest, so a third-party
+ * app cannot pass itself off as part of the system.
+ */
+export type AppCategory = 'native' | 'game' | 'system' | 'package'
+
 export interface AppDef {
   id: string
   name: string
@@ -22,6 +32,8 @@ export interface AppDef {
   hidden?: boolean
   /** File types this app opens, lower case and with the dot -- ['.bas']. */
   extensions?: string[]
+  /** The Be menu section it is listed in; `native` when left out. */
+  category?: AppCategory
 }
 
 /**

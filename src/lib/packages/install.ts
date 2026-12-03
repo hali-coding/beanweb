@@ -188,6 +188,19 @@ export async function uninstallPackage(id: string): Promise<boolean> {
     if (useDesktop.getState().windows[winId]) return false
   }
 
+  await removePackage(id)
+  return true
+}
+
+/**
+ * The removal itself, with no prompt and no windows closed -- the caller has
+ * already done both. `uninstallPackage` asks about one package; the factory
+ * reset asks once about all of them and quits every window first.
+ */
+export async function removePackage(id: string): Promise<void> {
+  const pkg = usePackages.getState().get(id)
+  if (!pkg) return
+
   unregisterPackageApp(id)
   usePackages.getState().drop(id)
   await deletePayload(id)
@@ -195,8 +208,6 @@ export async function uninstallPackage(id: string): Promise<boolean> {
   const fs = useFs.getState()
   const stub = stubPath(pkg.manifest.name, id)
   if (fs.nodes[stub]?.appId === id) fs.remove(stub)
-
-  return true
 }
 
 /**
