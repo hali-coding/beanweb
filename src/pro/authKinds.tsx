@@ -30,20 +30,30 @@ export interface StepProps {
   onError: (message: string) => void
   /** Back to the first step, to use another name. */
   onBack: () => void
+  /**
+   * A sign-in request is in flight. Login blocks every way back to the first
+   * step until it settles: going back does not cancel the request, and a
+   * success that lands afterwards sets the session cookie and reloads into
+   * the desktop of the name the person just walked away from.
+   */
+  onPending: (pending: boolean) => void
 }
 
-function PasswordStep({ provider, username, onSignedIn, onError, onBack }: StepProps) {
+function PasswordStep({ provider, username, onSignedIn, onError, onBack, onPending }: StepProps) {
   const [password, setPassword] = useState('')
   const [busy, setBusy] = useState(false)
 
   const submit = async (e: FormEvent) => {
     e.preventDefault()
+    if (busy) return
     setBusy(true)
+    onPending(true)
     const result = await loginInPlace(provider.id, { username, password }).catch((err: Error) => ({
       ok: false as const,
       message: err.message,
     }))
     setBusy(false)
+    onPending(false)
     if (result.ok) onSignedIn()
     else {
       setPassword('')

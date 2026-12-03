@@ -146,6 +146,10 @@
   text-decoration: underline;
   cursor: pointer;
 }
+.pro-login-link:disabled {
+  color: var(--panel-text-disabled);
+  cursor: default;
+}
 .pro-login-link:focus-visible {
   outline: calc(2 * var(--hairline)) solid var(--navigation);
   outline-offset: 1px;

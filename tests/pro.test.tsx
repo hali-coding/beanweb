@@ -537,6 +537,37 @@ describe('Login', () => {
     expect((screen.getByLabelText('Password') as HTMLInputElement).value).toBe('')
   })
 
+  it('cannot go back to another name while a password is being checked', async () => {
+    // Going back does not cancel the request; a late success would sign in
+    // as the name just walked away from. So every way back waits for it.
+    let answer!: (r: Response) => void
+    const fetch = stubServer([LOCAL])
+    const base = fetch.getMockImplementation()!
+    fetch.mockImplementation(async (url: string, init?: RequestInit) =>
+      url.endsWith('/auth/local/login') ? new Promise<Response>((r) => (answer = r)) : base(url, init),
+    )
+    render(<Login />)
+    await typeName('ada')
+    fireEvent.change(await screen.findByLabelText('Password'), { target: { value: 'right' } })
+    await act(async () => {
+      fireEvent.submit(screen.getByRole('form', { name: 'Log in as ada' }))
+    })
+
+    const notYou = screen.getByRole('button', { name: 'Not you?' }) as HTMLButtonElement
+    expect(notYou.disabled).toBe(true)
+    expect((screen.getByRole('button', { name: 'Back' }) as HTMLButtonElement).disabled).toBe(true)
+    fireEvent.click(notYou)
+    fireEvent.keyDown(screen.getByLabelText('Password'), { key: 'Escape' })
+    expect(screen.getByLabelText('Password')).toBeTruthy() // still on the second step
+
+    await act(async () => {
+      answer(new Response('{"error":"That name and password did not match."}', { status: 401 }))
+    })
+    expect(((await screen.findByRole('button', { name: 'Not you?' })) as HTMLButtonElement).disabled).toBe(false)
+    fireEvent.keyDown(screen.getByLabelText('Password'), { key: 'Escape' })
+    expect(await screen.findByLabelText('Name')).toBeTruthy()
+  })
+
   it('an SSO name goes straight to the identity provider, name and all', async () => {
     stubServer([OKTA, LOCAL], () => OKTA)
     const assign = vi.spyOn(navigation, 'assign').mockImplementation(() => undefined)

@@ -38,6 +38,9 @@ export function Login({ error: initialError }: { error?: string }) {
   const [step, setStep] = useState<Step>({ stage: 'name' })
   const [username, setUsername] = useState('')
   const [busy, setBusy] = useState(false)
+  // A password is being checked: no way back to the first step until it
+  // settles (StepProps.onPending says why).
+  const [pending, setPending] = useState(false)
   const windowRef = useRef<HTMLDivElement>(null)
   useDragWindow(windowRef)
 
@@ -77,6 +80,7 @@ export function Login({ error: initialError }: { error?: string }) {
   }
 
   const back = () => {
+    if (pending) return
     setError(undefined)
     setStep({ stage: 'name' })
   }
@@ -98,7 +102,7 @@ export function Login({ error: initialError }: { error?: string }) {
         aria-modal="true"
         aria-label="Log In"
         onKeyDown={(e) => {
-          if (e.key === 'Escape' && step.stage === 'auth') {
+          if (e.key === 'Escape' && step.stage === 'auth' && !pending) {
             e.preventDefault()
             back()
           }
@@ -126,7 +130,7 @@ export function Login({ error: initialError }: { error?: string }) {
                 <div className="pro-login-who">
                   <span className="pro-login-who-label">Logging in as</span>
                   <strong className="pro-login-who-name">{step.username}</strong>
-                  <button type="button" className="pro-login-link" onClick={back}>
+                  <button type="button" className="pro-login-link" onClick={back} disabled={pending}>
                     Not you?
                   </button>
                 </div>
@@ -181,6 +185,7 @@ export function Login({ error: initialError }: { error?: string }) {
                   onSignedIn={() => window.location.reload()}
                   onError={setError}
                   onBack={back}
+                  onPending={setPending}
                 />
               )}
             </div>
