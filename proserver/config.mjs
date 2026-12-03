@@ -82,6 +82,12 @@ export function loadConfig(env = process.env) {
       label: get('LABEL'),
       /** Signing in is refused unless the user is in one of these groups. */
       requireGroups: list(get('REQUIRE_GROUPS')),
+      /**
+       * Email domains whose people sign in here: the login screen asks for a
+       * name first, and `ada@example.com` goes to the provider that lists
+       * `example.com`. See `chooseProvider` in auth/index.mjs.
+       */
+      domains: list(get('DOMAINS')).map((d) => d.toLowerCase().replace(/^@/, '')),
     }
     if (kind === 'oidc') {
       for (const name of ['ISSUER', 'CLIENT_ID', 'CLIENT_SECRET']) {
@@ -142,6 +148,16 @@ export function loadConfig(env = process.env) {
     autoLogin:
       env.AUTH_AUTO_LOGIN ??
       (providers.length === 1 && providers[0].kind === 'anonymous' ? providers[0].id : null),
+    /**
+     * Where a name the login screen cannot place goes: no domain claims it and
+     * no local account has it. Defaults to the local provider if there is one
+     * -- so a typo gets "did not match" rather than a trip to Okta -- and
+     * otherwise to the first provider that asks who you are.
+     */
+    defaultProvider:
+      env.AUTH_DEFAULT ||
+      (providers.find((p) => p.kind === 'local') ?? providers.find((p) => p.kind !== 'anonymous'))?.id ||
+      null,
     sessionHours: read('SESSION_HOURS', (v) => int(v, 12)),
     idleMinutes: read('SESSION_IDLE_MINUTES', (v) => int(v, 120)),
     admin: {
@@ -165,6 +181,10 @@ export function loadConfig(env = process.env) {
 
   if (config.autoLogin && !providers.some((p) => p.id === config.autoLogin && p.kind === 'anonymous')) {
     problems.push(`AUTH_AUTO_LOGIN: "${config.autoLogin}" is not an anonymous provider in AUTH_PROVIDERS`)
+  }
+
+  if (env.AUTH_DEFAULT && !providers.some((p) => p.id === env.AUTH_DEFAULT && p.kind !== 'anonymous')) {
+    problems.push(`AUTH_DEFAULT: "${env.AUTH_DEFAULT}" is not an oidc or local provider in AUTH_PROVIDERS`)
   }
 
   if (problems.length) {

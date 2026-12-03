@@ -44,7 +44,9 @@ export function createOidcProvider(p, config) {
     kind: 'redirect',
     label: p.label,
 
-    async begin() {
+    /** `loginHint` is the name typed on the login screen, passed on as OIDC's
+     *  `login_hint` so the identity provider does not ask for it twice. */
+    async begin({ loginHint } = {}) {
       const oidc = await configuration()
       const verifier = client.randomPKCECodeVerifier()
       const flow = { state: client.randomState(), nonce: client.randomNonce(), verifier }
@@ -55,6 +57,7 @@ export function createOidcProvider(p, config) {
         code_challenge_method: 'S256',
         state: flow.state,
         nonce: flow.nonce,
+        ...(loginHint ? { login_hint: loginHint } : {}),
       })
       return { url: url.href, flow }
     },

@@ -11,7 +11,7 @@ import { launchStartupApps } from '@/lib/startup'
 import { installPackage } from '@/lib/packages/install'
 import { useDesktop } from '@/store/desktop'
 import { useFs } from '@/store/fs'
-import { parseSession, writeState, type WriteResult } from '@/pro/api'
+import { navigation, parseSession, writeState, type WriteResult } from '@/pro/api'
 import { serverBackend } from '@/pro/serverBackend'
 import { Login } from '@/pro/Login'
 
@@ -469,24 +469,141 @@ describe('Login', () => {
     window.history.replaceState(null, '', '/')
   })
 
-  const stubProviders = (providers: unknown[]) =>
-    vi.stubGlobal(
-      'fetch',
-      vi.fn(async () => new Response(JSON.stringify({ providers }), { status: 200 })),
-    )
+  /** The server, by route: the provider list, and where a name signs in. */
+  const stubServer = (providers: unknown[], discover: (name: string) => unknown = () => providers[0]) => {
+    const fetch = vi.fn(async (url: string, init?: RequestInit) => {
+      if (url.endsWith('/auth/providers')) return new Response(JSON.stringify({ providers }), { status: 200 })
+      if (url.endsWith('/auth/discover')) {
+        const { username } = JSON.parse(String(init?.body)) as { username: string }
+        return new Response(JSON.stringify({ provider: discover(username) }), { status: 200 })
+      }
+      if (url.endsWith('/auth/local/login')) {
+        const { password } = JSON.parse(String(init?.body)) as { password: string }
+        return password === 'right'
+          ? new Response('{"ok":true}', { status: 200 })
+          : new Response('{"error":"That name and password did not match."}', { status: 401 })
+      }
+      return new Response('{}', { status: 404 })
+    })
+    vi.stubGlobal('fetch', fetch)
+    return fetch
+  }
+  const stubProviders = (providers: unknown[]) => stubServer(providers)
 
-  it('offers each provider the way its kind is used', async () => {
-    stubProviders([
-      { id: 'okta', kind: 'redirect', label: 'Log in with Okta' },
-      { id: 'kiosk', kind: 'auto', label: 'Continue as Guest' },
-      { id: 'local', kind: 'credentials', label: 'Log In' },
-      { id: 'weird', kind: 'telepathy', label: 'Think hard' },
-    ])
+  const OKTA = { id: 'okta', kind: 'redirect', label: 'Log in with Okta' }
+  const LOCAL = { id: 'local', kind: 'credentials', label: 'Log In' }
+  const KIOSK = { id: 'kiosk', kind: 'auto', label: 'Continue as Guest' }
+
+  const typeName = async (name: string) => {
+    const field = await screen.findByLabelText(/^Name/)
+    fireEvent.change(field, { target: { value: name } })
+    await act(async () => {
+      fireEvent.submit(screen.getByRole('form', { name: 'Log In' }))
+    })
+  }
+
+  it('asks for a name first, with a guest beside it, and nothing else', async () => {
+    stubServer([OKTA, KIOSK, LOCAL, { id: 'weird', kind: 'telepathy', label: 'Think hard' }])
     render(<Login />)
-    expect(await screen.findByText('Log in with Okta')).toBeTruthy()
+    expect(await screen.findByLabelText('Name or email')).toBeTruthy()
     expect(screen.getByText('Continue as Guest')).toBeTruthy()
-    expect(screen.getByRole('form', { name: 'Log In' })).toBeTruthy()
+    expect(screen.queryByText('Log in with Okta')).toBeNull()
+    expect(screen.queryByLabelText('Password')).toBeNull()
     expect(screen.queryByText('Think hard')).toBeNull()
+    expect((screen.getByRole('button', { name: 'Next' }) as HTMLButtonElement).disabled).toBe(true)
+  })
+
+  it('a local name gets a password box; Back and Escape return with the name kept', async () => {
+    stubServer([OKTA, LOCAL], (name) => (name === 'ada' ? LOCAL : OKTA))
+    render(<Login />)
+    await typeName('ada')
+
+    expect(await screen.findByLabelText('Password')).toBeTruthy()
+    expect(screen.getByText('ada')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Not you?' }))
+    expect(((await screen.findByLabelText('Name or email')) as HTMLInputElement).value).toBe('ada')
+
+    await typeName('ada')
+    const password = await screen.findByLabelText('Password')
+    fireEvent.keyDown(password, { key: 'Escape' })
+    expect(await screen.findByLabelText('Name or email')).toBeTruthy()
+
+    await typeName('ada')
+    fireEvent.change(await screen.findByLabelText('Password'), { target: { value: 'wrong' } })
+    await act(async () => {
+      fireEvent.submit(screen.getByRole('form', { name: 'Log in as ada' }))
+    })
+    expect((await screen.findByRole('alert')).textContent).toMatch(/did not match/)
+    expect((screen.getByLabelText('Password') as HTMLInputElement).value).toBe('')
+  })
+
+  it('cannot go back to another name while a password is being checked', async () => {
+    // Going back does not cancel the request; a late success would sign in
+    // as the name just walked away from. So every way back waits for it.
+    let answer!: (r: Response) => void
+    const fetch = stubServer([LOCAL])
+    const base = fetch.getMockImplementation()!
+    fetch.mockImplementation(async (url: string, init?: RequestInit) =>
+      url.endsWith('/auth/local/login') ? new Promise<Response>((r) => (answer = r)) : base(url, init),
+    )
+    render(<Login />)
+    await typeName('ada')
+    fireEvent.change(await screen.findByLabelText('Password'), { target: { value: 'right' } })
+    await act(async () => {
+      fireEvent.submit(screen.getByRole('form', { name: 'Log in as ada' }))
+    })
+
+    const notYou = screen.getByRole('button', { name: 'Not you?' }) as HTMLButtonElement
+    expect(notYou.disabled).toBe(true)
+    expect((screen.getByRole('button', { name: 'Back' }) as HTMLButtonElement).disabled).toBe(true)
+    fireEvent.click(notYou)
+    fireEvent.keyDown(screen.getByLabelText('Password'), { key: 'Escape' })
+    expect(screen.getByLabelText('Password')).toBeTruthy() // still on the second step
+
+    await act(async () => {
+      answer(new Response('{"error":"That name and password did not match."}', { status: 401 }))
+    })
+    expect(((await screen.findByRole('button', { name: 'Not you?' })) as HTMLButtonElement).disabled).toBe(false)
+    fireEvent.keyDown(screen.getByLabelText('Password'), { key: 'Escape' })
+    expect(await screen.findByLabelText('Name')).toBeTruthy()
+  })
+
+  it('an SSO name goes straight to the identity provider, name and all', async () => {
+    stubServer([OKTA, LOCAL], () => OKTA)
+    const assign = vi.spyOn(navigation, 'assign').mockImplementation(() => undefined)
+    render(<Login />)
+    await typeName('ada@example.com')
+    expect(await screen.findByText('Taking you to Okta…')).toBeTruthy()
+    expect(assign).toHaveBeenCalledWith('/api/pro/auth/okta/login?login_hint=ada%40example.com')
+    assign.mockRestore()
+  })
+
+  const offset = (el: HTMLElement) => {
+    const m = /translate3d\((-?[\d.]+)px, (-?[\d.]+)px/.exec(el.style.transform)
+    return m ? [Number(m[1]), Number(m[2])] : [0, 0]
+  }
+
+  it('moves by its tab, and only by its tab or border', async () => {
+    stubServer([LOCAL])
+    render(<Login />)
+    await screen.findByLabelText('Name')
+    const win = document.querySelector('.pro-login-window') as HTMLElement
+    const raf = vi.spyOn(window, 'requestAnimationFrame').mockImplementation((cb) => {
+      cb(0)
+      return 0
+    })
+    const drag = (from: Element, dx: number, dy: number) => {
+      fireEvent.pointerDown(from, { button: 0, pointerId: 1, clientX: 100, clientY: 100 })
+      fireEvent.pointerMove(win, { pointerId: 1, clientX: 100 + dx, clientY: 100 + dy })
+      fireEvent.pointerUp(win, { pointerId: 1 })
+    }
+    drag(screen.getByLabelText('Name'), 50, 50)
+    expect(offset(win)).toEqual([0, 0])
+    drag(win.querySelector('.b-window-tab')!, 200, 30)
+    // The offset, not the spelling: jsdom 31 normalises a bare 0 to 0px and
+    // 29 did not, which is how this assertion first broke in CI.
+    expect(offset(win)).toEqual([200, 30])
+    raf.mockRestore()
   })
 
   it('shows a failed sign-in once and takes it off the address', async () => {

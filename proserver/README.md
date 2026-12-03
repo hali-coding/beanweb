@@ -40,6 +40,7 @@ wrong, naming each one.
 | `DATABASE_URL` | required | `docker-compose.yml` builds it from `DB_PASSWORD`. |
 | `PORT`, `HOST` | `8090`, `0.0.0.0` | |
 | `AUTH_PROVIDERS` | required | Provider ids, in the order the login screen lists them. |
+| `AUTH_DEFAULT` | the `local` provider, else the first oidc one | Where the login screen sends a name nothing else claims; see *Name first*, below. |
 | `AUTH_AUTO_LOGIN` | the only provider, if it is anonymous | An anonymous provider that signs visitors in on their first request, so they never see the login screen. |
 | `SESSION_HOURS` / `SESSION_IDLE_MINUTES` | `12` / `120` | Absolute and idle lifetime of a session. |
 | `ADMIN_GROUPS` | | Members of these groups are admins. |
@@ -57,6 +58,7 @@ is the provider's id in upper case:
 | `KIND` | all | `oidc`, `local` or `anonymous`. Defaults to `local` for an id of `local`, and to `anonymous` for `kiosk` or `guest`. |
 | `LABEL` | all | The text on the login screen's button. |
 | `REQUIRE_GROUPS` | all | Refuse sign-in unless the user is in one of these groups. |
+| `DOMAINS` | oidc, local | Email domains whose people sign in here, e.g. `example.com`. |
 | `ISSUER`, `CLIENT_ID`, `CLIENT_SECRET` | oidc | From the identity provider. |
 | `SCOPES` | oidc | Default `openid profile email`. Add `groups` if your provider ties the claim to a scope. |
 | `GROUPS_CLAIM` | oidc | Default `groups`. |
@@ -65,6 +67,24 @@ is the provider's id in upper case:
 | `MIN_PASSWORD` | local | Default `10`. The shortest password `accounts.mjs` will set. |
 | `USERNAME`, `DISPLAY_NAME`, `GROUPS` | anonymous | Who a guest is. |
 | `PERSIST` | anonymous | Default `false`. When false, a guest's desktop is never stored, on the server or in the browser. Set it to `true` only if every visitor should share one saved desktop. |
+
+## Name first
+
+The login screen asks for a name and nothing else, then shows the way in
+that fits it: a password box for a local account, or straight to the
+identity provider with the name passed along as OIDC's `login_hint`, so it
+is not typed twice. A guest provider is not a name and stays a button
+beside the first step. `POST /auth/discover` decides, in this order:
+
+1. An email address whose domain a provider lists in `AUTH_<ID>_DOMAINS`.
+2. A local account with that name.
+3. `AUTH_DEFAULT`.
+
+With only one provider that asks for a name, it is always that one and
+nothing is looked up. With more, step 2 tells whoever asks whether a local
+account exists. Every name-first login page pays that price. Where it
+matters, keep to one provider, or route by domain and leave local accounts
+out.
 
 ## Local accounts
 
@@ -134,7 +154,8 @@ Every route is under `/api/pro`. Any request that is not a GET must carry an
 |---|---|
 | `GET /health` | Also checks the database. |
 | `GET /auth/providers` | `{ providers: [{ id, kind, label }] }` |
-| `GET /auth/:id/login` → `GET /auth/:id/callback` | Sign-in for redirect providers. Failures are sent back to `/?login_error=…`. |
+| `POST /auth/discover` `{username}` | `{ provider: { id, kind, label } }`: which provider that name signs in with. |
+| `GET /auth/:id/login[?login_hint=…]` → `GET /auth/:id/callback` | Sign-in for redirect providers. Failures are sent back to `/?login_error=…`. |
 | `POST /auth/:id/login` | Sign-in for `auto` and `credentials` providers. |
 | `GET /session` | `{ user, policy }`, or `{ user: null }` when nobody is signed in. |
 | `POST /logout` | Ends the session on the server. |

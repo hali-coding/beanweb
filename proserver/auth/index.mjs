@@ -42,6 +42,37 @@ const FACTORIES = {
   local: createLocalProvider,
 }
 
+/**
+ * The login screen asks for a name first and then shows the way in that fits
+ * it -- a password box, or a trip to the identity provider. This decides
+ * which, in order:
+ *
+ *  1. An email address whose domain a provider lists in `AUTH_<ID>_DOMAINS`.
+ *  2. A local account with that name.
+ *  3. `AUTH_DEFAULT` (by default the local provider, else the first that asks
+ *     who you are).
+ *
+ * With only one provider that asks, it is always that one and nothing is
+ * looked up. With more, step 2 does tell a caller whether a local account
+ * exists -- the price of asking for the name before the password, paid by
+ * every identifier-first login page. Leave local accounts out, or keep one
+ * provider, where that matters.
+ */
+export async function chooseProvider(providers, config, name) {
+  const askers = [...providers.values()].filter((p) => p.kind !== 'auto')
+  if (askers.length <= 1) return askers[0] ?? null
+  const at = name.lastIndexOf('@')
+  if (at > 0) {
+    const domain = name.slice(at + 1).toLowerCase()
+    const byDomain = config.providers.find((p) => p.domains?.includes(domain))
+    if (byDomain && providers.has(byDomain.id)) return providers.get(byDomain.id)
+  }
+  for (const p of askers) {
+    if (p.hasAccount && (await p.hasAccount(name))) return p
+  }
+  return providers.get(config.defaultProvider) ?? askers[0]
+}
+
 export function createProviders(config, deps = {}) {
   const providers = new Map()
   for (const p of config.providers) {
