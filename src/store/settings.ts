@@ -63,6 +63,8 @@ interface Persisted {
   trackerView: TrackerView
   /** App ids pinned to the desktop, in the order they were pinned. */
   pinned: string[]
+  /** App ids opened on every boot, in launch order -- the last one is in front. */
+  startup: string[]
 }
 
 /**
@@ -77,6 +79,7 @@ interface Record_ {
   clock: ClockFormat
   trackerView: TrackerView
   pinned: string[]
+  startup: string[]
 }
 
 /**
@@ -92,6 +95,8 @@ const DEFAULTS: Persisted = {
   clock: DEFAULT_CLOCK,
   trackerView: 'icon',
   pinned: [],
+  // A home Tracker, which is what every boot opened before this was a setting.
+  startup: ['tracker'],
 }
 
 function readRecord(): Partial<Record_> & { apiKey?: unknown } {
@@ -127,6 +132,12 @@ function load(): Persisted {
     pinned: Array.isArray(parsed.pinned)
       ? [...new Set(parsed.pinned.filter((id): id is string => typeof id === 'string' && id !== ''))]
       : DEFAULTS.pinned,
+    // Missing is not the same as empty. A record from before this setting
+    // existed has no field and boots as it always did, on a home Tracker; an
+    // empty array is someone who unticked everything and wants a bare desktop.
+    startup: Array.isArray(parsed.startup)
+      ? [...new Set(parsed.startup.filter((id): id is string => typeof id === 'string' && id !== ''))]
+      : [...DEFAULTS.startup],
   }
 }
 
@@ -162,6 +173,7 @@ async function writeRecord(state: Persisted, mine: number) {
     clock: state.clock,
     trackerView: state.trackerView,
     pinned: state.pinned,
+    startup: state.startup,
   }
   try {
     localStorage.setItem(STORAGE_KEY, JSON.stringify(record))
@@ -180,6 +192,8 @@ interface SettingsStore extends Persisted {
   setTrackerView: (view: TrackerView) => void
   pinApp: (id: string) => void
   unpinApp: (id: string) => void
+  /** Open `id` on every boot from now on, or stop doing so. */
+  setStartup: (id: string, on: boolean) => void
   /** Every setting back to `DEFAULTS`, the API key included. Factory reset. */
   reset: () => void
 }
@@ -197,6 +211,7 @@ function snapshot(s: SettingsStore): Persisted {
     clock: s.clock,
     trackerView: s.trackerView,
     pinned: s.pinned,
+    startup: s.startup,
   }
 }
 
@@ -225,9 +240,14 @@ export const useSettings = create<SettingsStore>((set, get) => {
     unpinApp: (id) => {
       if (get().pinned.includes(id)) commit({ pinned: get().pinned.filter((p) => p !== id) })
     },
-    // A fresh array, never DEFAULTS.pinned itself: pinApp spreads into a new
-    // one anyway, but a shared default is one careless push from a leak.
-    reset: () => commit({ ...DEFAULTS, pinned: [] }),
+    setStartup: (id, on) => {
+      const { startup } = get()
+      if (on && !startup.includes(id)) commit({ startup: [...startup, id] })
+      if (!on && startup.includes(id)) commit({ startup: startup.filter((p) => p !== id) })
+    },
+    // Fresh arrays, never the DEFAULTS ones themselves: the setters spread into
+    // new ones anyway, but a shared default is one careless push from a leak.
+    reset: () => commit({ ...DEFAULTS, pinned: [], startup: [...DEFAULTS.startup] }),
   }
 })
 

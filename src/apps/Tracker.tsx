@@ -9,6 +9,7 @@ import { useDesktop } from '@/store/desktop'
 import { useSettings } from '@/store/settings'
 import { exportNode, importFiles, importFromHost } from '@/lib/transfer'
 import { pinMenuItem } from '@/lib/pins'
+import { startupMenuItem } from '@/lib/startup'
 import { appForFile, getApp, launchApp, registerApp } from './registry'
 import type { AppProps } from './registry'
 import './tracker.css'
@@ -168,9 +169,11 @@ export function Tracker({ windowId, args }: AppProps) {
       // An application can be pinned to the desktop -- R5's "make a link on
       // the desktop", minus the link file.
       const pin = node.kind === 'app' && node.appId ? pinMenuItem(node.appId) : null
+      const boot = node.kind === 'app' && node.appId ? startupMenuItem(node.appId) : null
       return [
         { label: 'Open', onSelect: () => openNode(node) },
         ...(pin ? [pin] : []),
+        ...(boot ? [boot] : []),
         ...(node.kind === 'dir'
           ? [
               {

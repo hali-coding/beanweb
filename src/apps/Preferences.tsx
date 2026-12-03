@@ -1,10 +1,11 @@
-import { useId } from 'react'
+import { useId, useMemo } from 'react'
 import { PrefsIcon } from '@/lib/icons'
-import { Box, Button, RadioButton } from '@/widgets/controls'
+import { Box, Button, CheckBox, RadioButton } from '@/widgets/controls'
 import { confirmFactoryReset } from '@/lib/disk'
+import { canStartup } from '@/lib/startup'
 import { useFs } from '@/store/fs'
 import { useSettings, type ClockFormat } from '@/store/settings'
-import { registerApp } from './registry'
+import { registerApp, useApps } from './registry'
 import './preferences.css'
 
 /**
@@ -36,6 +37,12 @@ export function Preferences() {
   const clock = useSettings((s) => s.clock)
   const setClock = useSettings((s) => s.setClock)
   const nodeCount = useFs((s) => Object.keys(s.nodes).length)
+  const startup = useSettings((s) => s.startup)
+  const setStartup = useSettings((s) => s.setStartup)
+  // Every app the Be menu lists, in its order. Subscribed, so a package
+  // installed while this window is open joins the list.
+  const apps = useApps()
+  const launchable = useMemo(() => apps.filter((app) => canStartup(app.id)), [apps])
 
   // Radios only group within a name, and a second window would otherwise share
   // this one's group. The app is a singleton today; this keeps it correct if
@@ -91,6 +98,24 @@ export function Preferences() {
         </p>
       </Box>
 
+      <Box label="Startup">
+        <div className="prefs-startup" role="group" aria-label="Startup">
+          {launchable.map((app) => (
+            <CheckBox
+              key={app.id}
+              label={app.name}
+              checked={startup.includes(app.id)}
+              onChange={(e) => setStartup(app.id, e.target.checked)}
+            />
+          ))}
+        </div>
+        <p className="prefs-note">
+          Opened every time BeanWeb starts, in the order you ticked them, so
+          the last one is in front. Also on an application's right-click menu
+          in Tracker, the Deskbar and the desktop.
+        </p>
+      </Box>
+
       <Box label="Disk">
         <dl className="prefs-specs">
           <dt>Volume</dt>
@@ -118,8 +143,8 @@ registerApp({
   name: 'Preferences',
   component: Preferences,
   icon: PrefsIcon,
-  defaultW: 360,
-  defaultH: 430,
+  defaultW: 440,
+  defaultH: 600,
   minW: 300,
   minH: 260,
   singleton: true,

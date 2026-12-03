@@ -1,6 +1,6 @@
 import { useEffect, useRef } from 'react'
 import { WindowLayer } from '@/wm/WindowLayer'
-import { launchApp } from '@/apps/registry'
+import { launchStartupApps } from '@/lib/startup'
 import { useDesktop } from '@/store/desktop'
 import { useContextMenu } from '@/widgets/Menu'
 import { useAppMenuItems } from './appMenu'
@@ -23,13 +23,14 @@ export function Desktop() {
   // take their dragged positions with them.
   const boots = useDesktop((s) => s.boots)
 
-  // Open a Tracker on home the first time the desktop mounts, so the session
-  // starts with something on screen. The ref survives StrictMode's double
-  // effect in development, which would otherwise open two windows.
+  // Open the startup applications the first time the desktop mounts -- a
+  // Tracker on home unless the user has said otherwise. The ref survives
+  // StrictMode's double effect in development, which would otherwise open
+  // every one of them twice.
   useEffect(() => {
     if (booted.current) return
     booted.current = true
-    launchApp('tracker', { path: '/boot/home' }, 'home')
+    launchStartupApps()
   }, [])
 
   // A file dropped anywhere the desktop does not handle is navigated to by the

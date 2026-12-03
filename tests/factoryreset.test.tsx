@@ -85,6 +85,10 @@ async function dirtyEverything() {
   s.setClock(OTHER_CLOCK)
   s.setTrackerView('list')
   s.pinApp('pulse')
+  // Pulse instead of the home Tracker, so a reboot that read the list from
+  // before the wipe would open the wrong window rather than merely one more.
+  s.setStartup('tracker', false)
+  s.setStartup('pulse', true)
   s.setModel('claude-opus-5')
   s.setApiKey('sk-ant-forget-me')
   markComplete('builtin', 'first')
@@ -108,7 +112,7 @@ describe('factory reset', () => {
 
     expect(useDesktop.getState().shutdown).toBeNull()
     expect(useFs.getState().nodes['/boot/home/scratch.txt']).toBeTruthy()
-    expect(useSettings.getState()).toMatchObject({ theme: 'dark', pinned: ['pulse'] })
+    expect(useSettings.getState()).toMatchObject({ theme: 'dark', pinned: ['pulse'], startup: ['pulse'] })
     expect(getApp(PKG)).toBeTruthy()
 
     unregisterApp(PKG)
@@ -137,6 +141,7 @@ describe('factory reset', () => {
       clock: DEFAULT_CLOCK,
       trackerView: 'icon',
       pinned: [],
+      startup: ['tracker'],
     })
     // The package: registration, index and payload.
     expect(getApp(PKG)).toBeUndefined()
@@ -148,7 +153,13 @@ describe('factory reset', () => {
     // And what reaches the disk once the debounce has run.
     await waitFor(() => {
       const stored = JSON.parse(localStorage.getItem('beanweb.settings.v1') ?? '{}')
-      expect(stored).toMatchObject({ key: null, theme: 'light', trackerView: 'icon', pinned: [] })
+      expect(stored).toMatchObject({
+        key: null,
+        theme: 'light',
+        trackerView: 'icon',
+        pinned: [],
+        startup: ['tracker'],
+      })
     })
     expect(JSON.parse(localStorage.getItem('beanweb.packages.v1') ?? '{}').installed).toEqual([])
   })
