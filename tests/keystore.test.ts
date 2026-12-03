@@ -135,6 +135,34 @@ describe('the settings store at boot', () => {
     expect(await unseal(record.key)).toBe(KEY)
   })
 
+  /* The unseal is slow, and the store answers before it. Whatever writes the
+     key in that window is newer than what the decrypt returns -- a clear or a
+     factory reset leaves `apiKey` empty, exactly as a store still waiting on
+     the decrypt does, so emptiness cannot be what decides. */
+  type Store = ReturnType<typeof import('@/store/settings').useSettings.getState>
+  const removals: [string, (s: Store) => void][] = [
+    ['a factory reset', (s) => s.reset()],
+    ['clearing the key', (s) => s.clearApiKey()],
+  ]
+  for (const [name, remove] of removals) {
+    it(`does not restore the old key after ${name} during the unseal`, async () => {
+      const sealed = await seal(KEY)
+      localStorage.setItem(STORAGE_KEY, JSON.stringify({ key: sealed, theme: 'dark' }))
+
+      const { useSettings, keyReady } = await boot()
+      remove(useSettings.getState())
+      await keyReady
+      expect(useSettings.getState().apiKey).toBe('')
+
+      // And an unrelated change afterwards does not seal it back onto the disk.
+      useSettings.getState().setTheme('light')
+      await vi.waitFor(() => {
+        expect(JSON.parse(localStorage.getItem(STORAGE_KEY) ?? '{}').theme).toBe('light')
+      })
+      expect(JSON.parse(localStorage.getItem(STORAGE_KEY) ?? '{}').key).toBeNull()
+    })
+  }
+
   it('writes the key sealed when the user sets one', async () => {
     const { useSettings } = await boot()
     useSettings.getState().setApiKey(KEY)

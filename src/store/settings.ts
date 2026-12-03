@@ -130,6 +130,15 @@ function load(): Persisted {
   }
 }
 
+/**
+ * Set once anything writes `apiKey` -- a key typed, a key cleared, a factory
+ * reset. The boot-time unseal is slow enough to lose that race, and the newer
+ * intent has to win it: adopting the decrypted key afterwards would restore a
+ * credential the user had just removed, and the next unrelated commit would
+ * seal it back onto the disk.
+ */
+let keyTouched = false
+
 let saveTimer: number | undefined
 /** Every commit takes a ticket. Sealing is async, so a write that returns to
  *  find a newer commit behind it drops its result rather than clobbering it. */
@@ -195,6 +204,7 @@ export const useSettings = create<SettingsStore>((set, get) => {
   /* set() first, then persist the state that results. The write is debounced
      250 ms, so the order costs nothing and the setters stay one-liners. */
   const commit = (patch: Partial<Persisted>) => {
+    if ('apiKey' in patch) keyTouched = true
     set(patch)
     persist(snapshot(get()))
   }
@@ -244,9 +254,11 @@ async function hydrateKey() {
 
   if (!isSealed(record.key)) return
   const plain = await unseal(record.key)
-  // A key typed during the decrypt wins: it is the newer intent, and it has
-  // already been sealed and written by its own commit.
-  if (plain && !useSettings.getState().apiKey) useSettings.setState({ apiKey: plain })
+  // Anything that wrote the key during the decrypt wins -- a key typed, a key
+  // cleared, a factory reset. Checking for an empty `apiKey` instead is the
+  // trap: a clear and a reset both leave it empty, and this would put the old
+  // key straight back. Each of those has already persisted its own commit.
+  if (plain && !keyTouched) useSettings.setState({ apiKey: plain })
 }
 
 /** Resolves when the stored key has been decrypted into the store, or when it is
