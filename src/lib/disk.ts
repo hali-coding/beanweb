@@ -3,7 +3,7 @@ import { useFs } from '@/store/fs'
 import { usePackages } from '@/store/packages'
 import { useSettings } from '@/store/settings'
 import { clearProgress } from '@/lib/beanchallenge/progress'
-import { removePackage } from '@/lib/packages/install'
+import { cancelInstalls, removePackage } from '@/lib/packages/install'
 
 /**
  * Factory reset: confirm, quit every application, then restore everything a
@@ -34,7 +34,8 @@ export function confirmFactoryReset(): Promise<boolean> {
  * - the disk (`beanweb.fs.v1`), which also takes `/boot/home/packages`
  * - every setting (`beanweb.settings.v1`), the sealed API key included; the
  *   keystore's own CryptoKey is left, since with nothing sealed it opens nothing
- * - every installed package: index, payload and registration
+ * - every installed package: index, payload and registration, including one
+ *   still being installed (`cancelInstalls`)
  * - Bean Challenge's progress
  *
  * Not `localStorage.clear()` plus a reload: a debounced write still pending
@@ -42,6 +43,9 @@ export function confirmFactoryReset(): Promise<boolean> {
  * connection would block a `deleteDatabase` indefinitely.
  */
 export async function factoryReset(): Promise<void> {
+  // First, or an approved install still writing its payload is in no list
+  // below and registers itself on the reset desktop once it finishes.
+  await cancelInstalls()
   useFs.getState().reset()
   useSettings.getState().reset()
   // A snapshot: removePackage drops each from the list being walked.

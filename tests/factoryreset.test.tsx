@@ -1,13 +1,14 @@
 // Packages keep their payload in IndexedDB, which jsdom does not have.
 import 'fake-indexeddb/auto'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { act, fireEvent, render, waitFor } from '@testing-library/react'
 import '@/apps' // side-effect: registers every app
 
 import { Desktop } from '@/shell/Desktop'
 import { getApp, launchApp, unregisterApp } from '@/apps/registry'
 import { encodeText, writePackage } from '@/lib/packages/archive'
-import { installPackage } from '@/lib/packages/install'
+import { installPackage, stubPath } from '@/lib/packages/install'
+import { factoryReset as wipe } from '@/lib/disk'
 import type { PackageManifest } from '@/lib/packages/types'
 import { markComplete, readProgress } from '@/lib/beanchallenge/progress'
 import { useDesktop } from '@/store/desktop'
@@ -24,6 +25,26 @@ import { DEFAULT_MODEL } from '@/lib/models'
  * Real timers: the sequence is paced by the Shutdown view's interval, and the
  * package payload lives behind fake-indexeddb, which schedules on its own.
  */
+
+/*
+ * A gate on the payload write, so a test can hold an approved install open
+ * across the wipe. Passes straight through unless a test closes it.
+ */
+const gate = vi.hoisted(() => ({
+  hold: null as Promise<void> | null,
+  entered: false,
+}))
+vi.mock('@/store/packages', async (importOriginal) => {
+  const real = await importOriginal<typeof import('@/store/packages')>()
+  return {
+    ...real,
+    writePayload: async (...args: Parameters<typeof real.writePayload>) => {
+      gate.entered = true
+      if (gate.hold) await gate.hold
+      return real.writePayload(...args)
+    },
+  }
+})
 
 const $ = <T extends Element = HTMLElement>(s: string) => document.querySelector<T>(s)
 const $$ = <T extends Element = HTMLElement>(s: string) => [...document.querySelectorAll<T>(s)]
@@ -150,6 +171,32 @@ describe('factory reset', () => {
     expect($('.sedit-area')).toBeTruthy()
     expect(useFs.getState().nodes['/boot/home/scratch.txt']).toBeTruthy()
     expect(useSettings.getState().theme).toBe('dark')
+  })
+
+  it('drops an approved install whose payload is still being written', async () => {
+    render(<Desktop />)
+    let release!: () => void
+    gate.hold = new Promise((r) => (release = r))
+    gate.entered = false
+    try {
+      const pending = installPackage(pkgBytes(), 'upload')
+      await waitFor(() => expect(alertButton('Install')).toBeTruthy())
+      fireEvent.click(alertButton('Install'))
+      await waitFor(() => expect(gate.entered).toBe(true))
+
+      // The wipe starts while the payload is mid-write, then the write lands.
+      const wiping = wipe()
+      release()
+      expect(await pending).toEqual({})
+      await wiping
+    } finally {
+      gate.hold = null
+    }
+
+    expect(getApp(PKG)).toBeUndefined()
+    expect(usePackages.getState().installed).toEqual([])
+    expect(await readPayload(PKG)).toBeNull()
+    expect(useFs.getState().nodes[stubPath('Reset Me', PKG)]).toBeUndefined()
   })
 
   it('puts a dragged desktop icon back in the column', async () => {
