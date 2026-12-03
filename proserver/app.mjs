@@ -1,5 +1,6 @@
 import { HttpError, cookie, parseCookies, readBody, readJson, redirect, sendJson, sign, unsign } from './http.mjs'
 import { isAdmin, resolvePolicy } from './policy.mjs'
+import { chooseProvider } from './auth/index.mjs'
 import * as store from './store.mjs'
 
 /**
@@ -104,12 +105,23 @@ export function createApp({ config, pool, providers }) {
     })
   })
 
+  // The first step of the login screen: a name in, the way to sign in out.
+  route('POST', /^\/auth\/discover$/, async (req, res) => {
+    const { username } = await readJson(req)
+    const name = typeof username === 'string' ? username.trim() : ''
+    if (!name || name.length > 256) throw new HttpError(400, 'Enter your name.')
+    const provider = await chooseProvider(providers, config, name)
+    if (!provider) throw new HttpError(404, 'There is no way to log in to this BeanWeb yet.')
+    sendJson(res, 200, { provider: { id: provider.id, kind: provider.kind, label: provider.label } })
+  })
+
   route('GET', /^\/auth\/([^/]+)\/login$/, async (req, res, [id]) => {
     const provider = providers.get(id)
     if (!provider) throw new HttpError(404, 'no such provider')
     if (provider.kind !== 'redirect') throw new HttpError(405, 'this provider signs in with POST')
+    const hint = new URL(req.url, 'http://x').searchParams.get('login_hint')?.trim().slice(0, 256)
     try {
-      const { url, flow } = await provider.begin()
+      const { url, flow } = await provider.begin({ loginHint: hint || undefined })
       redirect(res, url, {
         'Set-Cookie': flowCookie(sign(config.sessionSecret, { ...flow, provider: id }, FLOW_SECONDS), FLOW_SECONDS),
       })

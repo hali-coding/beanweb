@@ -128,7 +128,39 @@ export async function fetchProviders(): Promise<ProviderInfo[]> {
   )
 }
 
-export const loginUrl = (id: string) => `${BASE_URL}/auth/${encodeURIComponent(id)}/login`
+/** Leaving the page, behind a seam the tests can watch: jsdom cannot navigate. */
+export const navigation = {
+  assign: (url: string) => window.location.assign(url),
+}
+
+/** Where a redirect provider's sign-in starts; `hint` is the name already typed. */
+export const loginUrl = (id: string, hint?: string) =>
+  `${BASE_URL}/auth/${encodeURIComponent(id)}/login` + (hint ? `?login_hint=${encodeURIComponent(hint)}` : '')
+
+/**
+ * The login screen's first step: which provider a name signs in with. The
+ * server decides (`chooseProvider` in proserver/auth/index.mjs) -- an email
+ * domain, a local account, or the default.
+ */
+export async function discoverProvider(username: string): Promise<ProviderInfo> {
+  const res = await call('/auth/discover', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ username }),
+  })
+  const body: unknown = await res.json().catch(() => null)
+  if (!res.ok) {
+    throw new ProError(
+      isObj(body) && typeof body.error === 'string' ? body.error : `The BeanWeb server said ${res.status}.`,
+      res.status,
+    )
+  }
+  const p = isObj(body) && isObj(body.provider) ? body.provider : null
+  if (!p || typeof p.id !== 'string' || typeof p.label !== 'string' || (p.kind !== 'redirect' && p.kind !== 'credentials')) {
+    throw new ProError('The BeanWeb server gave an answer this page does not understand.', res.status)
+  }
+  return { id: p.id, kind: p.kind, label: p.label }
+}
 
 /** Sign in without leaving the page: a credentials or an automatic provider. */
 export async function loginInPlace(

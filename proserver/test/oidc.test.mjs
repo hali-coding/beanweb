@@ -51,7 +51,7 @@ describe('OIDC sign-in', needsDb, () => {
 
   /** Follow redirects the way a browser would, stopping back on our origin. */
   async function login(c) {
-    let res = await c.fetch(`${PRO}/auth/dev/login`)
+    let res = await c.fetch(`${PRO}/auth/dev/login?login_hint=${encodeURIComponent(who.username)}`)
     assert.equal(res.status, 302)
     let location = res.headers.get('location')
     assert.ok(location.startsWith(idp.issuer), location)
@@ -59,6 +59,8 @@ describe('OIDC sign-in', needsDb, () => {
     assert.equal(asked.searchParams.get('code_challenge_method'), 'S256')
     assert.ok(asked.searchParams.get('state'))
     assert.ok(asked.searchParams.get('nonce'))
+    // The name typed on the login screen, so the issuer does not ask again.
+    assert.equal(asked.searchParams.get('login_hint'), who.username)
 
     for (let hops = 0; hops < 10; hops++) {
       res = await c.fetch(location)

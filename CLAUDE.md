@@ -19,7 +19,7 @@ npm run build:pro  # the Pro edition       -> dist-pro/
 npm run preview    # serve the production build
 npm run build:pkgs # pack pkgs/* into installable .pkg files
 npm run typecheck  # types only
-npm test           # vitest run  (749 tests)
+npm test           # vitest run  (752 tests)
 npm run test:watch # vitest, watch mode
 ```
 
@@ -1060,7 +1060,14 @@ without accounts. `proserver/README.md` is the server's reference;
 - **Policies are a union.** Defaults are the floor and each group can only
   widen them, so adding someone to a group never takes anything away.
 - **The Pro login screen is a replica window**, like the parked Shut Down
-  one, and imports no store.
+  one, and imports no store. It asks for a **name first**, and the server
+  (`POST /auth/discover`, `chooseProvider` in `proserver/auth/index.mjs`) says
+  which provider that name uses: a password step for a local account, or
+  straight to the identity provider with the name as `login_hint`. A guest
+  stays a button under the first step. It moves by its tab and border like a
+  managed window, through its own `pro/useDragWindow.ts` (no store, no render
+  during the drag), clamped so the *tab* stays on screen: keeping only some
+  of the window visible let it be pushed off the left edge with its handle.
 - `proserver/` is standalone like `coffeeshop/`: its own `package.json`,
   `node --test` suite (`TEST_DATABASE_URL`, one schema per file), Dockerfile
   and compose file. Postgres is never given a published port -- sysweb1 has

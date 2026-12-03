@@ -68,6 +68,11 @@ export function createLocalProvider(p, config, { pool } = {}) {
     id: p.id,
     kind: 'credentials',
     label: p.label,
+    /** For the login screen's routing (`chooseProvider`): is this name ours? */
+    async hasAccount(name) {
+      const username = normalizeUsername(name)
+      return USERNAME.test(username) && !!(await store.findLocalAccount(pool, p.id, username))
+    },
     async verify(fields) {
       const username = normalizeUsername(fields?.username)
       const password = fields?.password

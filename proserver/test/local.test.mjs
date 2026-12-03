@@ -59,6 +59,20 @@ describe('local sign-in', needsDb, () => {
     assert.deepEqual((await c.json(`${PRO}/session`)).body, { user: null })
   })
 
+  test('the first step sends any name to the password form, without looking it up', async () => {
+    for (const username of ['ada', 'nobody']) {
+      const { status, body } = await app.client().json(`${PRO}/auth/discover`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ username }),
+      })
+      assert.equal(status, 200)
+      assert.deepEqual(body, { provider: { id: 'local', kind: 'credentials', label: 'Log In' } })
+    }
+    const empty = await app.client().json(`${PRO}/auth/discover`, { method: 'POST', body: '{"username":" "}' })
+    assert.equal(empty.status, 400)
+  })
+
   test('signs in by name, any case, with the account\'s groups and name', async () => {
     const c = app.client()
     const res = await login(c, ' ADA ', 'a perfectly fine password')

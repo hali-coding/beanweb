@@ -1,28 +1,170 @@
 /* The Pro edition's own chrome: only the login screen so far. Everything else
-   is the desktop's, unchanged. Loaded after shell.css by pro/main.tsx. */
+   is the desktop's, unchanged. Loaded after shell.css by pro/main.tsx.
+
+   The login window borrows the parked Shut Down window's frame and centring
+   (.b-shutdown, .b-shutdown-window) but not its body: an alert-sized box with
+   a form squeezed into it read as an error message, not a front door. It is a
+   wider window with About's hero (the leaf, the name, where you are), then the
+   form, and the default button right-aligned at the foot as every R5 panel
+   had it. Two steps share the one window: the name, then whatever the
+   server says that name signs in with. */
+
+.pro-login-window {
+  width: min(460px, 100%);
+}
+/* Movable by the tab and the border, as every window is (useDragWindow). */
+.pro-login-window .b-window-tab { cursor: default; }
+.pro-login-window--dragging { will-change: transform; }
+.pro-login-hero,
+.pro-login-status,
+.pro-login-who-label,
+.pro-login-field > span { user-select: none; }
+
+.pro-login-content {
+  display: flex;
+  flex-direction: column;
+  background: var(--panel);
+}
+
+.pro-login-hero {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 22px 24px 18px;
+  box-shadow: inset 0 calc(-1 * var(--hairline)) 0 0 var(--panel-darken-2);
+}
+.pro-login-title {
+  margin: 0;
+  font-size: 22px;
+  line-height: 26px;
+  font-weight: 700;
+  letter-spacing: -0.01em;
+}
+.pro-login-host {
+  margin: 2px 0 0;
+  font-size: var(--fs-plain);
+  color: var(--panel-text-dim);
+  overflow-wrap: anywhere;
+}
 
 .pro-login-main {
-  align-items: stretch;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  padding: 20px 24px 22px;
+  /* The hairline under the hero is dark; this one, light, makes it a groove. */
+  box-shadow: inset 0 var(--hairline) 0 0 var(--panel-lighten-max);
 }
+.pro-login-status {
+  margin: 0;
+  font-size: var(--fs-plain);
+  line-height: 16px;
+}
+
+.pro-login-error {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 8px 10px;
+  font-size: var(--fs-plain);
+  line-height: 16px;
+  color: var(--panel-text);
+  background: var(--panel-lighten-1);
+  box-shadow:
+    inset var(--hairline) var(--hairline) 0 0 var(--panel-darken-3),
+    inset calc(-1 * var(--hairline)) calc(-1 * var(--hairline)) 0 0 var(--panel-lighten-max);
+}
+.pro-login-error svg { flex: none; margin-top: -2px; }
+
 .pro-login-providers {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 12px;
 }
-.pro-login-form {
-  display: grid;
-  gap: 6px;
-  text-align: left;
-}
-.pro-login-form label {
-  display: grid;
-  grid-template-columns: 72px 1fr;
+.pro-login-wide { width: 100%; height: 26px; }
+
+/* "or" between two ways in, on a rule. */
+.pro-login-or {
+  display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 10px;
+  font-size: var(--fs-small);
+  color: var(--panel-text-dim);
 }
-.pro-login-error {
-  margin: 0;
-  color: var(--panel-text);
-  font-weight: 700;
+.pro-login-or::before,
+.pro-login-or::after {
+  content: '';
+  flex: 1;
+  height: 2px;
+  box-shadow:
+    inset 0 var(--hairline) 0 0 var(--panel-darken-2),
+    inset 0 calc(-1 * var(--hairline)) 0 0 var(--panel-lighten-max);
+}
+
+.pro-login-form {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.pro-login-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
   font-size: var(--fs-plain);
+}
+.pro-login-field .b-textcontrol {
+  width: 100%;
+  height: 26px;
+  padding: 0 6px;
+  font-size: 13px;
+}
+.pro-login-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 10px;
+  padding-top: 6px;
+}
+
+/* Second step: whose password this is, and the way back. */
+.pro-login-who {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  font-size: var(--fs-plain);
+  line-height: 16px;
+}
+.pro-login-who-label { color: var(--panel-text-dim); }
+.pro-login-who-name { font-weight: 700; overflow-wrap: anywhere; }
+.pro-login-link {
+  margin-left: auto;
+  padding: 0;
+  border: none;
+  background: none;
+  font: inherit;
+  color: var(--navigation);
+  text-decoration: underline;
+  cursor: pointer;
+}
+.pro-login-link:focus-visible {
+  outline: calc(2 * var(--hairline)) solid var(--navigation);
+  outline-offset: 1px;
+}
+
+/* The name, carried into the password form for password managers only. */
+.pro-login-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  opacity: 0;
+  pointer-events: none;
+}
+.pro-login-actions .b-button { min-width: 96px; height: 24px; }
+
+/* Below 768px wm.css makes every window fill the screen. That suits an app,
+   not a sign-in box: a phone got a full-height grey slab with a short form at
+   the top. This one keeps its own height and sits a little way down. */
+@media (max-width: 767px) {
+  .pro-login { align-items: start; padding-top: 12vh; }
+  .pro-login .pro-login-window { height: auto !important; }
 }

@@ -106,9 +106,44 @@ test('config: a local provider, with its lockout and password defaults', () => {
     kind: 'local',
     label: 'Log In',
     requireGroups: [],
+    domains: [],
     maxAttempts: 5,
     lockMinutes: 15,
     minPassword: 10,
   })
   assert.equal(config.autoLogin, null)
+})
+
+test('login routing: domain, then a local account, then the default', async () => {
+  const { chooseProvider } = await import('../auth/index.mjs')
+  const providers = new Map([
+    ['okta', { id: 'okta', kind: 'redirect' }],
+    ['local', { id: 'local', kind: 'credentials', hasAccount: async (n) => n === 'ada' }],
+    ['kiosk', { id: 'kiosk', kind: 'auto' }],
+  ])
+  const config = loadConfig({
+    PUBLIC_ORIGIN: 'https://x.example',
+    SESSION_SECRET: 'x'.repeat(40),
+    DATABASE_URL: 'postgres://x',
+    AUTH_PROVIDERS: 'okta,local,kiosk',
+    AUTH_OKTA_KIND: 'oidc',
+    AUTH_OKTA_ISSUER: 'https://idp.example',
+    AUTH_OKTA_CLIENT_ID: 'c',
+    AUTH_OKTA_CLIENT_SECRET: 's',
+    AUTH_OKTA_DOMAINS: '@Example.com',
+  })
+  assert.equal(config.defaultProvider, 'local')
+  const pick = async (name, c = config) => (await chooseProvider(providers, c, name))?.id
+  assert.equal(await pick('ada@EXAMPLE.com'), 'okta')
+  assert.equal(await pick('ada'), 'local')
+  assert.equal(await pick('grace'), 'local', 'the default')
+  assert.equal(await pick('grace', { ...config, defaultProvider: 'okta' }), 'okta')
+  assert.equal(await pick('ada', { ...config, defaultProvider: 'okta' }), 'local', 'an account beats the default')
+  // One provider that asks: always it, and nothing is looked up.
+  const one = new Map([['okta', providers.get('okta')], ['kiosk', providers.get('kiosk')]])
+  assert.equal((await chooseProvider(one, config, 'anyone')).id, 'okta')
+  assert.throws(
+    () => loadConfig({ PUBLIC_ORIGIN: 'https://x.example', SESSION_SECRET: 'x'.repeat(40), DATABASE_URL: 'p', AUTH_PROVIDERS: 'kiosk', AUTH_DEFAULT: 'kiosk' }),
+    /AUTH_DEFAULT/,
+  )
 })

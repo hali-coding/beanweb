@@ -1,54 +1,38 @@
-import { useState, type ComponentType, type FormEvent } from 'react'
+import { useEffect, useState, type ComponentType, type FormEvent } from 'react'
 
 import { Button, TextControl } from '@/widgets/controls'
-import { loginInPlace, loginUrl, type ProviderInfo, type ProviderKind } from './api'
+import { loginInPlace, loginUrl, navigation, type ProviderInfo } from './api'
 
 /**
  * How the login screen offers each *kind* of sign-in provider. The server
- * decides which providers exist and what they are called; this decides what a
- * person does with one. A new provider of an existing kind -- another OIDC
- * issuer, say -- needs nothing here. A new kind needs one component.
+ * decides which providers exist, what they are called, and -- once a name
+ * has been typed -- which one that name uses (`POST /auth/discover`). This
+ * decides what a person then does with it. A new provider of an existing kind
+ * -- another OIDC issuer, say -- needs nothing here. A new kind needs one
+ * component.
  *
- * - `redirect` leaves the page for an identity provider (OIDC: Okta, Entra,
- *   Google, Keycloak) and comes back signed in.
- * - `credentials` is a form posted to the server (a local user database, LDAP).
- *   No provider of this kind ships yet; the form is here so adding one is a
- *   server change only.
- * - `auto` needs nothing from the person -- a kiosk's guest session. When it is
- *   the only provider the server signs visitors in without this screen ever
- *   showing; beside others it is a button.
+ * - `credentials` (local accounts, later LDAP) is the second step: a password
+ *   for the name already given.
+ * - `redirect` (OIDC: Okta, Entra, Google, Keycloak) is a second step too, a
+ *   short one: it leaves for the identity provider at once, passing the name
+ *   on as `login_hint` so it is not asked for twice.
+ * - `auto` needs nothing from the person -- a kiosk's guest session -- so it
+ *   is never a second step. When it is the only provider the server signs
+ *   visitors in without this screen ever showing; beside others it is a button
+ *   under the first step.
  */
-export interface KindProps {
+export interface StepProps {
   provider: ProviderInfo
+  /** The name typed in the first step. */
+  username: string
   /** A sign-in that did not leave the page worked: reload onto the desktop. */
   onSignedIn: () => void
   onError: (message: string) => void
+  /** Back to the first step, to use another name. */
+  onBack: () => void
 }
 
-function RedirectKind({ provider }: KindProps) {
-  return <Button onClick={() => window.location.assign(loginUrl(provider.id))}>{provider.label}</Button>
-}
-
-function AutoKind({ provider, onSignedIn, onError }: KindProps) {
-  const [busy, setBusy] = useState(false)
-  return (
-    <Button
-      disabled={busy}
-      onClick={async () => {
-        setBusy(true)
-        const result = await loginInPlace(provider.id).catch((e: Error) => ({ ok: false as const, message: e.message }))
-        setBusy(false)
-        if (result.ok) onSignedIn()
-        else onError(result.message)
-      }}
-    >
-      {provider.label}
-    </Button>
-  )
-}
-
-function CredentialsKind({ provider, onSignedIn, onError }: KindProps) {
-  const [username, setUsername] = useState('')
+function PasswordStep({ provider, username, onSignedIn, onError, onBack }: StepProps) {
   const [password, setPassword] = useState('')
   const [busy, setBusy] = useState(false)
 
@@ -68,29 +52,68 @@ function CredentialsKind({ provider, onSignedIn, onError }: KindProps) {
   }
 
   return (
-    <form className="pro-login-form" onSubmit={submit} aria-label={provider.label}>
-      <label>
-        <span>Name</span>
-        <TextControl value={username} autoComplete="username" onChange={(e) => setUsername(e.target.value)} />
-      </label>
-      <label>
+    <form className="pro-login-form" onSubmit={submit} aria-label={`Log in as ${username}`}>
+      {/* For password managers: the name this password belongs to. */}
+      <input className="pro-login-hidden" type="text" autoComplete="username" value={username} readOnly tabIndex={-1} aria-hidden />
+      <label className="pro-login-field">
         <span>Password</span>
         <TextControl
           type="password"
           value={password}
           autoComplete="current-password"
+          autoFocus
           onChange={(e) => setPassword(e.target.value)}
         />
       </label>
-      <Button type="submit" isDefault disabled={busy || !username}>
-        {provider.label}
-      </Button>
+      <div className="pro-login-actions">
+        <Button onClick={onBack} disabled={busy}>
+          Back
+        </Button>
+        <Button type="submit" isDefault disabled={busy || !password}>
+          {busy ? 'Logging In…' : provider.label}
+        </Button>
+      </div>
     </form>
   )
 }
 
-export const KINDS: Record<ProviderKind, ComponentType<KindProps>> = {
-  redirect: RedirectKind,
-  credentials: CredentialsKind,
-  auto: AutoKind,
+function RedirectStep({ provider, username }: StepProps) {
+  useEffect(() => {
+    navigation.assign(loginUrl(provider.id, username))
+  }, [provider.id, username])
+  const name = provider.label.replace(/^Log in with /, '')
+  return <p className="pro-login-status">Taking you to {name}…</p>
+}
+
+export const STEPS: Record<'credentials' | 'redirect', ComponentType<StepProps>> = {
+  credentials: PasswordStep,
+  redirect: RedirectStep,
+}
+
+/** A provider of kind `auto`, offered beside the first step. */
+export function AutoButton({
+  provider,
+  onSignedIn,
+  onError,
+}: {
+  provider: ProviderInfo
+  onSignedIn: () => void
+  onError: (message: string) => void
+}) {
+  const [busy, setBusy] = useState(false)
+  return (
+    <Button
+      className="pro-login-wide"
+      disabled={busy}
+      onClick={async () => {
+        setBusy(true)
+        const result = await loginInPlace(provider.id).catch((e: Error) => ({ ok: false as const, message: e.message }))
+        setBusy(false)
+        if (result.ok) onSignedIn()
+        else onError(result.message)
+      }}
+    >
+      {provider.label}
+    </Button>
+  )
 }
