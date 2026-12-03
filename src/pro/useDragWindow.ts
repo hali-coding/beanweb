@@ -38,7 +38,7 @@ export function useDragWindow(ref: RefObject<HTMLElement | null>) {
       frame = 0
       shownX = x
       shownY = y
-      el.style.transform = x || y ? `translate3d(${x}px, ${y}px, 0)` : ''
+      el.style.transform = x || y ? `translate3d(${x}px, ${y}px, 0px)` : ''
     }
     const schedule = () => {
       if (!frame) frame = requestAnimationFrame(write)

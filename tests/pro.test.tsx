@@ -547,6 +547,11 @@ describe('Login', () => {
     assign.mockRestore()
   })
 
+  const offset = (el: HTMLElement) => {
+    const m = /translate3d\((-?[\d.]+)px, (-?[\d.]+)px/.exec(el.style.transform)
+    return m ? [Number(m[1]), Number(m[2])] : [0, 0]
+  }
+
   it('moves by its tab, and only by its tab or border', async () => {
     stubServer([LOCAL])
     render(<Login />)
@@ -562,9 +567,11 @@ describe('Login', () => {
       fireEvent.pointerUp(win, { pointerId: 1 })
     }
     drag(screen.getByLabelText('Name'), 50, 50)
-    expect(win.style.transform).toBe('')
+    expect(offset(win)).toEqual([0, 0])
     drag(win.querySelector('.b-window-tab')!, 200, 30)
-    expect(win.style.transform).toBe('translate3d(200px, 30px, 0)')
+    // The offset, not the spelling: jsdom 31 normalises a bare 0 to 0px and
+    // 29 did not, which is how this assertion first broke in CI.
+    expect(offset(win)).toEqual([200, 30])
     raf.mockRestore()
   })
 
