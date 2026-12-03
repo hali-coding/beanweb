@@ -1,0 +1,12 @@
+# /etc/systemd/system/beanweb-pro-backup.timer -- nightly, and on the next
+# boot if the machine was off at the time.
+[Unit]
+Description=Nightly BeanWeb Pro database dump
+
+[Timer]
+OnCalendar=*-*-* 03:30:00 UTC
+RandomizedDelaySec=15m
+Persistent=true
+
+[Install]
+WantedBy=timers.target

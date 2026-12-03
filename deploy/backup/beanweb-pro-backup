@@ -1,0 +1,46 @@
+#!/usr/bin/env bash
+# Nightly dump of each BeanWeb Pro database -- every user's desktop lives in
+# one Postgres volume per environment, and `docker compose down -v` or a bad
+# migration would otherwise be the end of it.
+#
+# Installed by hand on sysweb1 as /usr/local/sbin/beanweb-pro-backup and run
+# by beanweb-pro-backup.timer (deploy/README.md, "Backups"). Arguments are
+# compose projects; one that is not running is skipped, so prod can be listed
+# before it exists.
+#
+# Dumps land in /var/backups/beanweb-pro/<project>/<UTC date>.sql.gz, root
+# only, and the newest KEEP_DAYS days are kept. They share the disk with the
+# database: this covers mistakes, not the machine dying -- copy them off-box
+# for that.
+set -euo pipefail
+umask 077
+
+ROOT=${BACKUP_ROOT:-/var/backups/beanweb-pro}
+KEEP_DAYS=${KEEP_DAYS:-14}
+[ $# -gt 0 ] || { echo "usage: $0 <compose project>..." >&2; exit 2; }
+
+failed=0
+for project in "$@"; do
+	case "$project" in beanweb-pro*) ;; *) echo "refusing $project: not a BeanWeb Pro project" >&2; failed=1; continue ;; esac
+	db="${project}-db-1"
+	if [ "$(docker inspect -f '{{.State.Running}}' "$db" 2>/dev/null)" != true ]; then
+		echo "$project: no running database, skipped"
+		continue
+	fi
+	dir="$ROOT/$project"
+	mkdir -p "$dir"
+	out="$dir/$(date -u +%Y-%m-%d).sql.gz"
+	tmp="$out.partial"
+	if docker exec "$db" pg_dump -U beanweb --no-owner beanweb | gzip -9 > "$tmp" \
+		&& gzip -t "$tmp" \
+		&& zcat "$tmp" | tail -n 5 | grep -q 'PostgreSQL database dump complete'; then
+		mv "$tmp" "$out"
+		echo "$project: $(du -h "$out" | cut -f1) -> $out"
+		find "$dir" -name '*.sql.gz' -mtime +"$KEEP_DAYS" -delete
+	else
+		rm -f "$tmp"
+		echo "$project: dump FAILED" >&2
+		failed=1
+	fi
+done
+exit "$failed"

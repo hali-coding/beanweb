@@ -7,7 +7,11 @@ Both targets run on **sysweb1**, a host shared with other sites:
 | test — `beanweb-test.halicode.com` | sysweb1 | nginx | `ci` | `127.0.0.1:8081` |
 | prod — `beanweb.halicode.com` | sysweb1 | nginx | `ci` | `127.0.0.1:8080` |
 
-Each GitHub environment (`test`, `production`) has its own deploy key.
+Each GitHub environment (`test`, `production`) has its own deploy key, and
+both deploy from `main` only. `production` also waits for an approval on
+every run (*Review deployments* on the run, or `gh run view <id>` and approve
+in the browser). Its key is root on a shared host, so a prod deploy is
+never one person typing `gh workflow run` from a branch.
 
 Both domains sit behind Cloudflare's proxy. The origin IP lives in two places
 only: the Cloudflare DNS record and the GitHub environment secret `SERVER_IP`.
@@ -238,5 +242,36 @@ Verify as for any sysweb1 site, plus:
 | the desktop edition's two sites | unchanged |
 
 **Never run `docker compose down -v`** in a Pro server directory: the
-`pgdata` volume is every user's desktop. Back it up with
-`docker compose exec db pg_dump -U beanweb beanweb > backup.sql`.
+`pgdata` volume is every user's desktop.
+
+### Backups
+
+`deploy/backup/` holds a nightly dump of each Pro database: a script and a
+systemd timer, installed by hand like the nginx files:
+
+```bash
+sudo install -m 755 deploy/backup/beanweb-pro-backup /usr/local/sbin/
+sudo install -m 644 deploy/backup/beanweb-pro-backup.{service,timer} /etc/systemd/system/
+sudo systemctl daemon-reload && sudo systemctl enable --now beanweb-pro-backup.timer
+sudo systemctl start beanweb-pro-backup.service   # one now, to see it work
+```
+
+- **Where they go:** `/var/backups/beanweb-pro/<project>/<date>.sql.gz`,
+  readable by root only.
+- **How long they're kept:** 14 days. A project with no running database is
+  skipped, so prod is already listed.
+- **What they don't cover:** they sit on the same disk as the database. That
+  protects against mistakes, not against losing the machine; copy them
+  off-box for that.
+
+To restore -- this replaces everything in that database with the dump:
+
+```bash
+cd /var/www/beanweb-proserver-test
+docker compose -p beanweb-pro-test stop proserver
+docker compose -p beanweb-pro-test exec -T db psql -U beanweb -d beanweb \
+  -c 'DROP SCHEMA public CASCADE; CREATE SCHEMA public;'
+sudo zcat /var/backups/beanweb-pro/beanweb-pro-test/<date>.sql.gz \
+  | docker compose -p beanweb-pro-test exec -T db psql -U beanweb -d beanweb
+docker compose -p beanweb-pro-test start proserver
+```
