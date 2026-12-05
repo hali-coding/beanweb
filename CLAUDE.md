@@ -994,7 +994,9 @@ users and groups live in Postgres behind `proserver/`, each user's desktop
 roams between browsers, and a group policy decides which apps they see. The
 longer aim is a kiosk for running a small company's internal apps, with or
 without accounts. `proserver/README.md` is the server's reference;
-`deploy/README.md` has the hosts.
+`deploy/README.md` has the hosts; `docs/pro.md` is the guide for setting
+it up in an office, and has to change when the policy rules or sign-in
+options do.
 
 - **The mode is the only switch.** `vite.config.ts` picks the entry by
   `mode`, and `lib/edition.ts` reads `import.meta.env.MODE` -- not an env

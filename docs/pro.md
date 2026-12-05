@@ -1,0 +1,285 @@
+# BeanWeb Pro in a small office
+
+BeanWeb Pro is the BeanWeb desktop with accounts. The apps, the look and the
+virtual disk are the same as in the desktop edition. The difference is that
+everyone signs in, each person's desktop is kept on a server you run, and
+the company decides which apps each group of people gets.
+
+This guide is for whoever sets it up for an office of a few to a few dozen
+people. [proserver/README.md](../proserver/README.md) is the full reference
+for every setting and route, and [deploy/README.md](../deploy/README.md) is
+how BeanWeb's own hosted instances are deployed.
+
+## What you get
+
+- **One sign-in, from the identity provider you already have.** Okta, Entra
+  ID, Google Workspace, Keycloak or any other OpenID Connect provider. Small
+  offices without one can keep names and passwords on the BeanWeb server
+  instead.
+- **A desktop that follows each person.** Their files, settings, pinned
+  icons and installed apps are stored per user in Postgres. They get the same
+  desktop on any machine they sign in from.
+- **Groups and policies.** A policy decides which apps a group's members
+  see, whether they may install packages, factory-reset their desktop or
+  shut it down, and what opens when they sign in.
+- **A guest desktop** for a shared screen, such as a reception PC or a
+  meeting room. It needs no account and keeps nothing by default.
+- **A place for internal apps.** A `.pkg` dropped into the Coffee Shop
+  catalogue appears in everyone's *Browse* tab, sandboxed like any other
+  package.
+
+The Claude app is never offered in Pro: an API key kept in one browser
+cannot roam and should not sit in a page on a shared host.
+
+## How it fits together
+
+```text
+browser ──https──> reverse proxy (nginx)
+                    ├─ /                 dist-pro/       static files from `npm run build:pro`
+                    ├─ /api/pro/         proserver       Node, on a loopback port
+                    │                      └─ Postgres   in the same compose project, no published port
+                    └─ /api/coffeeshop   coffeeshop/     optional package catalogue
+```
+
+Everything is served from **one origin**. The session is an HttpOnly cookie
+scoped to `/api/pro`, and the server refuses any write whose `Origin` is not
+the address in `PUBLIC_ORIGIN`. So the static site and the API must sit
+behind the same hostname. The proxy needs three locations:
+
+- `/` serves `dist-pro/`, falling back to `index.html` for any path that is
+  not a file.
+- `/api/pro/` is proxied to the server's loopback port with
+  `client_max_body_size 16m`. A package upload is up to 12 MiB, and nginx's
+  default 1 MiB limit makes every install fail.
+- `/api/coffeeshop` is proxied to the catalogue, if you run one.
+
+`deploy/nginx/beanweb-pro.halicode.com` is BeanWeb's own hosted site and
+shows all three. Use it as an example rather than a file to copy: it
+includes snippets that exist only on that host, one of which turns away
+any visitor who does not arrive through Cloudflare.
+
+`proserver/docker-compose.yml` runs the server and its database. The
+database has no published port and the server binds to `127.0.0.1`, so the
+proxy is the only way in.
+
+## A worked example
+
+Example Ltd has 25 people on Okta, an office manager who
+looks after IT, and a PC in reception that visitors use. They want:
+
+- staff to get every app and install what they like;
+- the office manager to be an admin;
+- the reception PC to show a guest desktop with Tracker and StyledEdit and
+  nothing else, where nobody can install, reset or shut down, and nothing a
+  visitor types is kept.
+
+### 1. Register BeanWeb with the identity provider
+
+Create an OpenID Connect *web application* in Okta. Its redirect URI is
+`https://desk.example.com/api/pro/auth/okta/callback`, where `okta` is the
+provider id used below. Create two groups for BeanWeb, `beanweb-staff` and
+`beanweb-admins`, and have the provider send them in a `groups` claim.
+Okta sends no groups until you add that claim; the clicks are in
+[deploy/README.md](../deploy/README.md#one-time-setup-per-environment-test-shown).
+
+Group names are whatever strings arrive in the claim. Entra ID sends group
+object IDs rather than names unless it is configured otherwise, and Google
+sends no groups claim at all. With Google, add people to groups through
+the admin API instead (an admin's memberships are kept across sign-ins), or
+leave everyone on the defaults.
+
+### 2. Configure the server
+
+`.env` sits beside `docker-compose.yml`, is `chmod 600`, and is never
+committed. `proserver/.env.example` is the template.
+
+```bash
+PORT=8090
+PUBLIC_ORIGIN=https://desk.example.com
+DB_PASSWORD=…                         # openssl rand -hex 24
+SESSION_SECRET=…                      # openssl rand -base64 48
+
+AUTH_PROVIDERS=okta,guest
+
+AUTH_OKTA_KIND=oidc
+AUTH_OKTA_LABEL=Log in with Okta
+AUTH_OKTA_ISSUER=https://example.okta.com/oauth2/default
+AUTH_OKTA_CLIENT_ID=…
+AUTH_OKTA_CLIENT_SECRET=…
+AUTH_OKTA_SCOPES=openid profile email groups
+AUTH_OKTA_DOMAINS=example.com
+AUTH_OKTA_REQUIRE_GROUPS=beanweb-staff,beanweb-admins
+
+AUTH_GUEST_KIND=anonymous
+AUTH_GUEST_LABEL=Visitor
+AUTH_GUEST_GROUPS=visitors
+AUTH_GUEST_PERSIST=false
+
+ADMIN_GROUPS=beanweb-admins
+
+# The floor everyone stands on, the guest included.
+DEFAULT_APPS=tracker,styledit
+DEFAULT_ALLOW_INSTALL=false
+DEFAULT_ALLOW_FACTORY_RESET=false
+DEFAULT_ALLOW_SHUTDOWN=false
+```
+
+The defaults are deliberately narrow, because **policies only ever widen**.
+Every signed-in person, the guest included, gets the defaults, and each group
+they are in can add to them but never take anything away. So the restricted
+case goes in the defaults, and staff are widened by a group (step 5). If the
+defaults said `*`, no group policy could hide anything from the visitor.
+
+Every visitor at this address, not only the reception PC, sees the
+*Visitor* button. That is acceptable here because a guest gets the two-app
+floor and keeps nothing.
+
+### 3. Start it
+
+```bash
+cd proserver && docker compose up -d --build     # the server and Postgres
+cd .. && npm ci && npm run build:pro            # the client, into dist-pro/
+```
+
+Put `dist-pro/` in the web root, install the proxy site, and start
+`coffeeshop/` too if you want a catalogue. Then check that
+`https://desk.example.com/api/pro/health` answers `{"ok":true}`.
+
+### 4. Sign in as the admin
+
+The office manager is in `beanweb-admins`, so they are an admin from their
+first sign-in. With local accounts, create the first one in that group
+(`accounts.mjs add <name> --groups beanweb-admins`). `ADMIN_SUBJECTS`
+(`provider:subject` pairs) names an admin directly when no group fits.
+Admins get every app and every switch whatever the policies say.
+
+A group named in someone's `groups` claim is created the first time a member
+signs in. To set a policy before then, create the group yourself (below).
+
+### 5. Give staff more than the floor
+
+There is no admin window yet. The admin API is complete, though, and the
+simplest way to call it is from the browser console on the Pro page while
+signed in as an admin. The session cookie and the `Origin` header come along
+by themselves.
+
+```js
+const api = (path, method = 'GET', body) =>
+  fetch('/api/pro' + path, {
+    method,
+    headers: { 'content-type': 'application/json' },
+    body: body && JSON.stringify(body),
+  }).then((r) => r.json())
+
+await api('/admin/groups')                                 // ids, members, policies
+await api('/admin/groups', 'POST', { name: 'beanweb-staff' })   // only if it does not exist yet
+
+// staff: every app, and may install, reset and shut down
+await api('/admin/groups/<id>/policy', 'PUT', {
+  apps: null, allowInstall: true, allowFactoryReset: true, allowShutdown: true,
+})
+```
+
+The visitor's `visitors` group needs no policy: the defaults already
+describe exactly what reception should see. To have the reception desktop
+open on StyledEdit, give that group a startup list:
+
+```js
+await api('/admin/groups/<visitors id>/policy', 'PUT', { apps: [], startup: ['styledit'] })
+```
+
+## Policies, precisely
+
+| Field | Meaning | How groups combine |
+|---|---|---|
+| `apps` | A list of app ids, or `null` for every app | Union. A group with `null` gives its members everything. |
+| `allowInstall` | May install and remove packages | On if any group turns it on |
+| `allowFactoryReset` | May wipe their own desktop | On if any group turns it on |
+| `allowShutdown` | *Restart* and *Shut Down* appear in the Be menu | On if any group turns it on |
+| `startup` | App ids opened at sign-in, replacing the person's own *Launch at Startup* list | Not combinable: the group with the lowest `priority` that sets one wins |
+| `priority` | 0–10000, default 100 | Only used to choose `startup` |
+
+Three things catch people out:
+
+- **Leaving out `apps` means every app.** A group policy without an `apps`
+  field is stored as `null`, which is "everything". To change only a switch,
+  send `apps: []`.
+- **An app list hides packages too.** An installed package registers under
+  its own id (`com.example.timesheets`). Under a policy that lists apps, it
+  installs but never appears unless that id is on the list. Give a group that
+  may install `apps: null`, or list the package ids.
+- **The client hides; the server enforces.** An app a policy leaves out is
+  not registered, so it is in no menu, icon or folder. But every app is code
+  already in the page, so treat the app list as tidiness, not access control.
+  What the server enforces: each session reaches only its own records,
+  package uploads are refused without `allowInstall`, a guest that does not
+  persist cannot write at all, and every admin route checks for admin.
+
+The app ids are `tracker`, `terminal`, `styledit`, `draw`, `basic`, `pulse`,
+`preferences`, `coffeeshop`, `tetris` and `beanchallenge`, plus the id of any
+installed package. About BeanWeb, About Packages and BASIC's screen window
+are always allowed, because they follow the apps that open them.
+
+## Choosing how people sign in
+
+| Provider kind | Use it for | Notes |
+|---|---|---|
+| `oidc` | Anyone with Okta, Entra ID, Google Workspace, Keycloak… | Groups come from the provider's claim and are refreshed at every sign-in. PKCE, state and nonce are handled by `openid-client`. |
+| `local` | An office with no identity provider | Accounts are managed on the server with `accounts.mjs` (`add`, `passwd`, `groups`, `unlock`, `remove`). Passwords are scrypt-hashed and repeated failures lock the account. There is no sign-up page and no self-service password change yet. |
+| `anonymous` | A shared screen: reception, a meeting room, a demo | Everyone signing in this way is the same user. With `PERSIST=false` (the default) nothing is kept, on the server or in the browser. `AUTH_AUTO_LOGIN` skips the login screen entirely. |
+
+You can offer more than one. The login screen asks for a name first, then
+picks the way in: an email domain listed in `AUTH_<ID>_DOMAINS`, else a local
+account with that name, else `AUTH_DEFAULT`. A guest provider is a button
+beside that first step. `AUTH_<ID>_REQUIRE_GROUPS` turns away anyone not in
+one of the named groups, so a company-wide identity provider does not
+automatically mean company-wide access.
+
+## Roaming desktops
+
+- **What is stored.** Each person's records (the disk, settings, Bean
+  Challenge progress, the package index) are versioned rows in
+  `user_state`, and installed packages' files are in `user_payloads`.
+  Default quotas are 16 MiB and 64 MiB per person
+  (`STATE_QUOTA_BYTES`, `PAYLOAD_QUOTA_BYTES`).
+- **Two tabs, one desktop.** Every write carries the version it was based
+  on, and a stale write is refused. The tab that lost is told to reload
+  instead of silently overwriting what the other one saved.
+- **Log Out** quits every window the way Shut Down does, so unsaved work
+  gets its prompt. It then saves everything and ends the session. If the
+  save fails, it asks whether to stay signed in or leave without those
+  edits.
+- **Sessions** last 12 hours, or 2 hours idle (`SESSION_HOURS`,
+  `SESSION_IDLE_MINUTES`). Only a hash of the session token is stored.
+- **Backups.** `deploy/backup/` is a nightly `pg_dump` per database on a
+  systemd timer, kept for 14 days. It sits on the same disk as the database,
+  so copy it somewhere else as well. The Postgres volume *is* everyone's
+  desktop: never `docker compose down -v`.
+
+## Internal apps
+
+Write the app as a package ([docs/packages.md](packages.md);
+`node pkgs/build.mjs init <dir>` starts you with one that already works)
+and put the `.pkg` in the directory `coffeeshop/` scans. It shows up in
+*Browse* within 30 seconds. People whose policy allows installing install it
+from there, and their desktop keeps it from then on.
+
+Know the sandbox before you plan an app around it. A package runs on an
+opaque origin with `connect-src 'none'`. It **cannot make network requests**,
+including to your own company's systems. It can read and write files only in
+its own folder, plus a document the user opens with it. That suits forms,
+calculators, editors and checklists that work on files. It does not yet suit
+a front end for an internal API.
+
+## Not built yet
+
+- An admin window. The API under `/api/pro/admin` is complete; only the UI
+  is missing.
+- Pushing a package to a group from the catalogue. Today each person installs
+  their own, so a package cannot be waiting on a guest desktop that does not
+  persist.
+- Idle auto-logout and a single-app kiosk mode.
+- Self-service password changes for local accounts.
+- Per-file sync. Today each record is written whole.
+- A top-level Content-Security-Policy on the Pro hosts.
+- Claude through a server-side proxy holding an organisation key.
