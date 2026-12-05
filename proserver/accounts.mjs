@@ -182,7 +182,7 @@ if (import.meta.url === `file://${process.argv[1]}`) {
     await migrate(pool)
     for (const line of await run(process.argv.slice(2), { pool, config })) console.log(line)
   } catch (err) {
-    console.error(err.message)
+    console.error('operation failed')
     process.exitCode = 1
   } finally {
     await pool?.end()
