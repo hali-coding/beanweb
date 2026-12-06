@@ -31,15 +31,18 @@ and `.github/workflows/packages.yml` builds `pkgs/` into an installable
 **packages** artifact when the packages or the format change. On main it also
 publishes those exact files to the test server's Coffee Shop catalogue
 (`/var/www/beanweb-pkgs`), so nothing in the store was copied there by hand.
-Publishing a GitHub release runs `release.yml`. It builds `docker/Dockerfile`
-(the desktop edition, nginx in front of a bundled Coffee Shop stocked with
-the packages whose `editions` allow the desktop), smoke-tests it, and pushes
-it to Docker Hub as `halicode/beanweb`. The account is the variable
-`DOCKERIO_USER` and the token is the secret `DOCKERIO_TOKEN`. A manual run
-with `push` off only builds and tests.
-`dockerhub-description.yml` publishes `docker/README.md` as the repository's
-Docker Hub overview whenever that file changes on main. The token needs Read,
-Write & Delete scope to do that.
+Publishing a GitHub release runs `release.yml`, one matrix leg per edition.
+Both legs build `docker/Dockerfile`, where the `EDITION` build arg picks the
+web build, the packages and the final stage. Each leg runs `docker/smoke.sh`
+against the image, then pushes it to Docker Hub as `halicode/beanweb`
+(desktop: nginx plus a bundled Coffee Shop) or `halicode/beanweb-pro` (the
+same, plus Postgres, proserver and two default local accounts). The account
+is the variable `DOCKERIO_USER` and the token is the secret `DOCKERIO_TOKEN`.
+A manual run with `push` off only builds and tests.
+`dockerhub-description.yml` has the same matrix: it publishes
+`docker/hub/<image>.md` as each repository's Docker Hub overview. The token
+needs Read, Write & Delete scope to do that. A new image is one more `include`
+entry in both workflows.
 
 Deploys are `deploy-*.yml`. Test (`beanweb-test.halicode.com`) and prod
 (`beanweb.halicode.com`) both run on sysweb1 behind nginx, a host **shared
@@ -1092,6 +1095,13 @@ options do.
   managed window, through its own `pro/useDragWindow.ts` (no store, no render
   during the drag), clamped so the *tab* stays on screen: keeping only some
   of the window visible let it be pushed off the left edge with its handle.
+- **The single-container image (`halicode/beanweb-pro`) is for trying Pro
+  out, not for the hosts.** `docker/entrypoint.sh` runs Postgres, proserver,
+  the Coffee Shop and nginx under one supervisor, and stops Postgres last
+  with SIGINT. On the first start it seeds `admin` and `guest` local accounts
+  (`BEANWEB_*_PASSWORD`, used once), and it keeps the session secret in
+  `/data`. `beanweb-accounts` wraps `accounts.mjs` for `docker exec`, because
+  that environment lacks the generated secret. It has no Pro apps.
 - `proserver/` is standalone like `coffeeshop/`: its own `package.json`,
   `node --test` suite (`TEST_DATABASE_URL`, one schema per file), Dockerfile
   and compose file. Postgres is never given a published port -- sysweb1 has
