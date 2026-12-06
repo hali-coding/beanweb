@@ -1368,6 +1368,15 @@ because the project has no backend to proxy through.
 
 ## Conventions
 
+- **Every PR title and every commit message follows [Conventional
+  Commits](https://www.conventionalcommits.org/)**: `type(scope): summary`,
+  lower-case imperative summary, no trailing period. Types: `feat`, `fix`,
+  `docs`, `style`, `refactor`, `perf`, `test`, `build`, `ci`, `chore`,
+  `revert`. The scope is optional and names the area (`proserver`, `draw`,
+  `basic`, `deploy`, `coffeeshop`, …); a breaking change takes `!` after the
+  type or scope and a `BREAKING CHANGE:` footer. A PR doing two unrelated
+  things is two PRs; if it cannot be split, title it after the larger change
+  and list both in the body.
 - R5 used **Alt** for shortcuts where other systems use Ctrl. Keep it that way
   (`Alt+W` close, `Alt+O` open, `Alt+S` save, `Alt+Tab` cycle); leave Ctrl to
   the browser. BASIC's `F5` and `Esc` are the deliberate exception — they are
