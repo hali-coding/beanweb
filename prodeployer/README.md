@@ -26,6 +26,7 @@ deployer never talks to the host's Docker.
 | Variable | Default | |
 |---|---|---|
 | `DATABASE_URL` | required | The Pro database, as its **owner**, which it needs to create roles and schemas. App containers get their own role in a URL built from this. |
+| `APP_DATABASE_HOST` | `DATABASE_URL`'s host | The database host written into app containers' `DATABASE_URL`. It must be a **dotted** name: apps run inside appsd, whose resolver does not forward single-label names like `db`. The compose file sets `db.apps.internal`, an alias of db on the `apps` network. |
 | `DEPLOYER_SECRET` | required | At least 32 characters. Each app's database password is HMAC(secret, slug), so nothing stores one. Changing it rotates them all on the next pass that recreates a container. |
 | `APP_IMAGE_PREFIXES` | required | Checked again here, whatever proserver allowed. |
 | `DOCKER_HOST` / `DOCKER_CERT_PATH` | required | `tcp://appsd:2376` and the client certificate folder (`ca.pem`, `cert.pem`, `key.pem`). `unix://` works for development, but never point it at a shared host's socket. |

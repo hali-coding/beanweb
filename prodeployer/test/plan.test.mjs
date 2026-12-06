@@ -1,6 +1,6 @@
 import { test, describe } from 'node:test'
 import assert from 'node:assert/strict'
-import { appEnv, containerBody, passwordFor, refuse, sameSpec, tailText } from '../plan.mjs'
+import { appDatabaseUrl, appEnv, containerBody, passwordFor, refuse, sameSpec, tailText } from '../plan.mjs'
 import { demux } from '../docker.mjs'
 
 const IMAGE = `ghcr.io/acme/beanweb-app-crm@sha256:${'a'.repeat(64)}`
@@ -102,5 +102,18 @@ describe('demux', () => {
     }
     assert.equal(demux(Buffer.concat([frame(1, 'out\n'), frame(2, 'err\n')])), 'out\nerr\n')
     assert.equal(demux(Buffer.from('plain text')), 'plain text')
+  })
+})
+
+describe('appDatabaseUrl', () => {
+  const owner = 'postgres://beanweb:p%40ss@db:5432/beanweb'
+
+  test('swaps only the host, so apps can resolve it from inside appsd', () => {
+    assert.equal(appDatabaseUrl(owner, 'db.apps.internal'), 'postgres://beanweb:p%40ss@db.apps.internal:5432/beanweb')
+  })
+
+  test('leaves the URL alone when no host is configured', () => {
+    assert.equal(appDatabaseUrl(owner, undefined), owner)
+    assert.equal(appDatabaseUrl(owner, ''), owner)
   })
 })

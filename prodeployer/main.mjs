@@ -12,6 +12,7 @@ import pg from 'pg'
 import { createDocker } from './docker.mjs'
 import { provision, snapshot } from './database.mjs'
 import { reconcileAll } from './reconcile.mjs'
+import { appDatabaseUrl } from './plan.mjs'
 import { createStore } from './store.mjs'
 
 const env = process.env
@@ -68,7 +69,8 @@ const deps = {
   log: (line) => console.log(line),
   secret,
   imagePrefixes,
-  databaseUrl,
+  // What app containers connect to: see appDatabaseUrl.
+  databaseUrl: appDatabaseUrl(databaseUrl, env.APP_DATABASE_HOST),
   registryAuth: env.REGISTRY_AUTH || undefined,
   limits: {
     memory: bytes(env.APP_MEMORY, 256 * 1024 ** 2),
