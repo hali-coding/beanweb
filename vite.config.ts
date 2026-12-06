@@ -36,6 +36,10 @@ function edition(mode: string): Plugin {
 
 export default defineConfig(({ mode }) => ({
   plugins: [react(), edition(mode)],
+  // When this bundle was compiled, for About BeanWeb. Stamped once per
+  // `vite build` (or per dev-server start), as an ISO string so the page
+  // can render it in the reader's own zone and clock format.
+  define: { __BUILD_TIME__: JSON.stringify(new Date().toISOString()) },
   resolve: {
     alias: { '@': fileURLToPath(new URL('./src', import.meta.url)) },
   },

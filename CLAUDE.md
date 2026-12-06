@@ -43,7 +43,10 @@ nginx, never restart it, and prefix every path, port and name with `beanweb`.
 The Pro edition has its own pair, `beanweb-pro-test.halicode.com` and
 `beanweb-pro.halicode.com`, with the Pro server on `127.0.0.1:8084`/`8085`
 (compose `beanweb-pro-test`/`beanweb-pro`, each with its own Postgres). Its
-test deploys wait for the repository variable `PRO_DEPLOY_ENABLED`. Both
+test deploys wait for the repository variable `PRO_DEPLOY_ENABLED`, and Pro
+apps (appsd + the deployer) are switched on per GitHub environment by the
+variable `PRO_APPS_ENABLED`, which has the server deploy write the app keys
+into that host's `.env`. Both
 GitHub environments deploy from `main` only, and `production` needs an
 approval on every run. Server images build on `node:24-trixie-slim` (about
 340 MB rather than 1.8 GB), and each backend deploy prunes the image it
@@ -1365,6 +1368,15 @@ because the project has no backend to proxy through.
 
 ## Conventions
 
+- **Every PR title and every commit message follows [Conventional
+  Commits](https://www.conventionalcommits.org/)**: `type(scope): summary`,
+  lower-case imperative summary, no trailing period. Types: `feat`, `fix`,
+  `docs`, `style`, `refactor`, `perf`, `test`, `build`, `ci`, `chore`,
+  `revert`. The scope is optional and names the area (`proserver`, `draw`,
+  `basic`, `deploy`, `coffeeshop`, …); a breaking change takes `!` after the
+  type or scope and a `BREAKING CHANGE:` footer. A PR doing two unrelated
+  things is two PRs; if it cannot be split, title it after the larger change
+  and list both in the body.
 - R5 used **Alt** for shortcuts where other systems use Ctrl. Keep it that way
   (`Alt+W` close, `Alt+O` open, `Alt+S` save, `Alt+Tab` cycle); leave Ctrl to
   the browser. BASIC's `F5` and `Esc` are the deliberate exception — they are

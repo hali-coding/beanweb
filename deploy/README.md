@@ -325,7 +325,19 @@ strength, the ways to harden it:
 2. **Sysbox** (`runtime: sysbox-runc` on appsd, after installing it on the
    host by hand) runs DinD with no privileged flag at all.
 
-Turning it on, per environment:
+Turning it on, per environment, the usual way: set the variable
+`PRO_APPS_ENABLED=true` on that **GitHub environment** (`test` or
+`production`, *Settings -> Environments*) and run its Pro server deploy. The
+workflow then writes `COMPOSE_PROFILES`, `APP_DEPLOY`, `CATALOGUE_DIR`,
+`PKG_HOST_DIR` and `APP_IMAGE_PREFIXES` into the server's `.env` on every run
+(the last two from the workflow's `pkg_host_dir` / `app_image_prefixes`
+inputs), generates `DEPLOYER_SECRET` on the server once and never replaces it,
+and fails the run unless the deployer comes up listening. Every other line in
+`.env` is left alone. Unsetting the variable stops the workflow touching
+those keys; it does **not** turn apps off (below). Registry access (step 2)
+stays by hand.
+
+By hand instead, or to see what the workflow does:
 
 1. In the environment's `.env`, add:
    - `COMPOSE_PROFILES=apps`. That is what makes every later deploy keep
