@@ -47,6 +47,25 @@ from a laptop as well as from a public host.
 | `npm run build:pkgs` | Pack every package in `pkgs/` into an installable `.pkg` |
 | `npm run dev:pro` / `npm run build:pro` | The Pro edition (needs `proserver/`; see below) |
 
+### Run it with Docker
+
+Every release is published as a public image:
+
+```bash
+docker run --rm -p 8080:8080 halicode/beanweb
+```
+
+Then open http://localhost:8080. The image holds the desktop edition and
+its own Coffee Shop, stocked with that release's packages, so the store's
+*Browse* pane works with nothing else running. Your files and settings live
+in the browser, not in the container, so you can stop, upgrade or remove the
+container without losing them. The Claude app only remembers your API key
+across reloads on `http://localhost`, which the browser treats as a secure
+context. Open the page by a LAN address over plain http and the key lasts
+only that session.
+
+To build the image yourself: `docker build -f docker/Dockerfile -t beanweb .`
+
 ## What's in it
 
 ### The desktop

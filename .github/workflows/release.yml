@@ -1,0 +1,149 @@
+name: Release image
+
+# Publishing a GitHub release builds docker/Dockerfile -- the desktop edition
+# plus a bundled Coffee Shop holding the release's non-Pro packages -- and
+# pushes it to Docker Hub, public, for anyone to run locally:
+#
+#   docker run --rm -p 8080:8080 halicode/beanweb
+#
+# Docker Hub credentials: the repository variable DOCKERIO_USER and the secret
+# DOCKERIO_TOKEN (a Read & Write access token with push rights on the
+# namespace). The image is halicode/beanweb unless the variable
+# DOCKERHUB_IMAGE overrides it. It is never built from a secret: a tag holding
+# a secret's value is masked to *** and the push names the wrong repository.
+#
+# A manual run takes a tag and builds it; it pushes only when asked, so the
+# image can be smoke-tested before the first real release.
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Git tag to build
+        required: true
+        type: string
+      push:
+        description: Push to Docker Hub (otherwise build and smoke-test only)
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-image-${{ github.event.release.tag_name || inputs.tag }}
+  cancel-in-progress: false
+
+jobs:
+  image:
+    name: Build, test and push
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      TAG: ${{ github.event.release.tag_name || inputs.tag }}
+      IMAGE: ${{ vars.DOCKERHUB_IMAGE || 'halicode/beanweb' }}
+      PUSH: ${{ github.event_name == 'release' || inputs.push }}
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ env.TAG }}
+
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      # semver tags for v1.2.3-style releases, the raw tag for anything else,
+      # and latest only for a real (non-pre) release.
+      - name: Image tags
+        id: meta
+        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
+        with:
+          images: docker.io/${{ env.IMAGE }}
+          # Otherwise a stable semver tag adds latest by itself, even on a
+          # pre-release or a manual rebuild of an old tag.
+          flavor: latest=false
+          tags: |
+            type=semver,pattern={{version}},value=${{ env.TAG }}
+            type=semver,pattern={{major}}.{{minor}},value=${{ env.TAG }}
+            type=raw,value=${{ env.TAG }}
+            type=raw,value=latest,enable=${{ github.event_name == 'release' && !github.event.release.prerelease }}
+          labels: |
+            org.opencontainers.image.version=${{ env.TAG }}
+
+      - name: Build for the smoke test
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: docker/Dockerfile
+          platforms: linux/amd64
+          build-args: VERSION=${{ env.TAG }}
+          load: true
+          push: false
+          tags: beanweb:smoke
+          cache-from: type=gha,scope=release-image
+          cache-to: type=gha,mode=max,scope=release-image
+
+      # The desktop is served, the SPA falls back to index.html, and the
+      # bundled Coffee Shop lists packages and hands one over.
+      - name: Smoke test
+        run: |
+          set -euo pipefail
+          docker run -d --name smoke -p 8080:8080 beanweb:smoke
+          trap 'docker logs smoke; docker rm -f smoke >/dev/null' EXIT
+          for _ in $(seq 30); do
+            curl -sf http://localhost:8080/api/coffeeshop/health >/dev/null && break
+            sleep 1
+          done
+          curl -sf http://localhost:8080/ | grep -q '<div id="root"'
+          curl -sf -o /dev/null http://localhost:8080/boot
+          packages="$(curl -sf http://localhost:8080/api/coffeeshop/packages)"
+          echo "$packages" | jq -e 'length > 0' >/dev/null
+          echo "$packages" | jq -e 'all(.editions == null or (.editions | index("desktop")))' >/dev/null
+          id="$(echo "$packages" | jq -r '.[0].id')"
+          curl -sf -o /dev/null "http://localhost:8080/api/coffeeshop/packages/${id}/download"
+          echo "Packages: $(echo "$packages" | jq -r '[.[].id] | join(", ")')"
+
+      - name: Log in to Docker Hub
+        if: env.PUSH == 'true'
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          username: ${{ vars.DOCKERIO_USER }}
+          password: ${{ secrets.DOCKERIO_TOKEN }}
+
+      # Same context and cache as the smoke build, so this is the image just
+      # tested, not a rebuild of it.
+      - name: Push
+        id: push
+        if: env.PUSH == 'true'
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: docker/Dockerfile
+          platforms: linux/amd64
+          build-args: VERSION=${{ env.TAG }}
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha,scope=release-image
+
+      - name: Summary
+        env:
+          TAGS: ${{ steps.meta.outputs.tags }}
+          DIGEST: ${{ steps.push.outputs.digest }}
+        run: |
+          {
+            if [ "$PUSH" = true ]; then
+              echo "### Pushed \`${IMAGE}\`"
+              echo
+              echo "Digest: \`${DIGEST}\`"
+            else
+              echo "### Built \`${IMAGE}\` (not pushed)"
+            fi
+            echo
+            echo '```'
+            echo "$TAGS"
+            echo '```'
+            echo
+            echo "Run it: \`docker run --rm -p 8080:8080 ${IMAGE}:${TAG}\`, then open http://localhost:8080"
+          } >> "$GITHUB_STEP_SUMMARY"
