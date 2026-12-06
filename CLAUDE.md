@@ -1137,8 +1137,10 @@ own in the Pro database. `docs/pro-apps.md` is the contract for writing one;
   (`subpath: client`), and builds every container from the fixed template in
   `plan.mjs`: read-only root, `CapDrop: ALL`, `no-new-privileges`, never
   privileged, never a bind. appsd itself *is* privileged; deploy/README.md says
-  so plainly. Rootless appsd (the default) cannot enforce per-app limits, only
-  its own.
+  so plainly. It is the rootful `docker:dind` by default, because sysweb1's
+  kernel (Ubuntu 23.10+ AppArmor) blocks the user namespaces rootless needs,
+  and no container option can lift that; rootful also enforces the per-app
+  limits. Rootless is opt-in (`APPSD_IMAGE`) and enforces only appsd's own.
 - **The schema ships in the image; the catalogue entry is the release.** A
   package is per user, the schema per organisation, so migrations cannot ride in
   the `.pkg`. An update is: snapshot (`pg_dump`, last five), the new image's

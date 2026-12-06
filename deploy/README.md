@@ -309,19 +309,25 @@ containers to the environment's own compose project:
   two of them join, using the client half of the certificate appsd generates.
   It reaches the database as its owner, to create each app's role and schema.
 
-**The caveat, plainly: appsd is privileged.** The dind images need that. A
-container escape from appsd is an escape to the host, with root if appsd runs
-the rootful image. What DinD buys is scope and hygiene, not a hard boundary.
+**The caveat, plainly: appsd is privileged and runs as root.** The dind
+images need privilege, and the default is the rootful `docker:dind`, so a
+container escape from appsd is root on the host. What DinD buys is scope and hygiene, not a hard boundary.
 In practice, appsd only ever runs digest-pinned images from
 `APP_IMAGE_PREFIXES`, created from a fixed locked-down template. In order of
 strength, the ways to harden it:
 
-1. **Rootless** (`docker:dind-rootless`, the default). An escape lands as an
-   unprivileged uid. It needs cgroup v2 on the host: `stat -fc %T
-   /sys/fs/cgroup` must print `cgroup2fs`. Rootless appsd **cannot enforce
-   per-app limits** (it has no cgroup delegation without systemd), only its
-   own overall one. If per-app limits matter more, set
-   `APPSD_IMAGE=docker:dind` and `APPSD_DATA_PATH=/var/lib/docker`.
+1. **Rootless** (`APPSD_IMAGE=docker:dind-rootless`,
+   `APPSD_DATA_PATH=/home/rootless/.local/share/docker`). An escape lands as
+   an unprivileged uid. It needs cgroup v2 (`stat -fc %T /sys/fs/cgroup`
+   prints `cgroup2fs`) **and** a host that allows unprivileged user
+   namespaces. Ubuntu 23.10 and later do not by default
+   (`kernel.apparmor_restrict_unprivileged_userns=1`): appsd crash-loops with
+   `[rootlesskit:parent] error: failed to start the child: fork/exec
+   /proc/self/exe: operation not permitted`, and the kernel log shows
+   `apparmor="DENIED" profile="unprivileged_userns"`. Relaxing that is a
+   host change, which is why sysweb1 runs rootful. Rootless also **cannot
+   enforce per-app limits** (no cgroup delegation without systemd), only
+   appsd's own.
 2. **Sysbox** (`runtime: sysbox-runc` on appsd, after installing it on the
    host by hand) runs DinD with no privileged flag at all.
 
