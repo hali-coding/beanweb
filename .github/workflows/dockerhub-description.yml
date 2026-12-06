@@ -1,0 +1,44 @@
+name: Docker Hub overview
+
+# Keeps the Overview tab of the Docker Hub repository in step with
+# docker/README.md. It is a workflow of its own, rather than a step in
+# release.yml, so a wording fix goes live without cutting a release, and a
+# failure here can never hold up an image.
+#
+# Docker Hub only lets a token edit a repository's description if it has
+# Read, Write & Delete scope, one notch above what pushing needs. The
+# DOCKERIO_USER account needs Admin rights on the repository. Images in the
+# README use absolute URLs (media.githubusercontent.com, because docs/*.png
+# are in LFS), because Docker Hub has no repository to resolve a relative
+# one against.
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'docker/README.md'
+      - '.github/workflows/dockerhub-description.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: dockerhub-description
+  cancel-in-progress: true
+
+jobs:
+  overview:
+    name: Update the Docker Hub overview
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - uses: peter-evans/dockerhub-description@1b9a80c056b620d92cedb9d9b5a223409c68ddfa # v5.0.0
+        with:
+          username: ${{ vars.DOCKERIO_USER }}
+          password: ${{ secrets.DOCKERIO_TOKEN }}
+          repository: ${{ vars.DOCKERHUB_IMAGE || 'halicode/beanweb' }}
+          readme-filepath: ./docker/README.md
+          # At most 100 bytes.
+          short-description: A BeOS R5 desktop in your browser tab, with apps, games and its own app store

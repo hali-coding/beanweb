@@ -37,6 +37,9 @@ the packages whose `editions` allow the desktop), smoke-tests it, and pushes
 it to Docker Hub as `halicode/beanweb`. The account is the variable
 `DOCKERIO_USER` and the token is the secret `DOCKERIO_TOKEN`. A manual run
 with `push` off only builds and tests.
+`dockerhub-description.yml` publishes `docker/README.md` as the repository's
+Docker Hub overview whenever that file changes on main. The token needs Read,
+Write & Delete scope to do that.
 
 Deploys are `deploy-*.yml`. Test (`beanweb-test.halicode.com`) and prod
 (`beanweb.halicode.com`) both run on sysweb1 behind nginx, a host **shared
