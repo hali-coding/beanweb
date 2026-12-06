@@ -4,16 +4,23 @@ import { confirmFactoryReset } from '@/lib/disk'
 import { getPolicy, volumeLocation } from '@/lib/policy'
 import { useDesktop } from '@/store/desktop'
 import { useFs } from '@/store/fs'
+import { useSettings } from '@/store/settings'
 import { registerApp } from './registry'
 import type { AppProps } from './registry'
 import './about.css'
 
 const REPO_URL = 'https://github.com/hali-coding/beanweb'
 
+/** Stamped by `define` in vite.config.ts when the TypeScript was compiled. */
+const BUILT = new Date(__BUILD_TIME__)
+
 /** Modelled on R5's "About this System": logo block left, spec sheet right. */
 export function About({ windowId }: AppProps) {
   const requestClose = useDesktop((s) => s.requestClose)
   const nodeCount = useFs((s) => Object.keys(s.nodes).length)
+
+  // The Deskbar's rule: `hourCycle`, never `hour12: false`.
+  const hourCycle = useSettings((s) => (s.clock === '12h' ? 'h12' : 'h23'))
 
   const cores = navigator.hardwareConcurrency || 1
 
@@ -28,6 +35,19 @@ export function About({ windowId }: AppProps) {
       </div>
 
       <dl className="about-specs">
+        <dt>Built</dt>
+        <dd>
+          <time dateTime={__BUILD_TIME__}>
+            {BUILT.toLocaleString(undefined, {
+              year: 'numeric',
+              month: 'short',
+              day: 'numeric',
+              hour: '2-digit',
+              minute: '2-digit',
+              hourCycle,
+            })}
+          </time>
+        </dd>
         <dt>Kernel</dt>
         <dd>JavaScript, single-threaded</dd>
         <dt>Renderer</dt>
@@ -76,7 +96,7 @@ registerApp({
   component: About,
   icon: AboutIcon,
   defaultW: 400,
-  defaultH: 352,
+  defaultH: 370,
   minW: 320,
   minH: 300,
   singleton: true,

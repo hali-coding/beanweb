@@ -31,6 +31,18 @@ on:
           environment's own.
         required: true
         type: string
+      pkg_host_dir:
+        description: >-
+          The Coffee Shop catalogue folder on the host, mounted read-only into
+          proserver as /catalogue. Used only when Pro apps are on.
+        required: false
+        type: string
+        default: /var/www/beanweb-pkgs
+      app_image_prefixes:
+        description: Image prefixes an app service may be deployed from. Used only when Pro apps are on.
+        required: false
+        type: string
+        default: ghcr.io/hali-coding/beanweb-app-
 
 jobs:
   deploy:
@@ -142,6 +154,51 @@ jobs:
             -e "ssh -i ~/.ssh/deploy_key" \
             prodeployer/ "${REMOTE_USER}@${SERVER_IP}:${DEPLOY_PATH}prodeployer/"
 
+      # Pro apps (deploy/README.md, "Pro apps"): on when this GitHub
+      # environment's variable PRO_APPS_ENABLED is 'true'. The step writes the
+      # non-secret keys into the server's .env, overwriting them on every run
+      # so the workflow is the one place they are decided, and generates
+      # DEPLOYER_SECRET on the server the first time -- it never leaves the
+      # box and is never replaced, because changing it rotates every app's
+      # credentials. Everything else in .env is left exactly as it was. With
+      # the variable unset nothing here runs and .env is not touched, so
+      # turning apps *off* is still by hand (the README's last paragraph).
+      - name: 🧩 Configure Pro apps
+        if: vars.PRO_APPS_ENABLED == 'true'
+        env:
+          SERVER_IP: ${{ secrets.SERVER_IP }}
+          REMOTE_USER: ${{ inputs.remote_user }}
+          DEPLOY_PATH: ${{ inputs.deploy_path }}
+          PKG_HOST_DIR: ${{ inputs.pkg_host_dir }}
+          APP_IMAGE_PREFIXES: ${{ inputs.app_image_prefixes }}
+        run: |
+          ssh -i ~/.ssh/deploy_key "${REMOTE_USER}@${SERVER_IP}" bash -s -- \
+            "${DEPLOY_PATH}" "${PKG_HOST_DIR}" "${APP_IMAGE_PREFIXES}" <<'EOF'
+            set -euo pipefail
+            cd "$1"
+            test -d "$2" || { echo "catalogue folder $2 does not exist" >&2; exit 1; }
+            # Replace KEY=... in place, or append it. awk, not sed: the values
+            # hold slashes. `cat >` keeps the file's owner and 0600 mode.
+            set_key() {
+              awk -v k="$1" -v v="$2" '
+                index($0, k "=") == 1 { if (!done) print k "=" v; done = 1; next }
+                { print }
+                END { if (!done) print k "=" v }
+              ' .env > .env.tmp
+              cat .env.tmp > .env && rm -f .env.tmp
+            }
+            set_key COMPOSE_PROFILES apps
+            set_key APP_DEPLOY on
+            set_key CATALOGUE_DIR /catalogue
+            set_key PKG_HOST_DIR "$2"
+            set_key APP_IMAGE_PREFIXES "$3"
+            if ! grep -q '^DEPLOYER_SECRET=.\{32,\}' .env; then
+              set_key DEPLOYER_SECRET "$(openssl rand -base64 48 | tr -d '\n')"
+              echo "generated DEPLOYER_SECRET"
+            fi
+            echo "Pro apps on: catalogue $2, images $3*"
+          EOF
+
       - name: 🔨 Rebuild and restart
         env:
           SERVER_IP: ${{ secrets.SERVER_IP }}
@@ -181,3 +238,27 @@ jobs:
             exit 1
           EOF
           echo -e "${GREEN}🎉 Deploy finished!${RESET}"
+
+      - name: 🩺 Verify the app deployer is listening
+        if: vars.PRO_APPS_ENABLED == 'true'
+        env:
+          SERVER_IP: ${{ secrets.SERVER_IP }}
+          REMOTE_USER: ${{ inputs.remote_user }}
+          DEPLOY_PATH: ${{ inputs.deploy_path }}
+          PROJECT: ${{ inputs.compose_project }}
+        run: |
+          ssh -i ~/.ssh/deploy_key "${REMOTE_USER}@${SERVER_IP}" bash -s -- "${DEPLOY_PATH}" "${PROJECT}" <<'EOF'
+            set -e
+            cd "$1"
+            export COMPOSE_PROJECT_NAME="$2"
+            for _ in $(seq 1 24); do
+              if docker compose logs deployer 2>/dev/null | grep -q 'listening for app_backends'; then
+                echo "deployer listening"
+                exit 0
+              fi
+              sleep 5
+            done
+            echo "the deployer did not start listening in time" >&2
+            docker compose logs --tail=50 appsd deployer >&2
+            exit 1
+          EOF

@@ -43,7 +43,10 @@ nginx, never restart it, and prefix every path, port and name with `beanweb`.
 The Pro edition has its own pair, `beanweb-pro-test.halicode.com` and
 `beanweb-pro.halicode.com`, with the Pro server on `127.0.0.1:8084`/`8085`
 (compose `beanweb-pro-test`/`beanweb-pro`, each with its own Postgres). Its
-test deploys wait for the repository variable `PRO_DEPLOY_ENABLED`. Both
+test deploys wait for the repository variable `PRO_DEPLOY_ENABLED`, and Pro
+apps (appsd + the deployer) are switched on per GitHub environment by the
+variable `PRO_APPS_ENABLED`, which has the server deploy write the app keys
+into that host's `.env`. Both
 GitHub environments deploy from `main` only, and `production` needs an
 approval on every run. Server images build on `node:24-trixie-slim` (about
 340 MB rather than 1.8 GB), and each backend deploy prunes the image it
