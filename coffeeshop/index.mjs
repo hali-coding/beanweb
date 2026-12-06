@@ -84,6 +84,10 @@ export function readEntry(dir, filename) {
       ...(manifest.description ? { description: manifest.description } : {}),
       ...(manifest.publisher ? { publisher: manifest.publisher } : {}),
       ...(iconSvg ? { iconSvg } : {}),
+      // Pro apps (docs/pro-apps.md): which editions it runs on, and whether
+      // it comes with a service the organisation has to deploy.
+      ...(Array.isArray(manifest.editions) ? { editions: manifest.editions.filter((e) => typeof e === 'string') } : {}),
+      ...(manifest.backend && typeof manifest.backend === 'object' ? { hasBackend: true } : {}),
       sizeBytes: bytes.byteLength,
     },
     filename,

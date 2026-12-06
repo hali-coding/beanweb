@@ -275,3 +275,96 @@ sudo zcat /var/backups/beanweb-pro/beanweb-pro-test/<date>.sql.gz \
   | docker compose -p beanweb-pro-test exec -T db psql -U beanweb -d beanweb
 docker compose -p beanweb-pro-test start proserver
 ```
+
+The dump also holds every Pro app's schema (`app_crm` and the rest). Drop
+those as well before restoring, or the restore stops at the first one that
+already exists. App roles are cluster-wide and are not in the dump. Restoring
+into the same database cluster finds them already there. Restoring into a new
+cluster: start the deployer first, so it creates them.
+
+### Pro apps (the `apps` profile)
+
+Admins deploy the service half of a Pro app from Coffee Shop
+([docs/pro-apps.md](../docs/pro-apps.md)). This is **off** until it is turned
+on per environment. Without it, the compose file runs exactly `db` and
+`proserver`.
+
+**Why Docker-in-Docker, and not the host's socket.** sysweb1 is shared.
+Mounting `/var/run/docker.sock` into anything would hand it every other
+site's containers: list, stop, exec, prune. Instead, the profile adds two
+containers to the environment's own compose project:
+
+- **`appsd`** is a `docker:dind` daemon. Every app image, container and
+  network lives in its `appsd-data` volume. On the host, `docker ps` shows
+  one `beanweb-pro-test-appsd-1` and no app containers. A prune inside it
+  cannot reach anything else, and its `mem_limit`/`cpus` cap all apps
+  together. It publishes nothing on the host.
+- **`deployer`** (`prodeployer/`) has no listener and no ports, and is not
+  privileged. It speaks TLS to appsd over an `internal` network that only the
+  two of them join, using the client half of the certificate appsd generates.
+  It reaches the database as its owner, to create each app's role and schema.
+
+**The caveat, plainly: appsd is privileged.** The dind images need that. A
+container escape from appsd is an escape to the host, with root if appsd runs
+the rootful image. What DinD buys is scope and hygiene, not a hard boundary.
+In practice, appsd only ever runs digest-pinned images from
+`APP_IMAGE_PREFIXES`, created from a fixed locked-down template. In order of
+strength, the ways to harden it:
+
+1. **Rootless** (`docker:dind-rootless`, the default). An escape lands as an
+   unprivileged uid. It needs cgroup v2 on the host: `stat -fc %T
+   /sys/fs/cgroup` must print `cgroup2fs`. Rootless appsd **cannot enforce
+   per-app limits** (it has no cgroup delegation without systemd), only its
+   own overall one. If per-app limits matter more, set
+   `APPSD_IMAGE=docker:dind` and `APPSD_DATA_PATH=/var/lib/docker`.
+2. **Sysbox** (`runtime: sysbox-runc` on appsd, after installing it on the
+   host by hand) runs DinD with no privileged flag at all.
+
+Turning it on, per environment:
+
+1. In the environment's `.env`, add:
+   - `COMPOSE_PROFILES=apps`. That is what makes every later deploy keep
+     appsd and the deployer up.
+   - `APP_DEPLOY=on` and `CATALOGUE_DIR=/catalogue`.
+   - `PKG_HOST_DIR=` the folder that environment's Coffee Shop scans (test:
+     `/var/www/beanweb-pkgs`).
+   - `APP_IMAGE_PREFIXES=ghcr.io/hali-coding/beanweb-app-`.
+   - `DEPLOYER_SECRET=$(openssl rand -base64 48)`.
+2. **Registry access.** `proapps.yml` pushes `ghcr.io/hali-coding/beanweb-app-*`.
+   GHCR packages start private. Either make each one public (*Package
+   settings -> Change visibility*), or give the deployer
+   `REGISTRY_AUTH=$(printf '{"username":"…","password":"<read:packages token>","serveraddress":"ghcr.io"}' | base64 -w0)`.
+3. Deploy the server as usual (`deploy-proserver-test.yml`). It ships
+   `prodeployer/` beside `proserver/`.
+4. Check:
+   - `docker compose -p beanweb-pro-test ps` lists `appsd` and `deployer`;
+   - `docker compose -p beanweb-pro-test logs deployer` ends with
+     `listening for app_backends`;
+   - deploying the Mini CRM from Coffee Shop's *Service* menu turns it
+     *Running* within a minute or so.
+
+Names this adds on sysweb1: the containers `beanweb-pro-test-appsd-1` and
+`beanweb-pro-test-deployer-1`, and the volumes `beanweb-pro-test_appsd-data`,
+`_appsd-certs` and `_appsd-backups`. Nothing on the host's ports.
+
+**Snapshots.** Before every migration, the deployer dumps that app's schema
+to `appsd-backups`, as `<slug>/<time>-<version>.dump`, keeping the last five.
+To put one back after a release broke the expand/contract rule:
+
+```bash
+docker compose -p beanweb-pro-test exec deployer ls /backups/crm
+docker compose -p beanweb-pro-test exec -T deployer sh -c \
+  'pg_restore --clean --if-exists -d "$DATABASE_URL" /backups/crm/<file>.dump'
+```
+
+It runs as the database owner and keeps the owners recorded in the dump, so
+the schema and its tables go back to `app_crm`. Stop the service first (*Stop
+Service…*) and redeploy the version the snapshot was taken under (the file
+name says which); a newer image would only migrate it forward again.
+
+**Turning it off:** `docker compose -p beanweb-pro-test stop appsd deployer`,
+and remove `COMPOSE_PROFILES` from `.env`. The gateway answers 503 and every
+app's data stays in the database. Removing an app's data for good is by hand:
+`DROP SCHEMA app_<slug> CASCADE; DROP ROLE app_<slug>;`. Never `down -v`:
+`appsd-backups` and `pgdata` are not rebuildable, although `appsd-data` is.
+

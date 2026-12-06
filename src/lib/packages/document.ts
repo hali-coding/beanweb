@@ -94,6 +94,33 @@ const SHIM = `
       list: function (path) { return call('fs.list', { path: path }) },
       remove: function (path) { return call('fs.remove', { path: path }) },
     },
+    // BeanWeb Pro only: the package's own service, reached through the Pro
+    // server's gateway signed in as the user. A guest cannot fetch() -- its
+    // CSP says connect-src 'none' -- so this is the only way out.
+    api: {
+      request: function (method, path, body, contentType) {
+        return call('api.request', { method: method, path: path, body: body, contentType: contentType })
+      },
+      json: function (method, path, data) {
+        var body = data === undefined ? undefined : JSON.stringify(data)
+        return call('api.request', { method: method, path: path, body: body, contentType: 'application/json' })
+          .then(function (res) {
+            var parsed = null
+            try { parsed = res.body ? JSON.parse(res.body) : null } catch (e) { parsed = null }
+            if (res.status >= 400) {
+              var err = new Error((parsed && parsed.error) || ('The service said ' + res.status + '.'))
+              err.status = res.status
+              throw err
+            }
+            return parsed
+          })
+      },
+      get: function (path) { return window.bw.api.json('GET', path) },
+      post: function (path, data) { return window.bw.api.json('POST', path, data) },
+      put: function (path, data) { return window.bw.api.json('PUT', path, data) },
+      patch: function (path, data) { return window.bw.api.json('PATCH', path, data) },
+      del: function (path) { return window.bw.api.json('DELETE', path) },
+    },
   }
 })()
 `

@@ -37,9 +37,31 @@ beanpaint.pkg
   "window": { "defaultW": 480, "defaultH": 360, "minW": 240, "minH": 180 },
   "singleton": false,                // reuse one window instead of opening more
   "extensions": [".bpaint"],         // file types this app opens
-  "permissions": ["fs"]              // shown to the user before installing
+  "permissions": ["fs"],             // shown to the user before installing
+
+  "editions": ["pro"],               // BeanWeb Pro only; leave out to run everywhere
+  "backend": {                       // Pro apps only -- see docs/pro-apps.md
+    "image": "ghcr.io/acme/crm@sha256:…",  // pinned by digest, never by tag
+    "port": 8080,
+    "database": true,
+    "health": "/health",
+    "schemaVersion": 2
+  }
 }
 ```
+
+`editions` names the BeanWebs a package runs on. Absent, it runs on all of
+them. `["pro"]` makes it **Pro only**: Coffee Shop tags it, and the desktop
+edition lists it but refuses to install it, from the catalogue and from an
+upload alike.
+
+`backend` describes a **Pro app**'s service: a container the organisation's
+BeanWeb Pro server runs once for everybody, which the package reaches through
+`bw.api`. It requires `editions` to include `"pro"`, and its image must be
+pinned by digest -- a tag can be re-pointed after an admin agreed to deploy
+what it named. `docs/pro-apps.md` is the whole contract: the gateway, the
+identity the service is handed, its database schema, and how it is deployed
+and upgraded.
 
 `id` is the install key, the application id and the folder name, so it is fixed
 for the life of the package: changing it publishes a different app rather than
@@ -71,6 +93,14 @@ it is allowed to read.
 
 The entry script runs at the end of `<body>`, so `document.body` exists.
 
+Two things a page normally does are blocked by that sandbox, and a package has
+to work around both. There is no `allow-modals`, so `alert()`, `prompt()` and
+`confirm()` do nothing: use `bw.alert`, or draw a sheet of your own. There is
+no `allow-forms`, so **a `<form>` never submits**. The browser blocks the
+submission *before* the `submit` event fires, so an `onsubmit` handler never
+runs, not even one that calls `preventDefault()`. Use plain buttons and handle
+Enter yourself.
+
 Coffee Shop says all of this to the user in *Help → About Packages*. That
 window is this section in plain words, so a change here belongs in
 `src/apps/PackageHelp.tsx` too.
@@ -84,6 +114,7 @@ can be shown to the user *before* the package is on their disk.
 | Permission | What the user is told |
 |---|---|
 | `fs` | Read and write files in its own folder |
+| `backend` | Talk to its own service on your organisation's BeanWeb server, signed in as you |
 
 That is the entire list today.
 
@@ -101,8 +132,10 @@ they report what the host already told the guest, retitle or close the guest's
 own window, or draw a modal the user answers themselves.
 
 There is no permission for the network, and there is not going to be one. The
-guest document carries `connect-src 'none'` and no verb proxies a request, so
-*may this app go online* is not a question this format can ask.
+guest document carries `connect-src 'none'`, so *may this app go online* is not
+a question this format can ask. `backend` is not that question either: it
+reaches exactly one destination, the package's own service, which the host
+chooses -- see below.
 
 ### What `fs` grants
 
@@ -122,6 +155,21 @@ Nothing widens that. A package that wants `/boot/home/documents` cannot ask for
 it: there is no wording for it in the manifest, and `resolveForPackage` would
 refuse the path even if there were. Which is why the table above says *its own
 folder* — the label is the promise, and the promise is the whole grant.
+
+### What `backend` grants
+
+`bw.api`, and only on BeanWeb Pro. The host sends the request to the Pro
+server's gateway at `/api/pro/apps/<id>/<path>`, which checks that the user is
+signed in and allowed the app, signs who they are for the service, strips the
+session cookie, and forwards it to the service the organisation deployed for
+that id (`docs/pro-apps.md`). The package names a *path*, never a host:
+`normaliseApiPath` in `lib/packages/bridge.ts` refuses a scheme, `//`, any `..`
+segment (an encoded one too) and a backslash, so there is no route from one
+app's service to another's, or to the Pro server's own routes.
+
+In the desktop edition there is no server, no transport is installed, and every
+call is refused with *This app needs BeanWeb Pro*. A request body is capped at
+256 KiB and an answer at 1 MiB.
 
 ### Unknown entries
 
@@ -183,6 +231,19 @@ await bw.fs.write(path, content)
 await bw.fs.list(path)                 // array of names
 await bw.fs.remove(path)               // boolean
 ```
+
+With the `backend` permission, on BeanWeb Pro only -- the package's own service:
+
+```js
+await bw.api.get('companies')                  // parsed JSON; rejects on 4xx/5xx
+await bw.api.post('companies', { name: 'Acme' })
+await bw.api.put(path, data); await bw.api.patch(path, data); await bw.api.del(path)
+await bw.api.request('GET', 'export.csv')      // { status, contentType, body }
+```
+
+The JSON helpers reject with the service's `{ "error": "…" }` message, and the
+error carries `status`. `request` resolves whatever the status, for a package
+that wants to look at it itself.
 
 Paths are resolved inside the package folder and refused if they land anywhere
 else, so `../` buys nothing. The folder itself cannot be removed. A package's

@@ -5,6 +5,7 @@ on:
     branches: [main]
     paths:
       - 'proserver/**'
+      - 'prodeployer/**'
       - '.github/workflows/deploy-proserver-reusable.yml'
       - '.github/workflows/deploy-proserver-test.yml'
   workflow_dispatch:

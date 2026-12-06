@@ -268,8 +268,15 @@ Know the sandbox before you plan an app around it. A package runs on an
 opaque origin with `connect-src 'none'`. It **cannot make network requests**,
 including to your own company's systems. It can read and write files only in
 its own folder, plus a document the user opens with it. That suits forms,
-calculators, editors and checklists that work on files. It does not yet suit
-a front end for an internal API.
+calculators, editors and checklists that work on files.
+
+For an app the whole office shares, such as a CRM or a stock list, write a
+**Pro app** instead ([pro-apps.md](pro-apps.md)). That is a package plus a
+container image the Pro server runs, with its own schema in the Pro database.
+The package reaches its service through the server, signed in as the person
+using it. An admin deploys, updates and rolls back the service from Coffee
+Shop's *Service* menu. `pkgs/crm/` with `proapps/crm/` is a working example.
+Deploying needs the `apps` profile on the server (deploy/README.md).
 
 ## Not built yet
 

@@ -405,3 +405,89 @@ export async function deleteGroupPolicy(pool, groupId) {
   const { rowCount } = await pool.query('DELETE FROM group_policy WHERE group_id = $1', [groupId])
   return rowCount > 0
 }
+
+/* --- Pro app services (apps.mjs, prodeployer/) --------------------------- */
+
+const APP_COLUMNS = `app_id, slug, host_port, desired, desired_spec, current_spec, previous_spec,
+  status, status_detail, generation, attempted, gateway_secret, updated_at`
+
+export async function listAppBackends(pool) {
+  const { rows } = await pool.query(`SELECT ${APP_COLUMNS} FROM app_backends ORDER BY app_id`)
+  return rows
+}
+
+export async function getAppBackend(pool, appId) {
+  const { rows } = await pool.query(`SELECT ${APP_COLUMNS} FROM app_backends WHERE app_id = $1`, [appId])
+  return rows[0] ?? null
+}
+
+const notifyApps = (c, appId) => c.query(`SELECT pg_notify('app_backends', $1)`, [appId])
+
+/**
+ * Ask for `spec` to be running. A first request also allocates the app's
+ * slug, its port inside appsd and its gateway secret; those never change
+ * afterwards, so the database role and the published port stay put across
+ * every update.
+ */
+export async function requestAppDeploy(pool, { appId, slug, spec, userId, portRange, secret }) {
+  return tx(pool, async (c) => {
+    // Serialises allocation of slugs and ports between two admins at once.
+    await c.query('LOCK TABLE app_backends IN SHARE ROW EXCLUSIVE MODE')
+    const existing = await c.query(`SELECT app_id FROM app_backends WHERE app_id = $1`, [appId])
+    if (existing.rows.length) {
+      await c.query(
+        `UPDATE app_backends
+           SET desired = 'running', desired_spec = $2, status = 'pending', status_detail = NULL,
+               generation = generation + 1, requested_by = $3, updated_at = now()
+         WHERE app_id = $1`,
+        [appId, spec, userId],
+      )
+    } else {
+      const taken = await c.query(`SELECT slug, host_port FROM app_backends`)
+      const slugs = new Set(taken.rows.map((r) => r.slug))
+      const ports = new Set(taken.rows.map((r) => r.host_port))
+      let unique = slug
+      for (let n = 2; slugs.has(unique); n++) unique = `${slug.slice(0, 36)}_${n}`
+      let port = portRange[0]
+      while (ports.has(port)) port++
+      if (port > portRange[1]) return { full: true }
+      await c.query(
+        `INSERT INTO app_backends (app_id, slug, host_port, desired, desired_spec, status, gateway_secret, requested_by)
+         VALUES ($1, $2, $3, 'running', $4, 'pending', $5, $6)`,
+        [appId, unique, port, spec, secret, userId],
+      )
+    }
+    await notifyApps(c, appId)
+    return { ok: true }
+  })
+}
+
+/** Ask for the previous version back. False when there is none to go back to. */
+export async function requestAppRollback(pool, { appId, userId }) {
+  return tx(pool, async (c) => {
+    const { rowCount } = await c.query(
+      `UPDATE app_backends
+         SET desired = 'running', desired_spec = previous_spec, status = 'pending', status_detail = NULL,
+             generation = generation + 1, requested_by = $2, updated_at = now()
+       WHERE app_id = $1 AND previous_spec IS NOT NULL`,
+      [appId, userId],
+    )
+    if (rowCount) await notifyApps(c, appId)
+    return rowCount === 1
+  })
+}
+
+/** Ask for the service to stop. Its role, schema and data are never touched. */
+export async function requestAppStop(pool, { appId, userId }) {
+  return tx(pool, async (c) => {
+    const { rowCount } = await c.query(
+      `UPDATE app_backends
+         SET desired = 'stopped', status = 'pending', status_detail = NULL,
+             generation = generation + 1, requested_by = $2, updated_at = now()
+       WHERE app_id = $1`,
+      [appId, userId],
+    )
+    if (rowCount) await notifyApps(c, appId)
+    return rowCount === 1
+  })
+}

@@ -333,3 +333,56 @@
   padding: 10px;
 }
 .coffeeshop-actions .b-statusbar { flex: 1 1 auto; }
+
+/* --- Pro apps and updates ----------------------------------------------- */
+
+/* The other corner from the yellow one, and the other colour: "Installed"
+   says something about this desk, "Pro only" about which BeanWeb it needs. */
+.coffeeshop-badge--pro {
+  right: auto;
+  left: 3px;
+  background: var(--navigation);
+  color: var(--panel-lighten-max);
+}
+
+/* In an Installed row the badge sits at the end of the line, not on a card corner. */
+.coffeeshop-row { position: relative; }
+.coffeeshop-badge--row {
+  top: 50%;
+  right: 6px;
+  transform: translateY(-50%);
+}
+
+.coffeeshop-row-update { color: var(--panel-text); }
+
+.coffeeshop-tab-count {
+  display: inline-block;
+  min-width: 14px;
+  margin-left: 6px;
+  padding: 0 4px;
+  border-radius: 7px;
+  background: var(--tab-active);
+  color: var(--tab-text);
+  font-size: var(--fs-small);
+  line-height: 14px;
+  font-weight: 700;
+}
+
+/* Why the button beside it is off: one dim sentence, never an alert. */
+.coffeeshop-why {
+  display: block;
+  margin: 6px 0 0;
+  font-size: var(--fs-small);
+  line-height: 15px;
+  color: var(--panel-text-dim);
+}
+
+.coffeeshop-service-detail {
+  display: block;
+  margin-top: 2px;
+  max-height: 4.5em;
+  overflow: auto;
+  white-space: pre-wrap;
+  font-size: var(--fs-small);
+  color: var(--panel-text-dim);
+}

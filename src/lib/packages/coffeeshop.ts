@@ -15,7 +15,14 @@
  * production" not a code change.
  */
 
-import { MAX_ICON_BYTES, MAX_PACKAGE_BYTES, PackageError, type PackageKind } from './types'
+import {
+  EDITIONS,
+  MAX_ICON_BYTES,
+  MAX_PACKAGE_BYTES,
+  PackageError,
+  type PackageEdition,
+  type PackageKind,
+} from './types'
 import { registerSource, type PackageListing, type PackageSource } from './source'
 
 export const COFFEESHOP_SOURCE_ID = 'coffeeshop'
@@ -40,6 +47,11 @@ function toListing(raw: unknown): PackageListing | null {
 
   const iconSvg =
     typeof r.iconSvg === 'string' && r.iconSvg.length <= MAX_ICON_BYTES ? r.iconSvg : undefined
+  // Unknown editions are dropped; an empty list after that would read as
+  // "runs nowhere", so it is treated as absent instead.
+  const editions = Array.isArray(r.editions)
+    ? r.editions.filter((e): e is PackageEdition => EDITIONS.includes(e as PackageEdition))
+    : []
 
   return {
     id: r.id,
@@ -51,6 +63,8 @@ function toListing(raw: unknown): PackageListing | null {
     ...(typeof r.publisher === 'string' ? { publisher: r.publisher } : {}),
     ...(typeof r.sizeBytes === 'number' ? { sizeBytes: r.sizeBytes } : {}),
     ...(iconSvg ? { iconSvg } : {}),
+    ...(editions.length ? { editions } : {}),
+    ...(r.hasBackend === true ? { hasBackend: true } : {}),
   }
 }
 

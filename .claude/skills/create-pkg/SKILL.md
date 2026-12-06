@@ -65,6 +65,10 @@ constraints — they are load-bearing, not style:
   (`iconedit`'s name sheet and file list in `pkgs/iconedit/main.js` are the
   worked example) or asked through `bw.alert`, which only returns a button
   index.
+- **No `<form>`.** There is no `allow-forms` either, and a blocked
+  submission never fires `submit`, so an `onsubmit` handler is dead code even
+  with `preventDefault()`. Use `type="button"` buttons and handle Enter in a
+  `keydown` listener (`pkgs/crm/main.js`'s `sheet()` is the example).
 - **No network.** `connect-src 'none'` means `fetch` never leaves the frame.
   If the purpose implies calling out anywhere, that part of it cannot be built
   as a package; say so rather than writing a `fetch` that will silently fail.

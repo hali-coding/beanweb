@@ -18,4 +18,5 @@ pkgs/**/
 !pkgs/iconedit
 !pkgs/mushroom-command
 !pkgs/bean-sweeper
+!pkgs/crm
 

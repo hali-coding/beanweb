@@ -1,0 +1,19 @@
+{
+  "name": "beanweb-app-crm",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "description": "Mini CRM: the sample BeanWeb Pro app's service. Companies, contacts and notes, shared by an organisation.",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "migrate": "node main.mjs migrate",
+    "start": "node main.mjs serve",
+    "dev": "node --env-file-if-exists=.env.dev main.mjs migrate && node --env-file-if-exists=.env.dev main.mjs serve",
+    "test": "node --test test/*.test.mjs"
+  },
+  "dependencies": {
+    "pg": "^8.23.1"
+  }
+}

@@ -2,11 +2,12 @@ import { registerPackageApp, unregisterPackageApp } from '@/apps/packageApp'
 import { getApp } from '@/apps/registry'
 import { useDesktop } from '@/store/desktop'
 import { getPolicy } from '@/lib/policy'
+import { isPro } from '@/lib/edition'
 import { joinPath, useFs } from '@/store/fs'
 import { deletePayload, usePackages, writePayload } from '@/store/packages'
 import { decodeText, readPackage } from './archive'
 import { packageRoot } from './bridge'
-import { errorsIn, validatePackage, type Problem } from './manifest'
+import { errorsIn, isProOnly, validatePackage, type Problem } from './manifest'
 import {
   MAX_ICON_BYTES,
   PERMISSION_LABELS,
@@ -55,6 +56,9 @@ export function stubPath(name: string, id: string): string {
 
 const INSTALL_OFF = 'Installing and removing applications is turned off for your account.'
 
+/** Coffee Shop disables the button with the same words; one copy, so they cannot drift. */
+export const NEEDS_PRO = 'This app needs BeanWeb Pro.'
+
 export interface InstallResult {
   installed?: InstalledPackage
   /** Why nothing was installed. Absent when the user simply cancelled. */
@@ -96,6 +100,17 @@ export async function installPackage(
   const errors = errorsIn(problems)
   if (errors.length) {
     const message = `"${manifest.name || 'This package'}" cannot be installed.\n\n${problemText(errors)}`
+    await desktop.showAlert('stop', 'Coffee Shop', message)
+    return { error: message }
+  }
+
+  /*
+   * A Pro-only package runs against a service only a Pro server has. Refused
+   * here rather than only in Coffee Shop, so an upload takes the same answer
+   * as the catalogue.
+   */
+  if (!isPro && isProOnly(manifest)) {
+    const message = `"${manifest.name}" cannot be installed. ${NEEDS_PRO}`
     await desktop.showAlert('stop', 'Coffee Shop', message)
     return { error: message }
   }

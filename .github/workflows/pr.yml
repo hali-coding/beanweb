@@ -100,3 +100,51 @@ jobs:
         env:
           TEST_DATABASE_URL: postgres://beanweb:ci@localhost:5432/beanweb_test
         run: npm test
+
+  proapps:
+    name: Pro app deployer and sample CRM service
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: beanweb
+          POSTGRES_PASSWORD: ci
+          POSTGRES_DB: beanweb_test
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U beanweb" --health-interval 5s
+          --health-timeout 3s --health-retries 20
+
+    env:
+      TEST_DATABASE_URL: postgres://beanweb:ci@localhost:5432/beanweb_test
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: |
+            prodeployer/package-lock.json
+            proapps/crm/package-lock.json
+
+      - name: Deployer
+        working-directory: prodeployer
+        run: |
+          npm ci --no-audit --no-fund
+          npm test
+
+      - name: CRM service
+        working-directory: proapps/crm
+        run: |
+          npm ci --no-audit --no-fund
+          npm test
+
+      # The image is what the deployer runs, so a Dockerfile that no longer
+      # builds is a broken app even with every test green. Built, not pushed.
+      - name: CRM image builds
+        run: docker build -t beanweb-app-crm:pr proapps/crm

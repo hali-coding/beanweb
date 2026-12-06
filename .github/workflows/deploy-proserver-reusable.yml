@@ -84,6 +84,16 @@ jobs:
           npm test
           echo -e "${GREEN}✅ Tests passed!${RESET}"
 
+      # The deployer ships with the server even where the `apps` profile is
+      # off, so turning Pro apps on is a line in .env and not a code deploy.
+      - name: 🧪 Test the app deployer
+        working-directory: prodeployer
+        env:
+          TEST_DATABASE_URL: postgres://beanweb:ci@localhost:5432/beanweb_test
+        run: |
+          npm ci --no-audit --no-fund
+          npm test
+
       - name: 🔐 Configure SSH
         env:
           SERVER_KEY: ${{ secrets.SERVER_KEY }}
@@ -121,8 +131,16 @@ jobs:
             --exclude 'node_modules' \
             --exclude 'test' \
             --exclude 'dev' \
+            --exclude 'prodeployer' \
             -e "ssh -i ~/.ssh/deploy_key" \
             proserver/ "${REMOTE_USER}@${SERVER_IP}:${DEPLOY_PATH}"
+          # Into this environment's own folder, never a sibling shared with
+          # the other environment; compose builds it from DEPLOYER_BUILD.
+          rsync -avz --delete \
+            --exclude 'node_modules' \
+            --exclude 'test' \
+            -e "ssh -i ~/.ssh/deploy_key" \
+            prodeployer/ "${REMOTE_USER}@${SERVER_IP}:${DEPLOY_PATH}prodeployer/"
 
       - name: 🔨 Rebuild and restart
         env:
@@ -132,7 +150,7 @@ jobs:
           PROJECT: ${{ inputs.compose_project }}
         run: |
           ssh -i ~/.ssh/deploy_key "${REMOTE_USER}@${SERVER_IP}" \
-            "cd '${DEPLOY_PATH}' && COMPOSE_PROJECT_NAME='${PROJECT}' docker compose up -d --build --remove-orphans"
+            "cd '${DEPLOY_PATH}' && COMPOSE_PROJECT_NAME='${PROJECT}' DEPLOYER_BUILD=./prodeployer docker compose up -d --build --remove-orphans"
 
       - name: 🩺 Verify the server is healthy
         env:

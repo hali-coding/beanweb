@@ -19,12 +19,14 @@ npm run build:pro  # the Pro edition       -> dist-pro/
 npm run preview    # serve the production build
 npm run build:pkgs # pack pkgs/* into installable .pkg files
 npm run typecheck  # types only
-npm test           # vitest run  (752 tests)
+npm test           # vitest run  (790 tests)
 npm run test:watch # vitest, watch mode
 ```
 
 CI runs typecheck -> test -> build (both editions) on every PR, and the Pro
-server's suite against a Postgres service container (`.github/workflows/pr.yml`),
+server's, the deployer's and the CRM service's suites against a Postgres
+service container (`.github/workflows/pr.yml`); `proapps.yml` pushes the Pro
+app images on main,
 and `.github/workflows/packages.yml` builds `pkgs/` into an installable
 **packages** artifact when the packages or the format change. On main it also
 publishes those exact files to the test server's Coffee Shop catalogue
@@ -112,6 +114,8 @@ src/
               ThemeCurtain, useShortcuts
 tests/        vitest + jsdom; setup.ts resets the stores between tests
 proserver/    the Pro server (Node + Postgres): its own package, tests, Docker
+prodeployer/  runs Pro apps' services inside appsd (Docker-in-Docker)
+proapps/      Pro apps' service images; proapps/crm is the sample
 ```
 
 The CSS import order in `main.tsx` is load-bearing — `tokens` must come first,
@@ -1089,6 +1093,72 @@ a group from the catalogue, an idle auto-logout and a single-app kiosk mode,
 Claude through a server proxy, a self-service password change for local
 accounts, per-file sync instead of whole-disk writes, and a top-level CSP on the Pro
 hosts.
+
+## Pro apps
+
+A company app the whole office shares: a package with `editions: ["pro"]` and a
+`backend` block, plus a container image the Pro server runs with a schema of its
+own in the Pro database. `docs/pro-apps.md` is the contract for writing one;
+`pkgs/crm/` + `proapps/crm/` (the Mini CRM) is the worked example;
+`prodeployer/` runs them; `deploy/README.md` has the operator's side.
+
+- **The guest still has no network.** `bw.api` is a bridge verb (`api.request`,
+  gated by the `backend` permission) and the *host* makes the request, through
+  `lib/packages/transport.ts`. Only `pro/main.tsx` installs a transport, so in
+  the desktop edition the verb answers that the app needs Pro. `orgApps.ts` is
+  the same seam for Coffee Shop's service status and admin actions. Both import
+  nothing, which is what keeps `/api/pro` out of `dist/`; `pro/appApi.ts` may
+  import only `transport` and `./api` for the boot rule above.
+- **The path is confined twice.** `normaliseApiPath` in the bridge refuses a
+  scheme, `//`, backslashes, control characters and any segment that decodes to
+  `.`/`..` or holds a slash; the gateway refuses the same segments from the raw
+  URL. Either alone would do, which is the point.
+- **The gateway is where policy finally means something.** `/api/pro/apps/<id>/…`
+  checks the session, that the user's policy allows the app (the first place the
+  app list is *enforced* rather than presented -- this is data), the Origin, and
+  that the service is running; strips Cookie and Authorization; forwards an
+  allowlist of headers; and signs `X-BeanWeb-Identity` with a per-app secret.
+  The service trusts that header and nothing else.
+- **The service description comes from the catalogue on disk, never the
+  browser.** An admin's deploy names an id; proserver reads `backend` out of the
+  `.pkg` in `CATALOGUE_DIR`. The image must be digest-pinned and under
+  `APP_IMAGE_PREFIXES`, checked by proserver *and again by the deployer*. The
+  committed manifest holds an all-zero placeholder digest, which proserver
+  refuses; CI writes the pushed one in with `pkgs/build.mjs --set`, so the
+  `pkgs/crm` tests build into a temporary `--dist` and never over the published
+  file.
+- **App containers never touch the host's Docker.** They run inside appsd, a
+  Docker-in-Docker container of the compose project's own, under the `apps`
+  profile. The deployer has no listener and no ports, reaches appsd over TLS on
+  an `internal` network with only the client half of the certificates
+  (`subpath: client`), and builds every container from the fixed template in
+  `plan.mjs`: read-only root, `CapDrop: ALL`, `no-new-privileges`, never
+  privileged, never a bind. appsd itself *is* privileged; deploy/README.md says
+  so plainly. Rootless appsd (the default) cannot enforce per-app limits, only
+  its own.
+- **The schema ships in the image; the catalogue entry is the release.** A
+  package is per user, the schema per organisation, so migrations cannot ride in
+  the `.pkg`. An update is: snapshot (`pg_dump`, last five), the new image's
+  `migrate` as a one-off job *while the old version serves*, then the swap and a
+  health check -- and on any failure the working version stays or is put back.
+  Rollback redeploys the previous image and never runs a down-migration, which
+  is why migrations must be expand/contract and `serve` refuses only *pending*
+  ones, never applied ones it does not know.
+- **A user's package never runs ahead of its service.** Coffee Shop holds a Pro
+  app's install or update until the deployed service is at least that version;
+  admins see *Update Service…* first. Pending updates (`compareVersions`) apply
+  to every package, Pro or not: a count on the *Installed* tab, *Update…*, and
+  *Update All*.
+- **Stopping keeps the data, always.** Nothing in proserver or the deployer drops
+  a role, a schema or a table; that is a by-hand step, like `down -v`.
+- **No `<form>` in a package.** The sandbox has no `allow-forms`, and a blocked
+  submission never fires `submit` at all, so an `onsubmit` handler is dead code.
+  The CRM's sheets shipped that way and were found only in a browser -- jsdom
+  never runs a guest frame's script. Drive the browser.
+- Each half tests where it lives: `tests/proapps.test.ts` and the two
+  `coffeeshop-pro*` files (the second mocks `@/lib/edition` to be Pro),
+  `proserver/test/apps.test.mjs`, `prodeployer/test/` (a fake appsd, and a real
+  Postgres for the role isolation), `proapps/crm/test/`.
 
 ## Preferences
 

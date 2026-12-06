@@ -42,13 +42,39 @@ export type PackageKind = 'sandboxed'
  * the install confirmation can name it, which is also the field a future
  * store's review would read.
  */
-export type Permission = 'fs'
+export type Permission = 'fs' | 'backend'
 
-export const PERMISSIONS: readonly Permission[] = ['fs']
+export const PERMISSIONS: readonly Permission[] = ['fs', 'backend']
 
 /** Human wording for the install confirmation, so a user can weigh the ask. */
 export const PERMISSION_LABELS: Record<Permission, string> = {
   fs: 'Read and write files in its own folder',
+  backend: "Talk to its own service on your organisation's BeanWeb server, signed in as you",
+}
+
+/** Which BeanWeb a package runs on. Absent means every edition. */
+export type PackageEdition = 'desktop' | 'pro'
+
+export const EDITIONS: readonly PackageEdition[] = ['desktop', 'pro']
+
+/**
+ * A Pro app's server half: a container image the organisation's BeanWeb Pro
+ * server runs on the app's behalf, and talks to through its gateway
+ * (`docs/pro-apps.md`). Only ever *described* here -- nothing in the browser
+ * runs it. The image is pinned by digest, because a tag can be re-pointed
+ * after an admin has agreed to deploy what it named.
+ */
+export interface PackageBackend {
+  /** `registry/name@sha256:<64 hex>`. */
+  image: string
+  /** The port the service listens on inside its container. */
+  port: number
+  /** Whether it gets a schema and a login role of its own in Postgres. */
+  database: boolean
+  /** Path answered with 200 once the service is ready. Defaults to `/health`. */
+  health?: string
+  /** The highest migration the image carries, shown to the admin who deploys it. */
+  schemaVersion?: number
 }
 
 export interface PackageWindow {
@@ -83,6 +109,10 @@ export interface PackageManifest {
   /** File types this app claims, e.g. ['.bpaint']. Lower case, with the dot. */
   extensions?: string[]
   permissions: Permission[]
+  /** Which editions it runs on; absent means all of them. `['pro']` is "Pro only". */
+  editions?: PackageEdition[]
+  /** A Pro app's service. Requires `editions` to name `'pro'`. */
+  backend?: PackageBackend
 }
 
 /** Every entry in the archive, keyed by its path within it. */

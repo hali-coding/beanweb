@@ -4,6 +4,12 @@
 # see .env.example and deploy/README.md.
 #
 # Never `docker compose down -v`: the volume is every user's desktop.
+#
+# Pro apps' services (docs/pro-apps.md) are behind the `apps` profile:
+# `docker compose --profile apps up -d` adds appsd, a Docker-in-Docker daemon
+# that holds every app container, and the deployer that drives it. Without
+# the profile this file runs exactly the server and its database. The host's
+# own Docker socket is never mounted anywhere -- deploy/README.md says why.
 services:
   db:
     image: postgres:17
@@ -19,6 +25,7 @@ services:
       timeout: 3s
       retries: 20
     restart: unless-stopped
+    networks: [default, apps]
     # Deliberately no `ports:`. The database is reachable only from this
     # project's own network; on a host without a firewall, a published port is
     # a database on the internet.
@@ -36,7 +43,85 @@ services:
     ports:
       # Loopback only: nginx is the one client.
       - '${BIND_ADDR:-127.0.0.1}:${PORT:-8090}:8090'
+    volumes:
+      # The Coffee Shop catalogue, read-only: an admin's deploy takes the
+      # service description from the .pkg here, never from the browser.
+      - ${PKG_HOST_DIR:-./catalogue-empty}:/catalogue:ro
     restart: unless-stopped
+    networks: [default, apps]
+
+  # Every Pro app's container runs inside this daemon, never on the host's
+  # Docker: its images, containers and networks live in its own volume, a
+  # prune inside it cannot reach another site, and its limits cap every app
+  # together. It is privileged -- the dind images need that -- so an escape
+  # from it is an escape to the host; deploy/README.md has the caveat and the
+  # rootless/Sysbox hardening. No `ports:`: apps publish their ports on appsd,
+  # which only the `apps` network can reach.
+  appsd:
+    profiles: [apps]
+    image: ${APPSD_IMAGE:-docker:dind-rootless}
+    privileged: true
+    # The TLS certificate names the hostname; the deployer connects by it.
+    hostname: appsd
+    environment:
+      DOCKER_TLS_CERTDIR: /certs
+    volumes:
+      - appsd-certs:/certs
+      # rootless keeps its state in its user's home; the rootful image uses
+      # /var/lib/docker (APPSD_DATA_PATH in .env.example).
+      - appsd-data:${APPSD_DATA_PATH:-/home/rootless/.local/share/docker}
+    mem_limit: ${APPSD_MEMORY:-2g}
+    cpus: ${APPSD_CPUS:-2}
+    pids_limit: 4096
+    restart: unless-stopped
+    networks: [apps, control]
+
+  # Carries out what admins ask for in Coffee Shop. No listener and no
+  # `ports:`, not privileged; it reaches appsd over TLS with the client
+  # certificate (and only that half of the certificate volume) and the
+  # database as its owner, to create each app's role and schema.
+  deployer:
+    profiles: [apps]
+    # Beside proserver/ in the repository; the deploy workflow uploads it
+    # into this folder and points DEPLOYER_BUILD there.
+    build: ${DEPLOYER_BUILD:-../prodeployer}
+    depends_on:
+      db:
+        condition: service_healthy
+      appsd:
+        condition: service_started
+    environment:
+      DATABASE_URL: postgres://beanweb:${DB_PASSWORD}@db:5432/beanweb
+      DOCKER_HOST: tcp://appsd:2376
+      DOCKER_CERT_PATH: /certs/client
+      DEPLOYER_SECRET: ${DEPLOYER_SECRET:-}
+      APP_IMAGE_PREFIXES: ${APP_IMAGE_PREFIXES:-}
+      REGISTRY_AUTH: ${REGISTRY_AUTH:-}
+      APP_MEMORY: ${APP_MEMORY:-256m}
+      APP_CPUS: ${APP_CPUS:-0.5}
+      BACKUP_DIR: /backups
+    volumes:
+      - type: volume
+        source: appsd-certs
+        target: /certs/client
+        read_only: true
+        volume:
+          subpath: client
+      - appsd-backups:/backups
+    restart: unless-stopped
+    networks: [default, control]
+
+networks:
+  # proserver -> app containers (published on appsd), app containers -> db.
+  apps: {}
+  # The Docker API: deployer and appsd only, and nothing routes out of it.
+  control:
+    internal: true
 
 volumes:
   pgdata:
+  # Rebuildable: images and containers, re-pulled and recreated by the deployer.
+  appsd-data:
+  appsd-certs:
+  # Not rebuildable: the snapshot taken before every app migration.
+  appsd-backups:
