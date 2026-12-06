@@ -9,7 +9,7 @@ import { MAX_ICON_BYTES, buildIndex, matchesQuery } from './index.mjs'
 
 const encoder = new TextEncoder()
 
-function pkg({ id, name = 'Test App', version = '1.0.0', summary, description, publisher, icon }) {
+function pkg({ id, name = 'Test App', version = '1.0.0', summary, description, publisher, icon, extra = {} }) {
   const manifest = {
     format: 1,
     id,
@@ -23,6 +23,7 @@ function pkg({ id, name = 'Test App', version = '1.0.0', summary, description, p
     ...(description ? { description } : {}),
     ...(publisher ? { publisher } : {}),
     ...(icon ? { icon: 'icon.svg' } : {}),
+    ...extra,
   }
   const files = {
     'manifest.json': encoder.encode(JSON.stringify(manifest)),
@@ -34,6 +35,34 @@ function pkg({ id, name = 'Test App', version = '1.0.0', summary, description, p
 
 describe('buildIndex', () => {
   let dir = ''
+
+  it('marks a Pro app with its editions and that it has a backend', () => {
+    const proDir = mkdtempSync(join(tmpdir(), 'coffeeshop-pro-'))
+    try {
+      writeFileSync(
+        join(proDir, 'crm.pkg'),
+        pkg({
+          id: 'com.example.crm',
+          extra: {
+            editions: ['pro'],
+            backend: { image: 'ghcr.io/example/crm@sha256:' + 'a'.repeat(64), port: 8080, database: true },
+          },
+        }),
+      )
+      writeFileSync(join(proDir, 'plain.pkg'), pkg({ id: 'com.example.plain' }))
+      const { listings } = buildIndex(proDir)
+      const crm = listings.find((l) => l.id === 'com.example.crm')
+      const plain = listings.find((l) => l.id === 'com.example.plain')
+      assert.deepEqual(crm.editions, ['pro'])
+      assert.equal(crm.hasBackend, true)
+      // The image itself is not the browser's business; the Pro server reads it from the catalogue.
+      assert.equal('backend' in crm, false)
+      assert.equal('editions' in plain, false)
+      assert.equal('hasBackend' in plain, false)
+    } finally {
+      rmSync(proDir, { recursive: true, force: true })
+    }
+  })
 
   before(() => {
     dir = mkdtempSync(join(tmpdir(), 'coffeeshop-'))

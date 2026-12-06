@@ -10,6 +10,8 @@
  *   node pkgs/build.mjs              # every directory in pkgs/
  *   node pkgs/build.mjs iconedit     # just that one
  *   node pkgs/build.mjs --json       # machine-readable, nothing else on stdout
+ *   node pkgs/build.mjs crm --set com.halicode.crm:backend.image=ghcr.io/…@sha256:…
+ *                                    # override one manifest field in the archive
  *
  * Output goes to pkgs/dist/<id>.pkg.
  *
@@ -56,7 +58,36 @@ function walk(dir, base = dir) {
   return out
 }
 
-export function packDir(dir) {
+/**
+ * Apply `--set id:dotted.key=value` overrides to a manifest, returning a copy.
+ *
+ * What CI uses to write a freshly pushed image's digest into a Pro app's
+ * `backend.image` without committing it: the manifest in the repository keeps
+ * a placeholder, and the archive gets the real one. Only string values, only
+ * for the package whose id is named, and only into a key path that already
+ * exists -- a typo should fail the build, not grow a new field.
+ */
+export function applyOverrides(manifest, overrides = []) {
+  const out = structuredClone(manifest)
+  for (const o of overrides) {
+    const m = /^([^:=]+):([A-Za-z0-9_.]+)=(.*)$/s.exec(o)
+    if (!m) throw new Error(`--set "${o}" is not id:key=value`)
+    const [, id, key, value] = m
+    if (id !== manifest.id) continue
+    const path = key.split('.')
+    let node = out
+    for (const seg of path.slice(0, -1)) {
+      if (!node || typeof node[seg] !== 'object') throw new Error(`--set ${id}:${key}: the manifest has no "${seg}"`)
+      node = node[seg]
+    }
+    const last = path.at(-1)
+    if (!(last in node)) throw new Error(`--set ${id}:${key}: the manifest has no "${key}"`)
+    node[last] = value
+  }
+  return out
+}
+
+export function packDir(dir, overrides = []) {
   const manifestPath = join(dir, 'manifest.json')
   let manifest
   try {
@@ -78,6 +109,16 @@ export function packDir(dir) {
   for (const name of names.sort()) {
     payload[name] = [readFileSync(join(dir, name)), { mtime: FIXED_MTIME, level: LEVEL }]
   }
+  if (overrides.length) {
+    const changed = applyOverrides(manifest, overrides)
+    if (JSON.stringify(changed) !== JSON.stringify(manifest)) {
+      manifest = changed
+      payload['manifest.json'] = [
+        new TextEncoder().encode(`${JSON.stringify(manifest, null, 2)}\n`),
+        { mtime: FIXED_MTIME, level: LEVEL },
+      ]
+    }
+  }
 
   return { manifest, bytes: zipSync(payload, { mtime: FIXED_MTIME, level: LEVEL }), names }
 }
@@ -91,10 +132,10 @@ export function packDir(dir) {
 const dirFor = (name) =>
   isAbsolute(name) || name.includes('/') || name.includes('\\') ? resolve(name) : join(HERE, name)
 
-function build(name, dist = DIST) {
+function build(name, dist = DIST, overrides = []) {
   const dir = dirFor(name)
   if (!statSync(dir).isDirectory()) return null
-  const { manifest, bytes, names } = packDir(dir)
+  const { manifest, bytes, names } = packDir(dir, overrides)
   mkdirSync(dist, { recursive: true })
   const out = join(dist, `${manifest.id}.pkg`)
   writeFileSync(out, bytes)
@@ -108,7 +149,7 @@ function display(path) {
 }
 
 const USAGE = `usage:
-  node pkgs/build.mjs [<dir>...] [--dist <d>] [--json]
+  node pkgs/build.mjs [<dir>...] [--dist <d>] [--set <id>:<key>=<value>]... [--json]
                                                pack pkgs/<dir> into pkgs/dist/<id>.pkg
   node pkgs/build.mjs init <dir> [options]     scaffold a new package directory
 
@@ -205,8 +246,9 @@ function main(argv) {
 
   // --json prints one JSON array and nothing else, so a caller (the Packages
   // workflow) can build a summary from data rather than parsing log lines.
-  const { flags, rest } = parseFlags(argv)
+  const { flags, rest } = parseFlags(argv, new Set(['set']))
   const json = flags.json === true
+  const overrides = flags.set ?? []
   const dist = flags.dist ? resolve(flags.dist) : DIST
 
   const wanted = rest.length
@@ -224,7 +266,7 @@ function main(argv) {
   let failed = 0
   for (const name of wanted) {
     try {
-      const { manifest, out, bytes, names: files } = build(name, dist)
+      const { manifest, out, bytes, names: files } = build(name, dist, overrides)
       built.push({
         dir: name,
         id: manifest.id,

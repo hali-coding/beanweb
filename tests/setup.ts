@@ -8,6 +8,8 @@ import { DEFAULT_MODEL } from '@/lib/models'
 import { localBackend, setPayloadBackend, setStorageBackend } from '@/lib/storage'
 import { OPEN_POLICY, setPolicy } from '@/lib/policy'
 import { setSignOutHandler } from '@/lib/session'
+import { setAppTransport } from '@/lib/packages/transport'
+import { setOrgApps } from '@/lib/packages/orgApps'
 
 /**
  * Both Zustand stores are module singletons, so state written by one test would
@@ -48,6 +50,8 @@ beforeEach(() => {
   setPayloadBackend(null)
   setPolicy(OPEN_POLICY)
   setSignOutHandler(null)
+  setAppTransport(null)
+  setOrgApps(null)
   localStorage.clear()
   useDesktop.setState({
     windows: {},

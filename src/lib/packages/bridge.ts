@@ -21,6 +21,16 @@
 import { resolvePath } from '@/store/fs'
 import type { AlertKind } from '@/lib/types'
 import type { Permission } from './types'
+import {
+  API_METHODS,
+  MAX_API_BODY,
+  MAX_API_RESPONSE,
+  type ApiMethod,
+  type ApiRequest,
+  type ApiResponse,
+} from './transport'
+
+export { MAX_API_BODY, MAX_API_RESPONSE }
 
 /** Where a package's own files live on the virtual disk. */
 export const PACKAGES_DIR = '/boot/home/packages'
@@ -36,6 +46,11 @@ export interface BridgeHost {
   writeFile(path: string, content: string): void
   listDir(path: string): string[]
   removeFile(path: string): boolean
+  /**
+   * Send a request to the package's own service. Absent in the desktop
+   * edition, which has no server to send it to -- see `./transport.ts`.
+   */
+  apiRequest?(pkgId: string, request: ApiRequest): Promise<ApiResponse>
 }
 
 export interface BridgeContext {
@@ -104,6 +119,37 @@ export function resolveForPackage(ctx: BridgeContext, path: unknown): string | n
 
 const FS_VERBS = new Set(['fs.read', 'fs.write', 'fs.list', 'fs.remove'])
 
+const MAX_API_PATH = 1024
+
+/**
+ * A guest's service path, normalised, or null if it is not one.
+ *
+ * Relative to the service's own root, so it may not name a scheme, a host or
+ * a backslash, and no `..` segment may survive -- not even an encoded one,
+ * which `URL` would leave alone and a server behind the gateway might decode.
+ * The query string is kept; the fragment is not sent anywhere, so it is
+ * dropped.
+ */
+export function normaliseApiPath(raw: unknown): string | null {
+  if (typeof raw !== 'string' || !raw || raw.length > MAX_API_PATH) return null
+  if (/^[a-z][a-z0-9+.-]*:/i.test(raw) || raw.startsWith('//') || raw.includes('\\')) return null
+  if (/[\u0000-\u001f\u007f\s]/.test(raw)) return null
+  const [pathPart, ...rest] = raw.split('#')[0]!.split('?')
+  const segments = pathPart!.split('/')
+  for (const seg of segments) {
+    let decoded: string
+    try {
+      decoded = decodeURIComponent(seg)
+    } catch {
+      return null
+    }
+    if (decoded === '..' || decoded === '.' || decoded.includes('/') || decoded.includes('\\')) return null
+  }
+  const path = `/${segments.filter(Boolean).join('/')}`
+  const query = rest.length ? `?${rest.join('?')}` : ''
+  return path + (query === '?' ? '' : query)
+}
+
 const str = (v: unknown): string | null => (typeof v === 'string' ? v : null)
 
 /**
@@ -122,6 +168,9 @@ export function createBridge(ctx: BridgeContext, host: BridgeHost) {
 
     if (FS_VERBS.has(verb) && !ctx.permissions.includes('fs')) {
       return denied(id, 'This package did not ask for filesystem access.')
+    }
+    if (verb === 'api.request' && !ctx.permissions.includes('backend')) {
+      return denied(id, 'This package did not ask to reach a service.')
     }
 
     try {
@@ -192,6 +241,28 @@ export function createBridge(ctx: BridgeContext, host: BridgeHost) {
           if (path === packageRoot(ctx.pkgId)) return denied(id, 'Cannot remove the package folder.')
           if (path === ctx.openPath) return denied(id, 'Cannot remove the opened document.')
           return { id, ok: true, value: host.removeFile(path) }
+        }
+
+        case 'api.request': {
+          if (!host.apiRequest) return denied(id, 'This app needs BeanWeb Pro to reach its service.')
+          const method = typeof message.method === 'string' ? message.method.toUpperCase() : 'GET'
+          if (!API_METHODS.includes(method as ApiMethod)) return denied(id, `"${method}" is not a method a package can use.`)
+          const path = normaliseApiPath(message.path)
+          if (!path) return denied(id, 'That is not a path on the package\'s own service.')
+          const request: ApiRequest = { method: method as ApiMethod, path }
+          if (message.body !== undefined && message.body !== null) {
+            const body = str(message.body)
+            if (body === null) return denied(id, 'api.request needs a string body.')
+            if (body.length > MAX_API_BODY) return denied(id, `The request is larger than ${MAX_API_BODY / 1024} KiB.`)
+            request.body = body
+            const type = str(message.contentType)
+            request.contentType = type && /^[\w.+-]+\/[\w.+-]+(;\s*charset=[\w-]+)?$/i.test(type) ? type : 'application/json'
+          }
+          const response = await host.apiRequest(ctx.pkgId, request)
+          if (response.body.length > MAX_API_RESPONSE) {
+            return denied(id, `The service's answer was larger than ${MAX_API_RESPONSE / 1024} KiB.`)
+          }
+          return { id, ok: true, value: response }
         }
 
         default:

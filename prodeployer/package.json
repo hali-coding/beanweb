@@ -1,0 +1,17 @@
+{
+  "name": "beanweb-prodeployer",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "description": "BeanWeb Pro's app deployer: runs the services admins deploy from Coffee Shop, inside its own Docker-in-Docker daemon.",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "start": "node main.mjs",
+    "test": "node --test test/*.test.mjs"
+  },
+  "dependencies": {
+    "pg": "^8.23.1"
+  }
+}

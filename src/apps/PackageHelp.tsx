@@ -51,6 +51,11 @@ export function PackageHelp({ windowId }: AppProps) {
           the network, and there is not going to be one.
         </p>
         <p className="pkghelp-p">
+          Nor may it open the browser's own dialogs or submit a form: there is no{' '}
+          <code>allow-modals</code> and no <code>allow-forms</code>. A package asks its questions
+          through BeanWeb's alerts or with sheets it draws itself.
+        </p>
+        <p className="pkghelp-p">
           Everything else it does, it asks BeanWeb to do, by message, over one bridge that answers
           a fixed list of requests and nothing outside it.
         </p>
@@ -68,6 +73,13 @@ export function PackageHelp({ windowId }: AppProps) {
             Read, write, list and remove files in <code>/boot/home/packages/&lt;id&gt;</code> — its
             own folder, and nowhere else. The host resolves every path it names before acting on
             it, so there is no route out of that folder.
+          </dd>
+          <dt>With Service</dt>
+          <dd>
+            On BeanWeb Pro only: send requests to the one service your organisation runs for this
+            app, signed in as you. It names a path on that service, never an address, so it cannot
+            reach another app's service, the BeanWeb server itself, or anywhere on the internet. An
+            app tagged <b>Pro only</b> cannot be installed on the desktop edition.
           </dd>
           <dt>By opening</dt>
           <dd>

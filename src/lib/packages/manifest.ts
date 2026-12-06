@@ -11,10 +11,13 @@
  */
 
 import {
+  EDITIONS,
   FORMAT,
   PERMISSIONS,
   PackageError,
+  type PackageBackend,
   type PackageContents,
+  type PackageEdition,
   type PackageManifest,
   type PackageWindow,
   type Permission,
@@ -32,6 +35,14 @@ const ID_RE = /^[a-z0-9]+(?:[-.][a-z0-9]+)+$/
 const VERSION_RE = /^\d+(?:\.\d+)*(?:-[0-9a-z.]+)?$/i
 const MAX_ID = 64
 const MAX_NAME = 48
+/**
+ * A container image pinned by digest. A tag (`:latest`, `:1.2`) can be
+ * re-pointed after an admin agreed to deploy what it named, so only a digest
+ * says exactly what will run. The repository part is kept to the characters
+ * a registry reference may hold.
+ */
+export const IMAGE_RE = /^[a-z0-9][a-z0-9._\-/:]*@sha256:[0-9a-f]{64}$/
+const HEALTH_RE = /^\/[A-Za-z0-9._~\-/]*$/
 
 const str = (v: unknown): string => (typeof v === 'string' ? v : '')
 const num = (v: unknown, fallback: number): number =>
@@ -95,7 +106,87 @@ export function parseManifest(text: string): PackageManifest {
       .filter((e): e is string => typeof e === 'string')
       .map((e) => e.toLowerCase())
   }
+  if (Array.isArray(m.editions)) {
+    // Unknown editions survive parsing so validate can name them.
+    out.editions = m.editions.filter((e): e is string => typeof e === 'string') as PackageEdition[]
+  }
+  if (m.backend && typeof m.backend === 'object' && !Array.isArray(m.backend)) {
+    const b = m.backend as Record<string, unknown>
+    const backend: PackageBackend = {
+      image: str(b.image).trim(),
+      port: num(b.port, 0),
+      database: b.database === true,
+    }
+    const health = str(b.health).trim()
+    if (health) backend.health = health
+    if (typeof b.schemaVersion === 'number') backend.schemaVersion = b.schemaVersion
+    out.backend = backend
+  }
   return out
+}
+
+/**
+ * Whether a package runs only on BeanWeb Pro: it names its editions and the
+ * desktop is not one of them. Coffee Shop tags it, and the desktop edition
+ * will not install it.
+ */
+export function isProOnly(m: Pick<PackageManifest, 'editions'>): boolean {
+  return Array.isArray(m.editions) && !m.editions.includes('desktop')
+}
+
+/**
+ * Compare two dotted versions numerically: negative if `a` is older, positive
+ * if newer, zero if the same. `1.10` is newer than `1.9`, which a string
+ * comparison gets wrong. A pre-release suffix (`1.2.0-beta`) sorts before the
+ * release it precedes, and anything unparseable compares as equal rather than
+ * claiming an update that may not exist.
+ */
+export function compareVersions(a: string, b: string): number {
+  if (!VERSION_RE.test(a) || !VERSION_RE.test(b)) return 0
+  const split = (v: string): [string, string | undefined] => {
+    const dash = v.indexOf('-')
+    return dash < 0 ? [v, undefined] : [v.slice(0, dash), v.slice(dash + 1)]
+  }
+  const [aMain, aPre] = split(a)
+  const [bMain, bPre] = split(b)
+  const as = aMain.split('.').map(Number)
+  const bs = bMain.split('.').map(Number)
+  for (let i = 0; i < Math.max(as.length, bs.length); i++) {
+    const d = (as[i] ?? 0) - (bs[i] ?? 0)
+    if (d) return Math.sign(d)
+  }
+  if (aPre === bPre) return 0
+  if (aPre === undefined) return 1
+  if (bPre === undefined) return -1
+  return comparePrerelease(aPre, bPre)
+}
+
+/**
+ * Semver's pre-release order: dot-separated identifiers compared left to
+ * right, numerically when both are digits (`rc.2` before `rc.10`, which a
+ * string comparison reverses), a numeric identifier before an alphanumeric
+ * one, and a shorter list before a longer one it is a prefix of.
+ */
+function comparePrerelease(a: string, b: string): number {
+  const as = a.split('.')
+  const bs = b.split('.')
+  for (let i = 0; i < Math.max(as.length, bs.length); i++) {
+    const x = as[i]
+    const y = bs[i]
+    if (x === undefined) return -1
+    if (y === undefined) return 1
+    const xNum = /^\d+$/.test(x)
+    const yNum = /^\d+$/.test(y)
+    if (xNum && yNum) {
+      const d = Number(x) - Number(y)
+      if (d) return Math.sign(d)
+    } else if (xNum !== yNum) {
+      return xNum ? -1 : 1
+    } else if (x !== y) {
+      return x < y ? -1 : 1
+    }
+  }
+  return 0
 }
 
 /**
@@ -165,6 +256,37 @@ export function validateManifest(m: PackageManifest): Problem[] {
    */
   for (const p of m.permissions) {
     if (!PERMISSIONS.includes(p)) warn(`"${p}" is not a permission this BeanWeb grants.`, 'permissions')
+  }
+
+  if (m.editions !== undefined) {
+    if (!m.editions.length) err('"editions" names no edition; leave it out to run on every one.', 'editions')
+    for (const e of m.editions) {
+      if (!EDITIONS.includes(e)) err(`"${e}" is not a BeanWeb edition.`, 'editions')
+    }
+  }
+
+  if (m.backend) {
+    const b = m.backend
+    if (!m.editions?.includes('pro')) {
+      err('A package with a backend must list "pro" in its editions.', 'backend')
+    }
+    if (!IMAGE_RE.test(b.image)) {
+      err('The backend image must be pinned by digest, e.g. "ghcr.io/acme/crm@sha256:…".', 'backend')
+    }
+    if (!Number.isInteger(b.port) || b.port < 1 || b.port > 65535) {
+      err('The backend port must be a whole number from 1 to 65535.', 'backend')
+    }
+    if (b.health !== undefined && !HEALTH_RE.test(b.health)) {
+      err(`"${b.health}" is not a path for the backend's health check.`, 'backend')
+    }
+    if (b.schemaVersion !== undefined && (!Number.isInteger(b.schemaVersion) || b.schemaVersion < 0)) {
+      err('The backend schemaVersion must be a whole number.', 'backend')
+    }
+    if (!m.permissions.includes('backend')) {
+      warn('The package has a backend but does not ask for the "backend" permission to reach it.', 'permissions')
+    }
+  } else if (m.permissions.includes('backend')) {
+    warn('The package asks for the "backend" permission but describes no backend.', 'permissions')
   }
 
   return problems

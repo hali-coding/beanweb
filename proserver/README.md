@@ -49,6 +49,11 @@ wrong, naming each one.
 | `DEFAULT_ALLOW_INSTALL` / `_FACTORY_RESET` / `_SHUTDOWN` | `true` | What everyone may do before a group widens it. |
 | `DEFAULT_STARTUP` | unset | App ids opened at boot for everyone, replacing each user's own list. |
 | `STATE_QUOTA_BYTES` / `PAYLOAD_QUOTA_BYTES` | 16 MiB / 64 MiB | Storage limits per user. |
+| `APP_DEPLOY` | `false` | Lets admins deploy Pro app services from Coffee Shop ([docs/pro-apps.md](../docs/pro-apps.md)). Needs the next two, and the `apps` compose profile running the deployer. |
+| `CATALOGUE_DIR` | | The Coffee Shop catalogue folder, mounted read-only (`/catalogue` in compose). A deploy reads the service description from the `.pkg` here, never from the browser. |
+| `APP_IMAGE_PREFIXES` | | The only registries/repositories a service image may come from, e.g. `ghcr.io/acme/beanweb-app-`. |
+| `APPS_HOST` / `APP_PORT_RANGE` | `appsd` / `18000-18999` | Where deployed services are published, and the ports handed out on it. |
+| `APP_UPSTREAMS` / `APP_UPSTREAM_SECRET` | | Development: `id=http://host:port` pairs forwarded to services you run yourself, signed with this secret (at least 32 characters). |
 
 Each provider is configured with variables named `AUTH_<ID>_…`, where `<ID>`
 is the provider's id in upper case:
@@ -162,6 +167,9 @@ Every route is under `/api/pro`. Any request that is not a GET must carry an
 | `GET /state` | Every record the user has: `{ state: { key: { value, version } } }`. |
 | `PUT /state/:key`, `DELETE /state/:key` | Require `If-Match: <version last seen>` (0 for a new record). Returns 409 if another session wrote first and 413 if over quota. |
 | `GET` / `PUT` / `DELETE /payloads/:id` | A package's files. |
+| `GET /apps` | `{ apps: [{ id, status, version, desiredVersion, previousVersion, detail? }] }`: every app service; `detail` (the last failure) for admins only. |
+| `GET` … `DELETE /apps/:id/<path>` | The gateway to an app's service: session, policy and Origin checked, cookies stripped, `X-BeanWeb-Identity` signed in. 403 if the policy leaves the app out, 503 if it is not running. |
+| `PUT /admin/apps/:id`, `POST /admin/apps/:id/rollback`, `DELETE /admin/apps/:id` | Deploy or update from the catalogue, go back to the previous image, stop (data kept). 202; 501 while `APP_DEPLOY` is off. |
 | `GET /admin/users`, `PATCH /admin/users/:id` `{admin}`, `DELETE /admin/users/:id` | |
 | `GET /admin/groups`, `POST /admin/groups` `{name}`, `DELETE /admin/groups/:id` | |
 | `PUT` / `DELETE /admin/groups/:id/members/:userId` | An admin's membership. Memberships from the identity provider return at the user's next sign-in. |

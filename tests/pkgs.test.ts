@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process'
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
@@ -190,5 +190,65 @@ describe('a package icon', () => {
     // A relative size says nothing about the drawing's coordinates.
     const relative = draw('<svg xmlns="http://www.w3.org/2000/svg" width="50%" height="50%"/>')
     expect(relative.hasAttribute('viewBox')).toBe(false)
+  })
+})
+
+describe('pkgs/crm', () => {
+  const id = 'com.beanweb.crm'
+  const DIGEST = `ghcr.io/hali-coding/beanweb-app-crm@sha256:${'1'.repeat(64)}`
+
+  it('builds a Pro app Coffee Shop accepts, tagged Pro only and describing its service', () => {
+    // Into a folder of its own: in CI pkgs/dist already holds the crm.pkg built
+    // with the pushed digest (packages.yml), and a plain rebuild here would put
+    // the placeholder back over it before it is checksummed and published.
+    const dist = mkdtempSync(join(tmpdir(), 'pkgs-crm-'))
+    let contents
+    try {
+      execFileSync(process.execPath, [join(ROOT, 'pkgs', 'build.mjs'), 'crm', '--dist', dist], { cwd: ROOT })
+      contents = readPackage(new Uint8Array(readFileSync(join(dist, `${id}.pkg`))))
+    } finally {
+      rmSync(dist, { recursive: true, force: true })
+    }
+    expect(errorsIn(validatePackage(contents))).toEqual([])
+    expect(contents.manifest.editions).toEqual(['pro'])
+    expect(contents.manifest.permissions).toEqual(['backend'])
+    expect(contents.manifest.backend?.database).toBe(true)
+  })
+
+  it('takes the pushed image digest from --set, leaving the committed manifest alone', () => {
+    const dist = mkdtempSync(join(tmpdir(), 'pkgs-set-'))
+    try {
+      execFileSync(
+        process.execPath,
+        [join(ROOT, 'pkgs', 'build.mjs'), 'crm', '--dist', dist, '--set', `${id}:backend.image=${DIGEST}`],
+        { cwd: ROOT },
+      )
+      const contents = readPackage(new Uint8Array(readFileSync(join(dist, `${id}.pkg`))))
+      expect(contents.manifest.backend?.image).toBe(DIGEST)
+      expect(errorsIn(validatePackage(contents))).toEqual([])
+      const committed = JSON.parse(readFileSync(join(ROOT, 'pkgs', 'crm', 'manifest.json'), 'utf8'))
+      expect(committed.backend.image).not.toBe(DIGEST)
+    } finally {
+      rmSync(dist, { recursive: true, force: true })
+    }
+  })
+
+  it('refuses an override into a field the manifest does not have', () => {
+    expect(() =>
+      execFileSync(process.execPath, [join(ROOT, 'pkgs', 'build.mjs'), 'crm', '--set', `${id}:backend.imag=x`], {
+        cwd: ROOT,
+        stdio: 'pipe',
+      }),
+    ).toThrow()
+  })
+
+  it('keeps the schema version it declares in step with the migrations its service carries', () => {
+    const declared = JSON.parse(readFileSync(join(ROOT, 'pkgs', 'crm', 'manifest.json'), 'utf8')).backend.schemaVersion
+    const version = JSON.parse(readFileSync(join(ROOT, 'proapps', 'crm', 'package.json'), 'utf8')).version
+    const pkgVersion = JSON.parse(readFileSync(join(ROOT, 'pkgs', 'crm', 'manifest.json'), 'utf8')).version
+    const migrations = readdirSync(join(ROOT, 'proapps', 'crm', 'migrations')).filter((f) => f.endsWith('.sql')).sort()
+    expect(declared).toBe(Number(migrations.at(-1)!.slice(0, 3)))
+    // One release, two halves: the package and its service share a version.
+    expect(pkgVersion).toBe(version)
   })
 })

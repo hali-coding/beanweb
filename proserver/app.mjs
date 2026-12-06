@@ -2,6 +2,8 @@ import { HttpError, cookie, parseCookies, readBody, readJson, redirect, sendJson
 import { isAdmin, resolvePolicy } from './policy.mjs'
 import { chooseProvider } from './auth/index.mjs'
 import * as store from './store.mjs'
+import { newGatewaySecret, readCatalogueManifest, signIdentity, slugFor, specFromManifest } from './apps.mjs'
+import { forward } from './gateway.mjs'
 
 /**
  * Every route under `/api/pro`. `createApp` returns a plain request handler,
@@ -265,6 +267,128 @@ export function createApp({ config, pool, providers }) {
     sendJson(res, 200, { ok: true })
   })
 
+  /* --- Pro apps: the gateway and the organisation's services --------------- */
+
+  const appId = (id) => {
+    if (!APP_ID.test(id)) throw new HttpError(400, 'not an app id')
+    return id
+  }
+
+  /** What every signed-in user may know about a service: enough to decide whether to install. */
+  const serviceView = (row, admin) => ({
+    id: row.app_id,
+    status: row.status,
+    version: row.current_spec?.version ?? null,
+    desiredVersion: row.desired === 'running' ? (row.desired_spec?.version ?? null) : null,
+    previousVersion: row.previous_spec?.version ?? null,
+    // A failed job's log lines are for the admin who can act on them.
+    ...(admin && row.status_detail ? { detail: row.status_detail } : {}),
+  })
+
+  route('GET', /^\/apps$/, async (req, res) => {
+    const ctx = await required(req)
+    const rows = await store.listAppBackends(pool)
+    const apps = rows.map((r) => serviceView(r, ctx.admin))
+    // A service run by hand (development) is up as far as anyone can tell,
+    // at a version nobody declared.
+    for (const id of config.apps.upstreams.keys()) {
+      if (!apps.some((a) => a.id === id)) {
+        apps.push({ id, status: 'running', version: 'external', desiredVersion: null, previousVersion: null })
+      }
+    }
+    sendJson(res, 200, { apps })
+  })
+
+  /*
+   * The gateway. A package's `bw.api` arrives here through the Pro client's
+   * transport (src/pro/appApi.ts). Policy is *enforced* here, not presented:
+   * hiding an app in the menu is a kiosk's look, but this is the app's data.
+   */
+  route(/^(GET|HEAD|POST|PUT|PATCH|DELETE)$/, /^\/apps\/([^/]+)(\/.*)?$/, async (req, res, [id]) => {
+    const ctx = await required(req)
+    appId(id)
+    // The service's own path, forwarded as it arrived -- still encoded, so
+    // the service decodes it exactly once. No segment may climb out of it.
+    const url = new URL(req.url, 'http://x')
+    const rest = url.pathname.slice(`${BASE}/apps/`.length).replace(/^[^/]*/, '') || '/'
+    for (const seg of rest.split('/')) {
+      let decoded
+      try {
+        decoded = decodeURIComponent(seg)
+      } catch {
+        throw new HttpError(400, 'not a path on this service')
+      }
+      if (decoded === '.' || decoded === '..' || decoded.includes('/') || decoded.includes('\\')) {
+        throw new HttpError(400, 'not a path on this service')
+      }
+    }
+    if (ctx.policy.apps !== '*' && !ctx.policy.apps.includes(id)) {
+      throw new HttpError(403, 'your account is not allowed this app')
+    }
+    let upstream = config.apps.upstreams.get(id)
+    let secret = config.apps.upstreamSecret
+    if (!upstream) {
+      const row = await store.getAppBackend(pool, id)
+      if (!row || row.desired !== 'running' || !row.current_spec || row.status === 'stopped') {
+        throw new HttpError(503, 'this app\'s service is not running')
+      }
+      upstream = `http://${config.apps.host}:${row.host_port}`
+      secret = row.gateway_secret
+    }
+    const identity = signIdentity(secret, {
+      app: id,
+      sub: `${ctx.user.provider}:${ctx.user.subject}`,
+      name: ctx.user.username,
+      displayName: ctx.user.display_name,
+      groups: ctx.groups,
+      admin: ctx.admin,
+      iat: Math.floor(Date.now() / 1000),
+    })
+    await forward(req, res, { upstream, path: rest + url.search, identity })
+  })
+
+  const deployable = async (req) => {
+    const ctx = await admin(req)
+    if (!config.apps.deploy) throw new HttpError(501, 'deploying app services is turned off on this server')
+    return ctx
+  }
+
+  route('PUT', /^\/admin\/apps\/([^/]+)$/, async (req, res, [id]) => {
+    const ctx = await deployable(req)
+    appId(id)
+    const { spec, error } = specFromManifest(readCatalogueManifest(config.apps.catalogueDir, id), {
+      imagePrefixes: config.apps.imagePrefixes,
+    })
+    if (error) throw new HttpError(422, error)
+    const result = await store.requestAppDeploy(pool, {
+      appId: id,
+      slug: slugFor(id),
+      spec,
+      userId: ctx.user.id,
+      portRange: config.apps.portRange,
+      secret: newGatewaySecret(),
+    })
+    if (result.full) throw new HttpError(507, 'no free port is left for another app service')
+    console.log(`[proserver] app deploy requested: ${id} ${spec.version} by ${ctx.user.username}`)
+    sendJson(res, 202, { status: 'pending', version: spec.version })
+  })
+
+  route('POST', /^\/admin\/apps\/([^/]+)\/rollback$/, async (req, res, [id]) => {
+    const ctx = await deployable(req)
+    if (!(await store.requestAppRollback(pool, { appId: appId(id), userId: ctx.user.id }))) {
+      throw new HttpError(409, 'there is no previous version to go back to')
+    }
+    console.log(`[proserver] app rollback requested: ${id} by ${ctx.user.username}`)
+    sendJson(res, 202, { status: 'pending' })
+  })
+
+  route('DELETE', /^\/admin\/apps\/([^/]+)$/, async (req, res, [id]) => {
+    const ctx = await deployable(req)
+    found(await store.requestAppStop(pool, { appId: appId(id), userId: ctx.user.id }))
+    console.log(`[proserver] app stop requested: ${id} by ${ctx.user.username}`)
+    sendJson(res, 202, { status: 'pending' })
+  })
+
   /* --- administration ------------------------------------------------------ */
 
   const admin = async (req) => {
@@ -362,8 +486,8 @@ export function createApp({ config, pool, providers }) {
         const m = r.pattern.exec(path)
         if (!m) continue
         allowed = true
-        if (r.method !== req.method) continue
-        await r.handler(req, res, m.slice(1).map(decodeURIComponent))
+        if (typeof r.method === 'string' ? r.method !== req.method : !r.method.test(req.method)) continue
+        await r.handler(req, res, m.slice(1).map((v) => (v === undefined ? undefined : decodeURIComponent(v))))
         return
       }
       throw new HttpError(allowed ? 405 : 404, allowed ? 'method not allowed' : 'not found')

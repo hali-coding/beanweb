@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from 'react'
 import { buildDocument, buildErrorDocument } from '@/lib/packages/document'
 import { createBridge, isGuestMessage, packageRoot, type BridgeHost } from '@/lib/packages/bridge'
 import type { PackageManifest } from '@/lib/packages/types'
+import { getAppTransport } from '@/lib/packages/transport'
 import { useFs } from '@/store/fs'
 import { packagesReady, readPayload, usePackages } from '@/store/packages'
 import { useDesktop } from '@/store/desktop'
@@ -87,6 +88,10 @@ export function SandboxHost({ windowId, args, pkgId }: AppProps & { pkgId: strin
       listDir: (path) => useFs.getState().list(path).map((n) => n.name),
       removeFile: (path) => useFs.getState().remove(path),
     }
+    // Only the Pro edition installs a transport; without one the bridge
+    // answers that this app needs BeanWeb Pro.
+    const transport = getAppTransport()
+    if (transport) host.apiRequest = transport
 
     const handle = createBridge(
       { pkgId, permissions: manifest.permissions, openPath: args?.path },

@@ -40,6 +40,36 @@ const apps = (v, fallback) => {
 
 const ID = /^[a-z][a-z0-9-]{0,31}$/
 
+/** `id=url,id=url`: the static service upstreams, for development and the tests. */
+const upstreams = (v) => {
+  const out = new Map()
+  for (const pair of list(v)) {
+    const i = pair.indexOf('=')
+    const id = pair.slice(0, i).trim()
+    const url = pair.slice(i + 1).trim()
+    if (i < 1 || !/^[A-Za-z0-9._-]{1,128}$/.test(id)) throw new Error(`"${pair}" is not id=url`)
+    let parsed
+    try {
+      parsed = new URL(url)
+    } catch {
+      throw new Error(`"${url}" is not a URL`)
+    }
+    if (parsed.protocol !== 'http:' || parsed.pathname !== '/' || parsed.search) {
+      throw new Error(`"${url}" must be a plain http://host:port`)
+    }
+    out.set(id, parsed.origin)
+  }
+  return out
+}
+
+/** `18000-18999`. */
+const range = (v, fallback) => {
+  if (v === undefined || v === '') return fallback
+  const m = /^(\d{2,5})-(\d{2,5})$/.exec(v.trim())
+  if (!m || Number(m[1]) > Number(m[2]) || Number(m[2]) > 65535) throw new Error(`expected e.g. 18000-18999, got "${v}"`)
+  return [Number(m[1]), Number(m[2])]
+}
+
 export function loadConfig(env = process.env) {
   const problems = []
   const read = (name, fn) => {
@@ -177,6 +207,31 @@ export function loadConfig(env = process.env) {
       stateBytes: read('STATE_QUOTA_BYTES', (v) => int(v, 16 * 1024 * 1024)),
       payloadBytes: read('PAYLOAD_QUOTA_BYTES', (v) => int(v, 64 * 1024 * 1024)),
     },
+    /** Pro apps (docs/pro-apps.md). Everything here is off until configured. */
+    apps: {
+      /** Whether admins may deploy app services from Coffee Shop. */
+      deploy: read('APP_DEPLOY', (v) => bool(v, false)),
+      /** The catalogue folder coffeeshop/ scans, mounted read-only: where specs come from. */
+      catalogueDir: env.CATALOGUE_DIR || '',
+      /** Images may come only from these prefixes, e.g. ghcr.io/acme/beanweb-app- */
+      imagePrefixes: list(env.APP_IMAGE_PREFIXES),
+      /** Where the deployed services are published: the appsd container. */
+      host: env.APPS_HOST || 'appsd',
+      portRange: read('APP_PORT_RANGE', (v) => range(v, [18000, 18999])),
+      /** Services run by hand rather than deployed: development and the tests. */
+      upstreams: read('APP_UPSTREAMS', (v) => upstreams(v)) ?? new Map(),
+      upstreamSecret: env.APP_UPSTREAM_SECRET ?? '',
+    },
+  }
+
+  if (config.apps.deploy) {
+    if (!config.apps.catalogueDir) problems.push('CATALOGUE_DIR: required when APP_DEPLOY is on')
+    if (!config.apps.imagePrefixes.length) {
+      problems.push('APP_IMAGE_PREFIXES: required when APP_DEPLOY is on, e.g. ghcr.io/acme/beanweb-app-')
+    }
+  }
+  if (config.apps.upstreams.size && config.apps.upstreamSecret.length < 32) {
+    problems.push('APP_UPSTREAM_SECRET: required with APP_UPSTREAMS, at least 32 characters')
   }
 
   if (config.autoLogin && !providers.some((p) => p.id === config.autoLogin && p.kind === 'anonymous')) {

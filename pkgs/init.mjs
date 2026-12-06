@@ -97,12 +97,14 @@ function entryFor({ name, extensions }) {
  * zip, and the browser runs this as it stands. Everything it can reach goes
  * through \`window.bw\`; docs/packages.md is the whole API.
  *
- * Two things this frame cannot do, both on purpose:
+ * Three things this frame cannot do, all on purpose:
  *
  *   - \`alert()\`, \`confirm()\` and \`prompt()\` are blocked. The iframe is
  *     sandboxed with \`allow-scripts\` and nothing else, so there is no
  *     \`allow-modals\`. Ask with \`bw.alert(text, kind, buttons)\`, which
  *     resolves the index of the button pressed.
+ *   - A \`<form>\` never submits, and its \`submit\` event never fires: there
+ *     is no \`allow-forms\` either. Use buttons, and handle Enter yourself.
  *   - \`fetch()\` never leaves. The document carries \`connect-src 'none'\`, so
  *     a package cannot send anywhere what it is allowed to read.
  *

@@ -1,0 +1,75 @@
+name: Pro app images
+
+# Builds the service half of each Pro app in proapps/<name>/ and pushes it to
+# ghcr.io/<owner>/beanweb-app-<name>. The frontend half is a package in pkgs/
+# whose manifest names that image *by digest*; the committed manifest holds a
+# placeholder, and packages.yml writes the pushed digest in at build time
+# (pkgs/build.mjs --set). Every image is also tagged src-<git tree of
+# proapps/<name>>, and packages.yml resolves that tag, never :latest, so a .pkg
+# can only pin the image built from the same commit's source. A push touching
+# pkgs/ and proapps/ together starts both workflows at once; packages.yml then
+# holds its publish until the image exists, and this workflow asks it to run
+# again once the image is pushed -- the release unit docs/pro-apps.md
+# describes.
+#
+# The images are private unless made public in the package settings on
+# GitHub; the deployer pulls a private one with REGISTRY_AUTH (.env.example).
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'proapps/**'
+      - '.github/workflows/proapps.yml'
+  workflow_dispatch:
+
+concurrency:
+  group: proapps-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  images:
+    name: Build and push
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      packages: write
+      # To start packages.yml afterwards. workflow_dispatch is one of the
+      # events GITHUB_TOKEN may trigger.
+      actions: write
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Log in to GHCR
+        run: echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+
+      - name: Build, test the image's migrate command, push
+        env:
+          OWNER: ${{ github.repository_owner }}
+          SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          owner="$(printf '%s' "$OWNER" | tr '[:upper:]' '[:lower:]')"
+          for dir in proapps/*/; do
+            name="$(basename "$dir")"
+            image="ghcr.io/${owner}/beanweb-app-${name}"
+            # src-<tree> names the image by the git tree of its own source, so
+            # packages.yml can ask for *the* image built from what it checked
+            # out rather than whatever :latest happens to be at the time.
+            tree="$(git rev-parse "HEAD:proapps/${name}")"
+            docker build -t "${image}:latest" -t "${image}:sha-${SHA::12}" -t "${image}:src-${tree}" "$dir"
+            docker push "${image}:src-${tree}"
+            docker push "${image}:sha-${SHA::12}"
+            docker push "${image}:latest"
+            digest="$(docker inspect --format '{{index .RepoDigests 0}}' "${image}:latest")"
+            echo "| \`${name}\` | \`${digest}\` |" >> "$GITHUB_STEP_SUMMARY"
+          done
+
+      - name: Rebuild the packages with the new digests
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh workflow run packages.yml --repo "${{ github.repository }}" --ref main

@@ -14,7 +14,7 @@
  */
 
 import { pickFiles } from '@/lib/transfer'
-import { MAX_PACKAGE_BYTES, PackageError, type PackageKind } from './types'
+import { MAX_PACKAGE_BYTES, PackageError, type PackageEdition, type PackageKind } from './types'
 
 /** A row in a catalogue, before anything is downloaded. */
 export interface PackageListing {
@@ -36,6 +36,10 @@ export interface PackageListing {
    * holds its own icon to.
    */
   iconSvg?: string
+  /** The manifest's `editions`: `['pro']` is tagged *Pro only*. */
+  editions?: PackageEdition[]
+  /** Whether it comes with a service the organisation has to run (Pro). */
+  hasBackend?: boolean
 }
 
 export interface PackageSource {

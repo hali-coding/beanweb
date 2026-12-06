@@ -26,10 +26,14 @@ import {
 } from '@/lib/storage'
 import { setPolicy } from '@/lib/policy'
 import { setSignOutHandler } from '@/lib/session'
+import { setAppTransport } from '@/lib/packages/transport'
+import { setOrgApps } from '@/lib/packages/orgApps'
 import { fetchSession, fetchState, logout, writeState } from './api'
 import { serverBackend } from './serverBackend'
 import { serverPayloads } from './payloads'
 import { Login } from './Login'
+import { appApi } from './appApi'
+import { orgApps } from './orgApps'
 
 /** What `index.html`'s pre-paint script reads under Pro (vite.config.ts). */
 const THEME_KEY = 'beanweb.pro.theme'
@@ -151,6 +155,11 @@ async function boot() {
     await logout()
     window.location.reload()
   })
+
+  // Pro apps: a package's bw.api goes to the server's gateway, and Coffee
+  // Shop can see (and an admin can deploy) the organisation's services.
+  setAppTransport(appApi)
+  setOrgApps(orgApps)
 
   await import('../boot')
 }
