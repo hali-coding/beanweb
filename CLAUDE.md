@@ -1141,6 +1141,13 @@ own in the Pro database. `docs/pro-apps.md` is the contract for writing one;
   kernel (Ubuntu 23.10+ AppArmor) blocks the user namespaces rootless needs,
   and no container option can lift that; rootful also enforces the per-app
   limits. Rootless is opt-in (`APPSD_IMAGE`) and enforces only appsd's own.
+- **Apps reach the database by a dotted name, `db.apps.internal`.** Their DNS
+  is appsd's inner Docker resolver, which forwards only dotted names to the
+  compose network's: plain `db` resolves inside appsd itself and comes back
+  empty inside an app, so the first migration failed with `ENOTFOUND db`.
+  The compose file aliases db on the `apps` network and the deployer swaps
+  that host into apps' `DATABASE_URL` (`APP_DATABASE_HOST`). Any new name an
+  app must resolve needs a dot too.
 - **The schema ships in the image; the catalogue entry is the release.** A
   package is per user, the schema per organisation, so migrations cannot ride in
   the `.pkg`. An update is: snapshot (`pg_dump`, last five), the new image's

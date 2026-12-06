@@ -55,6 +55,21 @@ export const sameSpec = (a, b) =>
  */
 export const passwordFor = (secret, slug) => createHmac('sha256', secret).update(`db:${slug}`).digest('base64url')
 
+/**
+ * The database URL app containers are given: the deployer's own, with the
+ * host swapped for one they can resolve. They run inside appsd, so their DNS
+ * is appsd's inner Docker resolver, which forwards only *dotted* names to the
+ * compose network's resolver -- a single label like `db` comes back empty
+ * (ENOTFOUND). The compose file gives db a dotted alias on the `apps`
+ * network for this; without `host` the URL is used as it is.
+ */
+export function appDatabaseUrl(databaseUrl, host) {
+  if (!host) return databaseUrl
+  const url = new URL(databaseUrl)
+  url.hostname = host
+  return url.toString()
+}
+
 /** The environment an app is owed -- the contract in docs/pro-apps.md. */
 export function appEnv({ appId, slug, spec, gatewaySecret, database }) {
   const env = [`BEANWEB_APP_ID=${appId}`, `BEANWEB_GATEWAY_SECRET=${gatewaySecret}`, `PORT=${spec.port}`]

@@ -25,7 +25,14 @@ services:
       timeout: 3s
       retries: 20
     restart: unless-stopped
-    networks: [default, apps]
+    networks:
+      default: {}
+      apps:
+        # App containers run inside appsd, whose inner Docker resolver
+        # forwards only dotted names out to this network's resolver: `db`
+        # alone is ENOTFOUND there. The deployer hands apps this name
+        # (APP_DATABASE_HOST below); the server and deployer keep `db`.
+        aliases: [db.apps.internal]
     # Deliberately no `ports:`. The database is reachable only from this
     # project's own network; on a host without a firewall, a published port is
     # a database on the internet.
@@ -99,6 +106,9 @@ services:
         condition: service_started
     environment:
       DATABASE_URL: postgres://beanweb:${DB_PASSWORD}@db:5432/beanweb
+      # The host app containers are given in their DATABASE_URL: db's dotted
+      # alias on the `apps` network, the one name they can resolve.
+      APP_DATABASE_HOST: db.apps.internal
       DOCKER_HOST: tcp://appsd:2376
       DOCKER_CERT_PATH: /certs/client
       DEPLOYER_SECRET: ${DEPLOYER_SECRET:-}
