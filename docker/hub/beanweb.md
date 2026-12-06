@@ -4,6 +4,8 @@
 grey bevelled widgets and the Deskbar in the top-right corner. The window
 manager, the filesystem, the shell and every application run in the page.
 This image serves the desktop and its app store from one container.
+Want sign-in, users and groups for a team? That is
+[halicode/beanweb-pro](https://hub.docker.com/r/halicode/beanweb-pro).
 
 ![Tracker browsing /boot/home beside a game of Tetris, with the Deskbar top-right](https://media.githubusercontent.com/media/hali-coding/beanweb/main/docs/screenshot1.png)
 

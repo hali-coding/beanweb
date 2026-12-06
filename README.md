@@ -64,7 +64,20 @@ across reloads on `http://localhost`, which the browser treats as a secure
 context. Open the page by a LAN address over plain http and the key lasts
 only that session.
 
-To build the image yourself: `docker build -f docker/Dockerfile -t beanweb .`
+BeanWeb Pro has an image of its own, with the Pro server and its database
+inside it:
+
+```bash
+docker run -d -p 127.0.0.1:8080:8080 -v beanweb-pro:/data halicode/beanweb-pro
+```
+
+Sign in as `admin` / `beanweb-admin` or `guest` / `beanweb-guest`. These
+passwords are public, so change them before anyone else can reach the port.
+[Its Docker Hub page](https://hub.docker.com/r/halicode/beanweb-pro) covers
+choosing your own passwords, accounts and `PUBLIC_ORIGIN`.
+
+To build either image yourself: `docker build -f docker/Dockerfile -t beanweb .`,
+with `--build-arg EDITION=pro` for Pro.
 
 ## What's in it
 

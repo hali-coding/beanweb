@@ -1,16 +1,21 @@
 name: Release image
 
-# Publishing a GitHub release builds docker/Dockerfile -- the desktop edition
-# plus a bundled Coffee Shop holding the release's non-Pro packages -- and
-# pushes it to Docker Hub, public, for anyone to run locally:
+# Publishing a GitHub release builds docker/Dockerfile once per edition and
+# pushes both images to Docker Hub, public, for anyone to run locally:
 #
-#   docker run --rm -p 8080:8080 halicode/beanweb
+#   desktop  halicode/beanweb       nginx + a bundled Coffee Shop
+#   pro      halicode/beanweb-pro   the same, plus Postgres, proserver/ and
+#                                   two default local accounts
+#
+# One matrix leg per edition, and the legs differ only in the matrix values:
+# the EDITION build arg picks the final stage, and docker/smoke.sh takes the
+# edition too. A new edition is one more `include` entry.
 #
 # Docker Hub credentials: the repository variable DOCKERIO_USER and the secret
-# DOCKERIO_TOKEN (a Read & Write access token with push rights on the
-# namespace). The image is halicode/beanweb unless the variable
-# DOCKERHUB_IMAGE overrides it. It is never built from a secret: a tag holding
-# a secret's value is masked to *** and the push names the wrong repository.
+# DOCKERIO_TOKEN (a token with push rights on the namespace). The namespace is
+# halicode unless the variable DOCKERHUB_NAMESPACE overrides it. It is never
+# built from a secret: a tag holding a secret's value is masked to *** and the
+# push names the wrong repository.
 #
 # A manual run takes a tag and builds it; it pushes only when asked, so the
 # image can be smoke-tested before the first real release.
@@ -32,18 +37,26 @@ on:
 permissions:
   contents: read
 
-concurrency:
-  group: release-image-${{ github.event.release.tag_name || inputs.tag }}
-  cancel-in-progress: false
-
 jobs:
   image:
-    name: Build, test and push
+    name: ${{ matrix.edition }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    strategy:
+      # One edition failing must not cancel the other's push.
+      fail-fast: false
+      matrix:
+        include:
+          - edition: desktop
+            image: beanweb
+          - edition: pro
+            image: beanweb-pro
+    concurrency:
+      group: release-image-${{ github.event.release.tag_name || inputs.tag }}-${{ matrix.edition }}
+      cancel-in-progress: false
     env:
       TAG: ${{ github.event.release.tag_name || inputs.tag }}
-      IMAGE: ${{ vars.DOCKERHUB_IMAGE || 'halicode/beanweb' }}
+      IMAGE: ${{ vars.DOCKERHUB_NAMESPACE || 'halicode' }}/${{ matrix.image }}
       PUSH: ${{ github.event_name == 'release' || inputs.push }}
 
     steps:
@@ -77,32 +90,22 @@ jobs:
           context: .
           file: docker/Dockerfile
           platforms: linux/amd64
-          build-args: VERSION=${{ env.TAG }}
+          build-args: |
+            EDITION=${{ matrix.edition }}
+            VERSION=${{ env.TAG }}
           load: true
           push: false
           tags: beanweb:smoke
-          cache-from: type=gha,scope=release-image
-          cache-to: type=gha,mode=max,scope=release-image
+          cache-from: type=gha,scope=release-${{ matrix.edition }}
+          cache-to: type=gha,mode=max,scope=release-${{ matrix.edition }}
 
-      # The desktop is served, the SPA falls back to index.html, and the
-      # bundled Coffee Shop lists packages and hands one over.
+      # The same checks run by hand: docker/smoke.sh <edition> <url>. The pro
+      # image's defaults (PUBLIC_ORIGIN, the two accounts) already match this.
       - name: Smoke test
         run: |
-          set -euo pipefail
           docker run -d --name smoke -p 8080:8080 beanweb:smoke
           trap 'docker logs smoke; docker rm -f smoke >/dev/null' EXIT
-          for _ in $(seq 30); do
-            curl -sf http://localhost:8080/api/coffeeshop/health >/dev/null && break
-            sleep 1
-          done
-          curl -sf http://localhost:8080/ | grep -q '<div id="root"'
-          curl -sf -o /dev/null http://localhost:8080/boot
-          packages="$(curl -sf http://localhost:8080/api/coffeeshop/packages)"
-          echo "$packages" | jq -e 'length > 0' >/dev/null
-          echo "$packages" | jq -e 'all(.editions == null or (.editions | index("desktop")))' >/dev/null
-          id="$(echo "$packages" | jq -r '.[0].id')"
-          curl -sf -o /dev/null "http://localhost:8080/api/coffeeshop/packages/${id}/download"
-          echo "Packages: $(echo "$packages" | jq -r '[.[].id] | join(", ")')"
+          docker/smoke.sh "${{ matrix.edition }}" http://localhost:8080
 
       - name: Log in to Docker Hub
         if: env.PUSH == 'true'
@@ -121,11 +124,13 @@ jobs:
           context: .
           file: docker/Dockerfile
           platforms: linux/amd64
-          build-args: VERSION=${{ env.TAG }}
+          build-args: |
+            EDITION=${{ matrix.edition }}
+            VERSION=${{ env.TAG }}
           push: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
-          cache-from: type=gha,scope=release-image
+          cache-from: type=gha,scope=release-${{ matrix.edition }}
 
       - name: Summary
         env:
