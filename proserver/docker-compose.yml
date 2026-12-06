@@ -57,9 +57,16 @@ services:
   # from it is an escape to the host; deploy/README.md has the caveat and the
   # rootless/Sysbox hardening. No `ports:`: apps publish their ports on appsd,
   # which only the `apps` network can reach.
+  #
+  # Rootful by default. Rootless dind needs an unprivileged user namespace,
+  # and Ubuntu 23.10+ (sysweb1 included) blocks those in AppArmor
+  # (kernel.apparmor_restrict_unprivileged_userns=1): rootlesskit dies with
+  # "fork/exec /proc/self/exe: operation not permitted" and no container
+  # option can lift a host-kernel policy. Rootful also enforces the per-app
+  # limits. Rootless stays opt-in through APPSD_IMAGE/APPSD_DATA_PATH.
   appsd:
     profiles: [apps]
-    image: ${APPSD_IMAGE:-docker:dind-rootless}
+    image: ${APPSD_IMAGE:-docker:dind}
     privileged: true
     # The TLS certificate names the hostname; the deployer connects by it.
     hostname: appsd
@@ -67,9 +74,9 @@ services:
       DOCKER_TLS_CERTDIR: /certs
     volumes:
       - appsd-certs:/certs
-      # rootless keeps its state in its user's home; the rootful image uses
-      # /var/lib/docker (APPSD_DATA_PATH in .env.example).
-      - appsd-data:${APPSD_DATA_PATH:-/home/rootless/.local/share/docker}
+      # The rootful image keeps its state in /var/lib/docker; rootless keeps
+      # it in its user's home (APPSD_DATA_PATH in .env.example).
+      - appsd-data:${APPSD_DATA_PATH:-/var/lib/docker}
     mem_limit: ${APPSD_MEMORY:-2g}
     cpus: ${APPSD_CPUS:-2}
     pids_limit: 4096
