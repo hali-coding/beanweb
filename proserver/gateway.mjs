@@ -43,8 +43,17 @@ export async function forward(req, res, { upstream, path, identity, timeoutMs = 
     if (typeof value === 'string') headers[name] = value
   }
 
-  const answer = await new Promise((resolve, reject) => {
-    const out = httpRequest(target, { method: req.method, headers, timeout: timeoutMs }, (up) => {
+  const answer = await new Promise((done, fail) => {
+    const resolve = (v) => { clearTimeout(deadline); done(v) }
+    const reject = (e) => { clearTimeout(deadline); fail(e) }
+    // A deadline on the whole hop, not the socket's idle `timeout`: a service
+    // sending a byte every few seconds never goes idle and would hold this
+    // request, and its buffered answer, for as long as it liked.
+    const deadline = setTimeout(() => {
+      out.destroy()
+      reject(new HttpError(504, 'the service took too long to answer'))
+    }, timeoutMs)
+    const out = httpRequest(target, { method: req.method, headers }, (up) => {
       const chunks = []
       let size = 0
       up.on('data', (chunk) => {
@@ -58,10 +67,6 @@ export async function forward(req, res, { upstream, path, identity, timeoutMs = 
       })
       up.on('end', () => resolve({ status: up.statusCode ?? 502, type: up.headers['content-type'], body: Buffer.concat(chunks) }))
       up.on('error', () => reject(new HttpError(502, 'the service stopped answering')))
-    })
-    out.on('timeout', () => {
-      out.destroy()
-      reject(new HttpError(504, 'the service took too long to answer'))
     })
     out.on('error', (err) => {
       if (err instanceof HttpError) reject(err)
