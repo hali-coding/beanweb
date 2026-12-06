@@ -48,6 +48,11 @@ jobs:
       contents: read
       # To read the digests of the Pro app images (proapps.yml), private or not.
       packages: read
+    outputs:
+      # false when a Pro app's image for this commit's source is not pushed
+      # yet: the artifact is still built, but publish waits for the re-run
+      # proapps.yml dispatches.
+      images-ready: ${{ steps.digests.outputs.ready }}
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -69,9 +74,13 @@ jobs:
       # would rebuild the .pkg files, and anything rebuilt after the checksums
       # below would make them a claim about a file that no longer exists.
       # A Pro app's manifest names its service image by digest, and the
-      # committed one is a placeholder. Write in the digest proapps.yml last
-      # pushed; with no image pushed yet the placeholder stays, and proserver
-      # refuses to deploy it rather than pulling an image that is not there.
+      # committed one is a placeholder. Write in the digest of the image
+      # proapps.yml built from *this checkout's* proapps/<name> -- its
+      # src-<tree> tag -- never :latest, which a concurrent proapps.yml run
+      # may not have replaced yet. If that image is not pushed, the
+      # placeholder stays (proserver refuses to deploy it) and on main the
+      # publish job is held: proapps.yml dispatches this workflow again once
+      # the image is up, and that run publishes the matching pair.
       - name: Resolve Pro app image digests
         id: digests
         env:
@@ -83,19 +92,29 @@ jobs:
           echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin || true
           owner="$(printf '%s' "$OWNER" | tr '[:upper:]' '[:lower:]')"
           sets=""
+          ready=true
           for m in pkgs/*/manifest.json; do
             image="$(jq -r '.backend.image // empty' "$m")"
             [ -n "$image" ] || continue
             repo="${image%@*}"
             case "$repo" in "ghcr.io/${owner}/beanweb-app-"*) ;; *) continue ;; esac
-            if digest="$(docker buildx imagetools inspect "${repo}:latest" --format '{{json .Manifest.Digest}}' 2>/dev/null | jq -r .)"; then
-              sets="$sets --set $(jq -r .id "$m"):backend.image=${repo}@${digest}"
-              echo "$(jq -r .id "$m") -> ${repo}@${digest}"
+            id="$(jq -r .id "$m")"
+            name="${repo#"ghcr.io/${owner}/beanweb-app-"}"
+            if ! tree="$(git rev-parse --verify --quiet "HEAD:proapps/${name}")"; then
+              echo "::warning::proapps/${name} does not exist; ${id} keeps its placeholder digest"
+              ready=false
+              continue
+            fi
+            if digest="$(docker buildx imagetools inspect "${repo}:src-${tree}" --format '{{json .Manifest.Digest}}' 2>/dev/null | jq -r .)" && [ -n "$digest" ]; then
+              sets="$sets --set ${id}:backend.image=${repo}@${digest}"
+              echo "${id} -> ${repo}@${digest} (src-${tree})"
             else
-              echo "::warning::${repo}:latest is not pushed yet; $(jq -r .id "$m") keeps its placeholder digest"
+              echo "::warning::${repo}:src-${tree} is not pushed yet; ${id} keeps its placeholder digest and nothing is published from this run"
+              ready=false
             fi
           done
           echo "sets=$sets" >> "$GITHUB_OUTPUT"
+          echo "ready=$ready" >> "$GITHUB_OUTPUT"
 
       - name: Build packages
         env:
@@ -152,7 +171,7 @@ jobs:
   publish:
     name: Publish to the test catalogue
     needs: build
-    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && needs.build.outputs.images-ready == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     # Holds SERVER_IP/SERVER_KEY for sysweb1, the same pair deploy-test uses.

@@ -183,6 +183,7 @@ describe('the gateway', needsDb, () => {
     assert.deepEqual(await res.json(), { ok: true })
     assert.equal(res.headers.get('set-cookie'), null, "the service's cookies stay behind")
     assert.equal(res.headers.get('x-content-type-options'), 'nosniff')
+    assert.match(res.headers.get('content-security-policy') ?? '', /^sandbox;.*default-src 'none'/, 'an answer opened directly runs nothing')
 
     const hit = service.seen.at(-1)
     assert.equal(hit.method, 'POST')

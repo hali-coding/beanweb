@@ -15,8 +15,14 @@ import { HttpError, readBody } from './http.mjs'
  *    request, not its memory.
  *  - **The answer is data to a sandboxed frame**, never a page: it goes back
  *    with `nosniff` and `no-store`, and only its status and content type are
- *    kept from the service's headers.
+ *    kept from the service's headers. `nosniff` does not stop a declared
+ *    `text/html` or SVG from running if someone opens the gateway URL
+ *    directly -- on this origin, signed in -- so every answer also carries a
+ *    CSP that sandboxes it into an opaque origin with nothing allowed to
+ *    load. The host reads these with `fetch`, where the CSP changes nothing.
  */
+
+const GATEWAY_CSP = "sandbox; default-src 'none'; frame-ancestors 'none'"
 
 export const MAX_GATEWAY_BODY = 256 * 1024 + 1024
 export const MAX_GATEWAY_RESPONSE = 1024 * 1024
@@ -69,6 +75,7 @@ export async function forward(req, res, { upstream, path, identity, timeoutMs = 
     'Content-Length': answer.body.length,
     'Cache-Control': 'no-store',
     'X-Content-Type-Options': 'nosniff',
+    'Content-Security-Policy': GATEWAY_CSP,
   })
   res.end(req.method === 'HEAD' ? undefined : answer.body)
 }

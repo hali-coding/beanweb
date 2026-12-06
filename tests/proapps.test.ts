@@ -110,6 +110,14 @@ describe('compareVersions', () => {
     expect(compareVersions('1.2.0-alpha', '1.2.0-beta')).toBe(-1)
   })
 
+  it('orders numeric pre-release identifiers numerically', () => {
+    expect(compareVersions('1.2.0-rc.10', '1.2.0-rc.2')).toBe(1)
+    expect(compareVersions('1.2.0-2', '1.2.0-10')).toBe(-1)
+    expect(compareVersions('1.2.0-1', '1.2.0-alpha')).toBe(-1)
+    expect(compareVersions('1.2.0-rc', '1.2.0-rc.1')).toBe(-1)
+    expect(compareVersions('1.2.0-rc.1', '1.2.0-rc.1')).toBe(0)
+  })
+
   it('claims no update across something it cannot read', () => {
     expect(compareVersions('banana', '1.0.0')).toBe(0)
   })

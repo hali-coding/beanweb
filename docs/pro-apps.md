@@ -49,8 +49,12 @@ Its `manifest.json` has three Pro-specific fields:
   re-pointed after an admin has approved it. Commit a placeholder
   (`@sha256:000…0`) and let CI write the pushed digest in with
   `node pkgs/build.mjs --set <id>:backend.image=<ref>@sha256:<digest>`.
-  `.github/workflows/proapps.yml` and `packages.yml` do exactly that. The
-  server refuses to deploy the placeholder.
+  `.github/workflows/proapps.yml` and `packages.yml` do exactly that:
+  each image is also tagged `src-<git tree of proapps/<name>>`, and the
+  digest written in is that tag's, so a `.pkg` only ever pins the image
+  built from the same commit's source. Until that image is pushed, the
+  Packages workflow builds but does not publish. The server refuses to
+  deploy the placeholder.
 - **`database`.** Whether the service gets a schema and a role.
 - **`schemaVersion`.** The number of the highest migration the image carries.
   `tests/pkgs.test.ts` keeps the CRM's in step with its folder.
@@ -104,8 +108,9 @@ In the CRM, an admin may delete anyone's note.
 The gateway has already checked the session and that the user's policy allows
 this app (`apps` is `*` or names the id). It forwards only `Content-Type`,
 `Accept`, `Accept-Language`, `If-Match` and `If-None-Match`. Cookies and
-`Authorization` never reach the service. Answers come back with `nosniff` and
-`no-store`. A request times out after 15 seconds.
+`Authorization` never reach the service. Answers come back with `nosniff`,
+`no-store` and a `sandbox` CSP, so HTML or SVG a service returns never runs
+on BeanWeb's origin, even if someone opens the gateway URL directly. A request times out after 15 seconds.
 
 ## The database
 

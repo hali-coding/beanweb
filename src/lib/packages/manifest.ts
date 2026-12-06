@@ -158,7 +158,35 @@ export function compareVersions(a: string, b: string): number {
   if (aPre === bPre) return 0
   if (aPre === undefined) return 1
   if (bPre === undefined) return -1
-  return aPre < bPre ? -1 : 1
+  return comparePrerelease(aPre, bPre)
+}
+
+/**
+ * Semver's pre-release order: dot-separated identifiers compared left to
+ * right, numerically when both are digits (`rc.2` before `rc.10`, which a
+ * string comparison reverses), a numeric identifier before an alphanumeric
+ * one, and a shorter list before a longer one it is a prefix of.
+ */
+function comparePrerelease(a: string, b: string): number {
+  const as = a.split('.')
+  const bs = b.split('.')
+  for (let i = 0; i < Math.max(as.length, bs.length); i++) {
+    const x = as[i]
+    const y = bs[i]
+    if (x === undefined) return -1
+    if (y === undefined) return 1
+    const xNum = /^\d+$/.test(x)
+    const yNum = /^\d+$/.test(y)
+    if (xNum && yNum) {
+      const d = Number(x) - Number(y)
+      if (d) return Math.sign(d)
+    } else if (xNum !== yNum) {
+      return xNum ? -1 : 1
+    } else if (x !== y) {
+      return x < y ? -1 : 1
+    }
+  }
+  return 0
 }
 
 /**
