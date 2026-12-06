@@ -31,6 +31,12 @@ and `.github/workflows/packages.yml` builds `pkgs/` into an installable
 **packages** artifact when the packages or the format change. On main it also
 publishes those exact files to the test server's Coffee Shop catalogue
 (`/var/www/beanweb-pkgs`), so nothing in the store was copied there by hand.
+Publishing a GitHub release runs `release.yml`. It builds `docker/Dockerfile`
+(the desktop edition, nginx in front of a bundled Coffee Shop stocked with
+the packages whose `editions` allow the desktop), smoke-tests it, and pushes
+it to Docker Hub as `halicode/beanweb`. The account is the variable
+`DOCKERIO_USER` and the token is the secret `DOCKERIO_TOKEN`. A manual run
+with `push` off only builds and tests.
 
 Deploys are `deploy-*.yml`. Test (`beanweb-test.halicode.com`) and prod
 (`beanweb.halicode.com`) both run on sysweb1 behind nginx, a host **shared

@@ -1,0 +1,14 @@
+.git
+.github
+**/node_modules
+dist
+dist-pro
+pkgs/dist
+proserver
+prodeployer
+proapps
+surf
+deploy
+docs
+coffeeshop/docker-compose.yml
+coffeeshop/Dockerfile
