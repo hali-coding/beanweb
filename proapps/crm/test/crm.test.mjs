@@ -253,7 +253,9 @@ describe('Mini CRM', needsDb, () => {
 
   test('turns a lead into a company and a contact, once', async () => {
     const deal = await addDeal({ customer: 'Roast Co', contact_name: 'Lin', contact_phone: '555' })
+    await pool.query(`UPDATE deals SET last_activity_at = now() - interval '9 days' WHERE id = $1`, [deal.id])
     const linked = (await call('POST', `/deals/${deal.id}/company`)).body.deal
+    assert.equal(linked.stale, false, 'adding it is something happening to it')
     assert.ok(linked.company_id)
     assert.equal((await call('POST', `/deals/${deal.id}/company`)).status, 409)
     const again = await addDeal({ customer: 'roast co', contact_name: 'lin' })

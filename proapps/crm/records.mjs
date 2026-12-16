@@ -90,10 +90,12 @@ export async function adoptCompany(db, table, row, who) {
       [company.id, row.contact_name, row.contact_email, row.contact_phone, who.sub],
     )
   }
-  await db.query(
-    `UPDATE ${table} SET company_id = $2, customer = $3, version = version + 1, updated_at = now() WHERE id = $1`,
-    [row.id, company.id, company.name],
-  )
+  await update(db, table, row.id, {
+    company_id: company.id,
+    customer: company.name,
+    // Someone has been working on it, so a deal has not gone quiet.
+    ...(table === 'deals' ? { last_activity_at: new Date() } : {}),
+  })
   await addEvent(db, table, row.id, who, 'change', `Linked to ${company.name}`)
   return company
 }

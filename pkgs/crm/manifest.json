@@ -2,7 +2,7 @@
   "format": 1,
   "id": "com.beanweb.crm",
   "name": "Mini CRM",
-  "version": "1.1.0",
+  "version": "1.1.1",
   "kind": "sandboxed",
   "entry": "main.js",
   "publisher": "BeanWeb",
