@@ -92,8 +92,10 @@ export function Terminal({ windowId, args }: AppProps) {
         }
         // The file is not there until the server has made it.
         void state.put(target, '').then((r) => {
-          if (r.ok || r.conflict) then?.()
-          else emit(`${verb}: ${basename(target)}: ${r.message}`, 'err')
+          // Someone else made it first. A file is as good as ours; a folder is not.
+          if (r.ok || r.conflict?.kind === 'text') then?.()
+          else if (!r.conflict) emit(`${verb}: ${basename(target)}: ${r.message}`, 'err')
+          else if (then) emit(`${verb}: ${basename(target)}: is a directory`, 'err')
         })
       }
 

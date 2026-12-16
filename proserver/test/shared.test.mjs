@@ -62,10 +62,18 @@ describe('shared drive', needsDb, () => {
     assert.ok(v2 > v1)
     const late = await ada.write('/a.txt', 'three', v1)
     assert.equal(late.status, 409)
-    assert.deepEqual(late.body.conflict, { version: v2, by: 'Bea' })
+    assert.deepEqual(late.body.conflict, { version: v2, by: 'Bea', kind: 'text' })
     assert.equal((await ada.write('/a.txt', 'new file', 0)).status, 409, 'creating over one is the same')
     assert.equal((await ada.all()).nodes[0].content, 'two')
     assert.equal((await bea.write('/a.txt', 'two', v1)).status, 200, 'the same write sent twice is not a conflict')
+  })
+
+  test('a folder in the way says it is one', async () => {
+    const { version } = (await bea.mkdir('/taken')).body.node
+    for (const based of [0, version]) {
+      const { status, body } = await ada.write('/taken', 'x', based)
+      assert.deepEqual([status, body.conflict], [409, { version, by: 'Bea', kind: 'dir' }])
+    }
   })
 
   test('only one of two simultaneous writes wins', async () => {
@@ -78,7 +86,7 @@ describe('shared drive', needsDb, () => {
     const a = (await ada.write('/a.txt', 'a')).body.node
     await ada.write('/b.txt', 'b')
     const { revision } = await bea.all()
-    assert.deepEqual((await bea.since(revision)).body, { revision, complete: false, nodes: [], removed: [] })
+    assert.deepEqual((await bea.since(revision)).body, { revision, complete: false, nodes: [], removed: [], access: 'write' })
     await ada.write('/c.txt', 'c')
     await ada.remove('/a.txt', a.version)
     const { body } = await bea.since(revision)

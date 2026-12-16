@@ -8,6 +8,7 @@ import { kv, memoryBackend, setStorageBackend } from '@/lib/storage'
 import { setSharedDrive, type SharedNode } from '@/lib/sharedDrive'
 import { copyNode, importFiles } from '@/lib/transfer'
 import { useDesktop } from '@/store/desktop'
+import { saveDocument } from '@/lib/documents'
 import { useFs } from '@/store/fs'
 import { useSettings } from '@/store/settings'
 import { parseSession, type SharedAnswer, type SharedChanges } from '@/pro/api'
@@ -33,12 +34,13 @@ const menuItems = () => $$<HTMLButtonElement>('.b-menu-item')
 const menuItem = (label: string) => menuItems().find((n) => n.textContent?.trim().startsWith(label))
 
 function server() {
+  let writable = true
   const rows = new Map<string, SharedNode & { gone?: boolean }>()
   let revision = 0
   const live = (p: string) => (rows.get(p)?.gone ? undefined : rows.get(p))
   const ok = <T,>(value: T): SharedAnswer<T> => ({ ok: true, value })
   const conflict = (n?: SharedNode): SharedAnswer<never> => ({
-    ok: false, status: 409, message: 'changed by someone else', conflict: { version: n?.version ?? 0, by: n?.by ?? null },
+    ok: false, status: 409, message: 'changed by someone else', conflict: { version: n?.version ?? 0, by: n?.by ?? null, kind: n?.kind ?? null },
   })
   const put = (path: string, kind: 'dir' | 'text', content: string | undefined, by: string) => {
     const node: SharedNode = { path, kind, content, version: ++revision, by, modified: revision }
@@ -46,15 +48,15 @@ function server() {
     return node
   }
   const api = (by: string): SharedApi => ({
-    read: async (since) => {
-      const complete = since === null || since > revision
-      const hit = [...rows.values()].filter((n) => n.version > (complete ? 0 : since!))
+    read: async (since: number) => {
+      const complete = since > revision
+      const hit = [...rows.values()].filter((n) => n.version > (complete ? 0 : since))
       const removed = complete ? [] : hit.filter((n) => n.gone).map((n) => n.path)
-      return ok<SharedChanges>({ revision, complete, nodes: hit.filter((n) => !n.gone), removed })
+      return ok<SharedChanges>({ revision, complete, nodes: hit.filter((n) => !n.gone), removed, writable })
     },
     write: async (path, content, version) => {
       const there = live(path)
-      return (there?.version ?? 0) === version ? ok({ node: put(path, 'text', content, by) }) : conflict(there)
+      return there?.kind !== 'dir' && (there?.version ?? 0) === version ? ok({ node: put(path, 'text', content, by) }) : conflict(there)
     },
     mkdir: async (path) => (live(path) ? conflict(live(path)) : ok({ node: put(path, 'dir', undefined, by) })),
     rename: async (path, name) => {
@@ -72,7 +74,7 @@ function server() {
       return ok({})
     },
   })
-  return { api, live, put, get revision() { return revision } }
+  return { api, live, put, allow: (w: boolean) => void (writable = w), get revision() { return revision } }
 }
 
 let srv: ReturnType<typeof server>
@@ -80,12 +82,19 @@ let drive: ProSharedDrive
 let said: string[]
 
 async function mount({ writable = true, api = srv.api('Ada') } = {}) {
-  const first = await srv.api('Ada').read(null)
+  srv.allow(writable)
+  const first = await srv.api('Ada').read(0)
   if (!first.ok) throw new Error('unreachable')
-  drive = sharedDrive(first.value, { api, writable, onFailure: (m) => said.push(m) })
+  drive = sharedDrive(first.value, { api, onFailure: (m) => said.push(m) })
   act(() => setSharedDrive(drive))
 }
 const poll = () => act(() => drive.poll())
+
+const tracker = (path: string) => {
+  useSettings.setState({ trackerView: 'list' })
+  render(<Desktop />)
+  act(() => void launchApp('tracker', { path }))
+}
 
 beforeEach(() => {
   srv = server()
@@ -181,10 +190,10 @@ describe('the drive', () => {
     await mount()
     srv = server()
     srv.put('/restored.txt', 'text', 'r', 'Bea')
-    const first = await srv.api('Ada').read(null)
+    const first = await srv.api('Ada').read(0)
     drive = sharedDrive(
-      { revision: 500, nodes: [{ path: '/lost.txt', kind: 'text', content: '', version: 500, by: 'Bea', modified: 1 }], removed: [], complete: true },
-      { api: srv.api('Ada'), writable: true, onFailure: () => {} },
+      { revision: 500, nodes: [{ path: '/lost.txt', kind: 'text', content: '', version: 500, by: 'Bea', modified: 1 }], removed: [], complete: true, writable: true },
+      { api: srv.api('Ada'), onFailure: () => {} },
     )
     act(() => setSharedDrive(drive))
     await poll()
@@ -358,12 +367,57 @@ describe('when the drive is taken away', () => {
   })
 })
 
-describe('Tracker and the rest', () => {
-  const tracker = (path: string) => {
-    useSettings.setState({ trackerView: 'list' })
+describe('when someone else gets there first', () => {
+  it('does not delete what changed while the question was open', async () => {
+    await mount()
+    tracker('/shared')
+    fireEvent.contextMenu($$('.tracker-table tbody tr').find((r) => r.querySelector('.tracker-cell-name')?.textContent === 'Plans')!)
+    fireEvent.click(menuItem('Move to Trash')!)
+    await waitFor(() => expect(alertText()).toContain('for everyone'))
+    srv.put('/Plans/q1.txt', 'text', 'much better', 'Bea')
+    await poll()
+    await press('Delete')
+    await waitFor(() => expect(said.join()).toContain('Bea has just changed it'))
+    expect(srv.live('/Plans/q1.txt')?.content).toBe('much better')
+  })
+
+  it('offers no Replace when a folder has the name', async () => {
+    await mount()
     render(<Desktop />)
-    act(() => void launchApp('tracker', { path }))
-  }
+    srv.put('/new.txt', 'dir', undefined, 'Bea')
+    const saved = saveDocument('StyledEdit', '/shared/new.txt', 'mine', 0)
+    await waitFor(() => expect(alertText()).toContain('is now a folder, made by Bea'))
+    expect($$('.b-alert-buttons .b-button').map((b) => b.textContent)).toEqual(['Cancel', 'Save a Copy'])
+    await press('Cancel')
+    expect(await saved).toBeNull()
+  })
+
+  it('does not open an editor on a folder', async () => {
+    await mount()
+    render(<Desktop />)
+    act(() => void launchApp('terminal'))
+    await waitFor(() => expect($('.term-input')).toBeTruthy())
+    const before = titles().length
+    srv.put('/draft', 'dir', undefined, 'Bea')
+    fireEvent.change($('.term-input')!, { target: { value: 'edit /shared/draft' } })
+    fireEvent.keyDown($('.term-input')!, { key: 'Enter' })
+    await waitFor(() => expect($('.b-window-layer')!.textContent).toContain('edit: draft: is a directory'))
+    expect(titles().length).toBe(before)
+  })
+
+  it('follows a policy changed while the desktop is open', async () => {
+    await mount()
+    expect(fs().writable('/shared/Plans/q1.txt')).toBe(true)
+    srv.allow(false)
+    await poll()
+    expect(fs().writable('/shared/Plans/q1.txt')).toBe(false)
+    srv.allow(true)
+    await poll()
+    expect(fs().writable('/shared/Plans/q1.txt')).toBe(true)
+  })
+})
+
+describe('Tracker and the rest', () => {
   const row = (name: string) => $$('.tracker-table tbody tr').find((r) => r.textContent?.includes(name))!
 
   it('has a desktop icon only while mounted', async () => {

@@ -68,13 +68,16 @@ export async function saveDocument(
   }
 
   const there = result.conflict
-  const [text, over] = there.version
-    ? [`${there.by ?? 'Someone else'} changed "${name}" after you opened it.\n\nReplacing it discards those changes.`, 'Replace']
-    : [`"${name}" is no longer on the shared drive. Someone has deleted or renamed it.`, 'Save It Again']
-  const buttons = copies ? ['Cancel', over, 'Save a Copy'] : ['Cancel', over]
-  const answer = await showAlert('warn', app, text, buttons, buttons.length - 1)
-  if (answer === 1) return saveDocument(app, path, content, there.version, { copies })
-  if (answer === 2) return saveCopy(useFs.getState().nodes[dirname(path)] ? dirname(path) : '/boot/home/documents')
+  const folder = there.kind === 'dir'
+  const [text, over] = folder
+    ? [`"${name}" is now a folder${there.by ? `, made by ${there.by}` : ''}, so this cannot be saved under that name here.`, null]
+    : there.version
+      ? [`${there.by ?? 'Someone else'} changed "${name}" after you opened it.\n\nReplacing it discards those changes.`, 'Replace']
+      : [`"${name}" is no longer on the shared drive. Someone has deleted or renamed it.`, 'Save It Again']
+  const buttons = ['Cancel', ...(over ? [over] : []), ...(copies ? ['Save a Copy'] : [])]
+  const chosen = buttons[await showAlert('warn', app, text, buttons, buttons.length - 1)]
+  if (over && chosen === over) return saveDocument(app, path, content, there.version, { copies })
+  if (chosen === 'Save a Copy') return saveCopy(useFs.getState().nodes[dirname(path)] ? dirname(path) : '/boot/home/documents')
   return null
 }
 

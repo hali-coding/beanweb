@@ -362,6 +362,12 @@ function unattended(result: Promise<SharedResult>, refused: (by: string | null) 
 
 const READ_ONLY = 'You can read the shared drive, but not change it.'
 
+/** The newest version at `path` or inside it: what someone looking at it now has seen. */
+export function seenAt(path: string): number {
+  const inside = Object.values(useFs.getState().nodes).filter((n) => n.path === path || n.path.startsWith(`${path}/`))
+  return Math.max(0, ...inside.map((n) => n.version ?? 0))
+}
+
 interface FsStore {
   nodes: Record<string, FsNode>
   /** The shared drive, while one is mounted at `/shared`. */
@@ -382,7 +388,12 @@ interface FsStore {
   mkdir: (path: string) => boolean
   /** Create an application stub. `write` only ever makes text nodes. */
   mkapp: (path: string, appId: string) => boolean
-  remove: (path: string) => boolean
+  /**
+   * On the shared drive, `seen` is the newest version the user knew of when
+   * they decided (`seenAt`). Anything newer in there stops the deletion, so a
+   * caller that asks first has to take it before asking.
+   */
+  remove: (path: string, seen?: number) => boolean
   rename: (path: string, name: string) => boolean
   exists: (path: string) => boolean
   reset: () => void
@@ -463,14 +474,13 @@ export const useFs = create<FsStore>((set, get) => ({
     return true
   },
 
-  remove: (path) => {
+  remove: (path, seen = seenAt(path)) => {
     if (path === '/' || !get().nodes[path]) return false
     if (get().isShared(path)) {
       // The drive itself is not a folder anyone can throw away.
       if (path === SHARED_ROOT || !get().writable(path)) return false
-      const inside = Object.values(get().nodes).filter((n) => n.path === path || n.path.startsWith(`${path}/`))
       unattended(
-        getSharedDrive()!.remove(inDrive(path), Math.max(...inside.map((n) => n.version ?? 0))),
+        getSharedDrive()!.remove(inDrive(path), seen),
         (by) =>
           `"${basename(path)}" was not deleted: ${by ?? 'someone else'} has just changed it.\n\n` +
           'Delete it again if you still want it gone.',

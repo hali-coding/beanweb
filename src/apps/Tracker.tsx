@@ -4,7 +4,7 @@ import type { MenuDef, MenuItem } from '@/widgets/Menu'
 import { ScrollView } from '@/widgets/controls'
 import { FolderIcon, TextFileIcon, AppIcon, SharedDriveIcon, TrackerIcon } from '@/lib/icons'
 import type { FsNode } from '@/store/fs'
-import { basename, dirname, joinPath, useFs } from '@/store/fs'
+import { seenAt, basename, dirname, joinPath, useFs } from '@/store/fs'
 import { useDesktop } from '@/store/desktop'
 import { useSettings } from '@/store/settings'
 import { copyNode, exportNode, importFiles, importFromHost } from '@/lib/transfer'
@@ -219,6 +219,8 @@ export function Tracker({ windowId, args }: AppProps) {
     async (target: string) => {
       const node = nodes[target]
       if (!node) return
+      // Before asking: what is agreed to is what was there when the question was put.
+      const seen = seenAt(target)
       const answer = await showAlert(
         'warn',
         'Tracker',
@@ -229,7 +231,7 @@ export function Tracker({ windowId, args }: AppProps) {
         1,
       )
       if (answer === 1) {
-        remove(target)
+        remove(target, seen)
         setSelected((current) => (current === target ? null : current))
       }
     },

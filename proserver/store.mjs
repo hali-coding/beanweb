@@ -383,7 +383,10 @@ async function fitsShared(c, path, content, quota) {
   return (await sharedBytes(c, path)) + Buffer.byteLength(path) + NODE_OVERHEAD + Buffer.byteLength(content ?? '') <= quota
 }
 
-const conflictWith = (row) => ({ conflict: { version: row ? Number(row.version) : 0, by: row?.modified_name ?? null } })
+/** What is there instead. `kind` because a folder in the way cannot be written over, whatever its version. */
+const conflictWith = (row) => ({
+  conflict: { version: row ? Number(row.version) : 0, by: row?.modified_name ?? null, kind: row?.kind ?? null },
+})
 
 async function putShared(c, { path, kind, content, revision, user }) {
   const { rows } = await c.query(

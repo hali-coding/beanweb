@@ -95,15 +95,20 @@ const alert = async (title: string, text: string) => {
  * drive that cannot be reached is no reason not to boot, and an empty folder
  * in its place would say the files were gone.
  */
-async function mountSharedDrive(writable: boolean) {
+async function mountSharedDrive() {
   let drive: ProSharedDrive | null = null
+  let over = false
   const ask = async () => {
     if (drive) return drive.poll()
-    const answer = await sharedApi.read(null)
-    if (!answer.ok || drive) return
+    const answer = await sharedApi.read(0)
+    if (!answer.ok) {
+      // Signed out, or not allowed it any more: asking again will not help.
+      over = answer.status === 401 || answer.status === 403
+      return
+    }
+    if (drive) return
     drive = sharedDrive(answer.value, {
       api: sharedApi,
-      writable,
       onFailure: (message) => void alert('Shared Drive', message),
     })
     setSharedDrive(drive)
@@ -115,7 +120,7 @@ async function mountSharedDrive(writable: boolean) {
   // One at a time: a slow answer must not have the next question behind it.
   let asking = false
   const tick = async () => {
-    if (asking || document.visibilityState === 'hidden') return
+    if (asking || over || document.visibilityState === 'hidden') return
     asking = true
     await ask().catch(() => undefined)
     asking = false
@@ -149,7 +154,7 @@ async function boot() {
 
   // Asked for beside the user's own records rather than after them.
   const access = session.policy.sharedDrive
-  const mounted = access === 'none' ? null : mountSharedDrive(access === 'write')
+  const mounted = access === 'none' ? null : mountSharedDrive()
 
   if (session.policy.persist) {
     let state
