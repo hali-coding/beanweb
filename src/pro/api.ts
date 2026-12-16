@@ -286,6 +286,8 @@ export interface SharedChanges {
   removed: string[]
   /** `nodes` is the whole drive, whatever was asked. */
   complete: boolean
+  /** Whether the user may change it, as their policy stands now. */
+  writable: boolean
 }
 
 export type SharedAnswer<T> =
@@ -326,7 +328,7 @@ async function shared<T>(path: string, init: RequestInit, parse: (body: unknown)
       status: res.status,
       message,
       ...(res.status === 409 && c
-        ? { conflict: { version: typeof c.version === 'number' ? c.version : 0, by: typeof c.by === 'string' ? c.by : null } }
+        ? { conflict: { version: typeof c.version === 'number' ? c.version : 0, by: typeof c.by === 'string' ? c.by : null, kind: c.kind === 'dir' || c.kind === 'text' ? c.kind : null } }
         : {}),
     }
   } catch (e) {
@@ -346,14 +348,16 @@ const parseMade = (body: unknown) => {
 const at = (path: string) => `?path=${encodeURIComponent(path)}`
 
 export const sharedApi = {
-  read: (since: number | null) =>
-    shared(since === null ? '' : `?since=${since}`, {}, (body): SharedChanges | null =>
+  /** What has changed after `since`; 0 for everything. Never counts as the session being used. */
+  read: (since: number) =>
+    shared(`?since=${since}`, {}, (body): SharedChanges | null =>
       isObj(body) && typeof body.revision === 'number' && Array.isArray(body.nodes) && Array.isArray(body.removed)
         ? {
             revision: body.revision,
             nodes: body.nodes.flatMap((n) => parseSharedNode(n) ?? []),
             removed: body.removed.flatMap((r) => (isObj(r) && typeof r.path === 'string' ? [r.path] : [])),
             complete: body.complete === true,
+            writable: body.access === 'write',
           }
         : null,
     ),

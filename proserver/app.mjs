@@ -298,8 +298,10 @@ export function createApp({ config, pool, providers }) {
   route('GET', /^\/shared$/, async (req, res) => {
     const since = queryOf(req).get('since')
     if (since !== null && !/^\d{1,15}$/.test(since)) throw new HttpError(400, 'since: expected a revision')
-    await shared(req, 'read', { touch: since === null })
-    sendJson(res, 200, await store.readShared(pool, since === null ? null : Number(since)))
+    const ctx = await shared(req, 'read', { touch: since === null })
+    const changes = await store.readShared(pool, since === null ? null : Number(since))
+    // The policy can change under an open desktop, and this is where it hears.
+    sendJson(res, 200, { ...changes, access: ctx.policy.sharedDrive })
   })
 
   route('PUT', /^\/shared\/file$/, async (req, res) => {

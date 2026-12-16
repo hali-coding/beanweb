@@ -1109,7 +1109,9 @@ options do.
     `settle` compares before clearing `dirty`, and returns null so a close
     guard does not close over it.
   - **The poll must not touch `last_seen`** (`sessionUser`'s `touch: false`), or
-    no session would ever go idle. It also stops on a 401 or 403; a 403
+    no session would ever go idle; retries at boot ask with `since=0` for the
+    same reason. Its answer carries `access`, so a policy changed under an open
+    desktop takes effect without a reload. It also stops on a 401 or 403; a 403
     empties the mount but keeps it, so an open editor cannot save into a
     `/shared` of the user's own.
   - Every change takes the one `shared_drive` row `FOR UPDATE`, so revision

@@ -15,8 +15,8 @@ import type { SharedAnswer, SharedChanges } from './api'
  */
 
 export interface SharedApi {
-  /** What changed after `since`, or everything. */
-  read(since: number | null): Promise<SharedAnswer<SharedChanges>>
+  /** What changed after `since`; 0 for everything. */
+  read(since: number): Promise<SharedAnswer<SharedChanges>>
   write(path: string, content: string, version: number): Promise<SharedAnswer<{ node: SharedNode }>>
   mkdir(path: string): Promise<SharedAnswer<{ node: SharedNode }>>
   rename(path: string, name: string): Promise<SharedAnswer<unknown>>
@@ -34,12 +34,12 @@ export interface ProSharedDrive extends SharedDrive {
 
 export function sharedDrive(
   first: SharedChanges,
-  { api, writable, onFailure }: { api: SharedApi; writable: boolean; onFailure: (message: string) => void },
+  { api, onFailure }: { api: SharedApi; onFailure: (message: string) => void },
 ): ProSharedDrive {
   let held = new Map(first.nodes.map((n) => [n.path, n]))
   let cursor = first.revision
   let trouble: string | null = null
-  let mayWrite = writable
+  let mayWrite = first.writable
   /** The session or the permission is gone, and asking again will not help. */
   let over = false
   let pending = 0
@@ -79,12 +79,13 @@ export function sharedDrive(
       if (setTrouble(over ? answer.message : 'Not connected to the server') || withdrawn) emit()
       return
     }
-    const { revision, nodes, removed, complete } = answer.value
+    const { revision, nodes, removed, complete, writable } = answer.value
     // Everything rather than what changed: the server could not tell us all of
     // that any more, so what it does not name is gone.
     if (complete) held = new Map()
     for (const path of removed) held.delete(path)
-    let changed = complete || removed.length > 0
+    let changed = complete || removed.length > 0 || writable !== mayWrite
+    mayWrite = writable
     for (const node of nodes) {
       // Our own writes come back too, and are no news.
       if (held.get(node.path)?.version === node.version) continue

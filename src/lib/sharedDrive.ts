@@ -36,6 +36,8 @@ export interface SharedNode {
 export interface SharedConflict {
   version: number
   by: string | null
+  /** A folder cannot be written over, whatever version is named. */
+  kind: 'dir' | 'text' | null
 }
 
 export type SharedResult =
