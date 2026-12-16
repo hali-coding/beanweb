@@ -726,6 +726,13 @@ const SAFE_SCHEME = /^(?:https?:|mailto:|data:image\/(?:png|jpeg|jpg|gif|webp)[;
  * an attribute value is, and every such sanitiser is eventually wrong about
  * some case the browser reads differently. The DOM already did that parse, so
  * walk it, drop what executes, and serialise afterwards.
+ *
+ * The result is read once more, by the HTML parser, and that one disagrees
+ * with the XML parser about where some elements end. Inside an XHTML `<style>`
+ * a comment, a CDATA section or a processing instruction is written out as it
+ * stands, and a `</style><img onerror=…>` in it then closes the style and
+ * runs. Text and attribute values are escaped on the way out, so with those
+ * three gone every `<` left is a tag this walk has seen.
  */
 export function sanitize(el: Element): string {
   if (isExecutable(el)) return ''
@@ -743,6 +750,13 @@ function isExecutable(el: Element): boolean {
 }
 
 function scrub(el: Element): void {
+  for (const node of Array.from(el.childNodes)) {
+    if (node.nodeType === Node.COMMENT_NODE || node.nodeType === Node.PROCESSING_INSTRUCTION_NODE) node.remove()
+    // Kept as plain text, which is escaped: stylesheets are often written so.
+    else if (node.nodeType === Node.CDATA_SECTION_NODE) {
+      node.replaceWith(el.ownerDocument.createTextNode(node.nodeValue ?? ''))
+    }
+  }
   for (const child of Array.from(el.children)) {
     if (isExecutable(child)) child.remove()
     else scrub(child)
