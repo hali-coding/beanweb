@@ -701,6 +701,23 @@ describe('reading a foreign file', () => {
     expect(out.indexOf('linearGradient')).toBeLessThan(out.indexOf('<rect'))
   })
 
+  // The HTML parser ends an XHTML <style> at the first </style>, wherever the
+  // XML parser had it: in a comment, CDATA or a processing instruction.
+  it.each([
+    ['a comment', (x: string) => `<!--${x}-->`],
+    ['CDATA', (x: string) => `<![CDATA[${x}]]>`],
+    ['a processing instruction', (x: string) => `<?p ${x}?>`],
+  ])('lets no markup through in %s', (_, wrap) => {
+    const doc = parseSVG(
+      '<svg xmlns="http://www.w3.org/2000/svg"><foreignObject><style xmlns="http://www.w3.org/1999/xhtml">' +
+        wrap('</style><img src="x" onerror="alert(1)">') +
+        '</style></foreignObject></svg>',
+    )
+    const host = document.createElement('div')
+    host.innerHTML = `<svg>${(doc.shapes[0] as { markup: string }).markup}</svg>`
+    expect(host.querySelector('img')).toBeNull()
+  })
+
   it('strips anything executable out of markup it will re-render', () => {
     const doc = parseSVG(
       '<svg xmlns="http://www.w3.org/2000/svg"><use href="#a" onload="alert(1)"/></svg>',

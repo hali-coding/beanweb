@@ -635,7 +635,10 @@ and `svg.ts` the two directions of the file format.
   already built, drops what executes (`<script>`, `<iframe>`, a SMIL `<set
   attributeName="onload">`), removes every `on*` attribute, and holds URL
   attributes to a scheme allowlist (`https:`, `mailto:`, a raster `data:`;
-  never `javascript:`, `vbscript:` or `data:image/svg+xml`). A regex over
+  never `javascript:`, `vbscript:` or `data:image/svg+xml`). It also removes
+  comments and processing instructions and turns CDATA into text: the HTML
+  parser reads the result once more, and a `</style>` hidden in one of those
+  let live markup out. Package icons go through it too. A regex over
   markup has to re-implement the parser to know where a tag ends, and the
   one that used to live here only knew the literal string `javascript:`.
 - **A live drag never re-renders.** Same rule as `useWindowGesture`: the
