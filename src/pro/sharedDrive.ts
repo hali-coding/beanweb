@@ -15,8 +15,8 @@ import type { SharedAnswer, SharedChanges } from './api'
  */
 
 export interface SharedApi {
-  /** What changed after `since`, or everything. */
-  read(since: number | null): Promise<SharedAnswer<SharedChanges>>
+  /** What changed after `since`; 0 for everything. */
+  read(since: number): Promise<SharedAnswer<SharedChanges>>
   write(path: string, content: string, version: number): Promise<SharedAnswer<{ node: SharedNode }>>
   mkdir(path: string): Promise<SharedAnswer<{ node: SharedNode }>>
   rename(path: string, name: string): Promise<SharedAnswer<unknown>>
