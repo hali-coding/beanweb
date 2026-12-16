@@ -25,11 +25,11 @@ import {
  * Plain `node:http` and `pg`, the same choice proserver/ and coffeeshop/ made.
  */
 
-/** Notes go out newest first until this much text; the bridge refuses an answer over 1 MiB. */
-const NOTES_CHARS = 300_000
+/** A list's share of an answer; the bridge refuses one over 1 MiB. */
+const LIST_BYTES = 900_000
 /** How many of each a company's page reads, and its share of an answer under 1 MiB. */
 const PAGE_ROWS = { contacts: 1000, notes: 200, deals: 100, complaints: 100 }
-const PAGE_CHARS = { contacts: 250_000, notes: 450_000, deals: 150_000, complaints: 150_000 }
+const PAGE_BYTES = { contacts: 250_000, notes: 450_000, deals: 150_000, complaints: 150_000 }
 
 const CONTACT = {
   name: { max: 200, required: true },
@@ -76,7 +76,7 @@ export function createApp({ pool, secret, appId, version, schemaVersion }) {
 
   route('GET', /^\/people$/, async (req, res) => {
     const { rows } = await pool.query('SELECT sub, display_name FROM people ORDER BY lower(display_name), sub LIMIT 1000')
-    send(res, 200, { people: rows })
+    send(res, 200, { people: fit(rows, LIST_BYTES).rows })
   })
 
   route('GET', /^\/summary$/, async (req, res) =>
@@ -94,7 +94,8 @@ export function createApp({ pool, secret, appId, version, schemaVersion }) {
         LIMIT 500`,
       [likePattern(queryText(req))],
     )
-    send(res, 200, { companies: rows })
+    const list = fit(rows, LIST_BYTES)
+    send(res, 200, { companies: list.rows, more: list.more || rows.length === 500 })
   })
 
   route('POST', /^\/companies$/, async (req, res, who) => {
@@ -112,10 +113,8 @@ export function createApp({ pool, secret, appId, version, schemaVersion }) {
     const contacts = (await pool.query(`SELECT * FROM contacts WHERE company_id = $1 ORDER BY lower(name), id LIMIT ${PAGE_ROWS.contacts}`, [id])).rows
     const notes = (
       await pool.query(
-        `SELECT id, company_id, body, author_sub, author_name, created_at FROM (
-           SELECT *, sum(length(body)) OVER (ORDER BY created_at DESC, id DESC) AS running
-             FROM notes WHERE company_id = $1 ORDER BY created_at DESC, id DESC LIMIT ${PAGE_ROWS.notes}
-         ) n WHERE running <= ${NOTES_CHARS} ORDER BY created_at DESC, id DESC`,
+        `SELECT id, company_id, body, author_sub, author_name, created_at FROM notes
+          WHERE company_id = $1 ORDER BY created_at DESC, id DESC LIMIT ${PAGE_ROWS.notes}`,
         [id],
       )
     ).rows
@@ -130,7 +129,7 @@ export function createApp({ pool, secret, appId, version, schemaVersion }) {
       deals: await dealsOfCompany(pool, id, PAGE_ROWS.deals),
       complaints: await complaintsOfCompany(pool, id, PAGE_ROWS.complaints),
     }
-    for (const part of Object.keys(parts)) parts[part] = fit(parts[part], PAGE_CHARS[part]).rows
+    for (const part of Object.keys(parts)) parts[part] = fit(parts[part], PAGE_BYTES[part]).rows
     // `totals` lets the window say how many of each it is not showing.
     send(res, 200, { company: { ...company, mayDelete: own(company.created_by) }, ...parts, totals: totals[0] })
   })

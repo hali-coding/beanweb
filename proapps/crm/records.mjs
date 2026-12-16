@@ -1,4 +1,4 @@
-import { HttpError, idOf, text } from './http.mjs'
+import { HttpError, fit, idOf, text } from './http.mjs'
 
 /**
  * What a deal and a complaint have in common: someone outside the company they
@@ -11,7 +11,7 @@ const COLUMN = { deals: 'deal_id', complaints: 'complaint_id' }
 
 /** How much of a timeline is sent. The bridge refuses an answer over 1 MiB. */
 const TIMELINE_ROWS = 200
-const TIMELINE_CHARS = 300_000
+const TIMELINE_BYTES = 900_000
 
 export const mayDelete = (who, createdBy) => who.admin || who.sub === createdBy
 
@@ -90,10 +90,12 @@ export async function adoptCompany(db, table, row, who) {
       [company.id, row.contact_name, row.contact_email, row.contact_phone, who.sub],
     )
   }
-  await db.query(
-    `UPDATE ${table} SET company_id = $2, customer = $3, version = version + 1, updated_at = now() WHERE id = $1`,
-    [row.id, company.id, company.name],
-  )
+  await update(db, table, row.id, {
+    company_id: company.id,
+    customer: company.name,
+    // Someone has been working on it, so a deal has not gone quiet.
+    ...(table === 'deals' ? { last_activity_at: new Date() } : {}),
+  })
   await addEvent(db, table, row.id, who, 'change', `Linked to ${company.name}`)
   return company
 }
@@ -110,13 +112,11 @@ export async function addEvent(db, table, id, who, kind, body) {
 /** Newest first, as much of it as fits in one answer. */
 export async function timeline(db, table, id) {
   const { rows } = await db.query(
-    `SELECT id, kind, body, author_name, created_at FROM (
-       SELECT *, sum(length(body)) OVER (ORDER BY id DESC) AS running
-         FROM events WHERE ${COLUMN[table]} = $1 ORDER BY id DESC LIMIT ${TIMELINE_ROWS}
-     ) e WHERE running <= ${TIMELINE_CHARS} ORDER BY id DESC`,
+    `SELECT id, kind, body, author_name, created_at FROM events
+      WHERE ${COLUMN[table]} = $1 ORDER BY id DESC LIMIT ${TIMELINE_ROWS}`,
     [id],
   )
-  return rows
+  return fit(rows, TIMELINE_BYTES).rows
 }
 
 /* --- editing ------------------------------------------------------------------ */

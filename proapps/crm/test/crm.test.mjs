@@ -253,7 +253,9 @@ describe('Mini CRM', needsDb, () => {
 
   test('turns a lead into a company and a contact, once', async () => {
     const deal = await addDeal({ customer: 'Roast Co', contact_name: 'Lin', contact_phone: '555' })
+    await pool.query(`UPDATE deals SET last_activity_at = now() - interval '9 days' WHERE id = $1`, [deal.id])
     const linked = (await call('POST', `/deals/${deal.id}/company`)).body.deal
+    assert.equal(linked.stale, false, 'adding it is something happening to it')
     assert.ok(linked.company_id)
     assert.equal((await call('POST', `/deals/${deal.id}/company`)).status, 409)
     const again = await addDeal({ customer: 'roast co', contact_name: 'lin' })
@@ -312,7 +314,7 @@ describe('Mini CRM', needsDb, () => {
     const bad = async (over) => (await call('POST', '/deals', { title: 'T', customer: 'C', ...over })).status
     assert.equal(await bad({}), 201)
     for (const over of [
-      { title: '' }, { customer: ' ' }, { value: -1 }, { value: 'lots' }, { value: 1e12 }, { currency: 'EURO' },
+      { title: '' }, { customer: ' ' }, { value: -1 }, { value: 'lots' }, { value: 1e12 }, { value: 999999999999.999 }, { currency: 'EURO' },
       { currency: '€€€' }, { source: 'nowhere' }, { expected_close: '2027-02-30' }, { expected_close: 'soon' },
       { title: 'a\0b' },
     ]) {
@@ -413,9 +415,19 @@ describe('Mini CRM', needsDb, () => {
     const list = await call('GET', '/deals')
     assert.equal(list.body.more, true)
     assert.ok(JSON.stringify(list.body).length < 1024 * 1024)
+    // What counts is bytes: an emoji is two characters here, one in Postgres, and four bytes.
+    const loud = await addDeal()
+    await pool.query(
+      `INSERT INTO events (deal_id, kind, body, author_sub, author_name) SELECT $1, 'comment', repeat('☕🫘', 2000), 'a', 'A' FROM generate_series(1, 200)`,
+      [loud.id],
+    )
+    await pool.query(`INSERT INTO companies (name, website, created_by) SELECT repeat('豆', 200), repeat('豆', 500), 'a' FROM generate_series(1, 500)`)
+    const size = async (path) => Buffer.byteLength(JSON.stringify((await call('GET', path)).body))
+    for (const path of [`/deals/${loud.id}`, '/companies', '/deals']) assert.ok((await size(path)) < 1024 * 1024, path)
+    assert.equal((await call('GET', '/companies')).body.more, true)
     for (const path of [`/companies/${company.id}`, `/deals/${deal.id}`]) {
       const { body } = await call('GET', path)
-      assert.ok(JSON.stringify(body).length < 1024 * 1024, path)
+      assert.ok(Buffer.byteLength(JSON.stringify(body)) < 1024 * 1024, path)
       assert.ok((body.notes ?? body.events).length > 20, path)
     }
   })
