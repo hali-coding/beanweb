@@ -264,6 +264,26 @@ describe('Mini CRM', needsDb, () => {
     assert.equal(company.deals.length, 2)
   })
 
+  test('makes one company when several people add it at the same moment', async () => {
+    const deals = []
+    for (let i = 0; i < 3; i++) deals.push(await addDeal({ customer: i % 2 ? 'Rush Ltd' : 'RUSH LTD', contact_name: 'Kim' }))
+    // Nobody can add a company until all of them have looked for it. As three
+    // people: one person's own requests already queue, on their row in `people`.
+    const gate = await pool.connect()
+    await gate.query('BEGIN; LOCK TABLE companies IN SHARE MODE')
+    const adopting = Promise.all(
+      deals.map((d, i) => call('POST', `/deals/${d.id}/company`, undefined, who({ sub: `local:rush${i}`, displayName: `Rush ${i}` }))),
+    )
+    await new Promise((done) => setTimeout(done, 400))
+    await gate.query('COMMIT')
+    gate.release()
+    const made = await adopting
+    assert.deepEqual(made.map((r) => r.status), [200, 200, 200])
+    assert.equal(new Set(made.map((r) => r.body.deal.company_id)).size, 1)
+    const { body } = await call('GET', `/companies/${made[0].body.deal.company_id}`)
+    assert.equal(body.contacts.length, 1)
+  })
+
   test('keeps deals and complaints when their company goes, under its last name', async () => {
     const { company } = (await call('POST', '/companies', { name: 'Old Name' })).body
     const deal = await addDeal({ company_id: company.id })
@@ -275,6 +295,9 @@ describe('Mini CRM', needsDb, () => {
     const left = (await call('GET', `/deals/${deal.id}`)).body.deal
     assert.deepEqual([left.company_id, left.customer], [null, 'New Name'])
     assert.equal((await call('GET', `/complaints/${complaint.id}`)).body.complaint.customer, 'New Name')
+    // Someone who had either open before is looking at what is no longer so.
+    assert.equal((await call('PATCH', `/deals/${deal.id}`, { version: deal.version, title: 'x' })).status, 409)
+    assert.equal((await call('PATCH', `/complaints/${complaint.id}`, { version: complaint.version, subject: 'x' })).status, 409)
   })
 
   test('lets only its creator or an admin delete a deal', async () => {
@@ -373,6 +396,23 @@ describe('Mini CRM', needsDb, () => {
       `INSERT INTO events (deal_id, kind, body, author_sub, author_name) SELECT $1, 'comment', repeat('"', 4000), 'a', 'A' FROM generate_series(1, 300)`,
       [deal.id],
     )
+    const q = `repeat('"', 200)`
+    await pool.query(
+      `INSERT INTO contacts (company_id, name, title, email, phone, created_by)
+       SELECT $1, ${q}, ${q}, repeat('"', 320), repeat('"', 50), 'a' FROM generate_series(1, 1500)`,
+      [company.id],
+    )
+    await pool.query(
+      `INSERT INTO deals (title, company_id, customer, contact_name, next_step, created_by, currency)
+       SELECT ${q}, $1, ${q}, ${q}, ${q}, 'a', 'EUR' FROM generate_series(1, 600)`,
+      [company.id],
+    )
+    const { contacts, totals } = (await call('GET', `/companies/${company.id}`)).body
+    assert.ok(contacts.length > 100 && contacts.length < 1500)
+    assert.deepEqual([totals.contacts, totals.deals, totals.notes], [1500, 600, 200])
+    const list = await call('GET', '/deals')
+    assert.equal(list.body.more, true)
+    assert.ok(JSON.stringify(list.body).length < 1024 * 1024)
     for (const path of [`/companies/${company.id}`, `/deals/${deal.id}`]) {
       const { body } = await call('GET', path)
       assert.ok(JSON.stringify(body).length < 1024 * 1024, path)

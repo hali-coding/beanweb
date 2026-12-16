@@ -66,10 +66,14 @@ export async function customerFrom(db, body) {
  * Put who a deal or complaint is from into the companies list, and link it.
  * A company that is already there under that name is linked, not duplicated,
  * and the contact is added unless they are there too.
+ *
+ * Looking and adding are two steps, so two people doing this for one company at
+ * once take turns: the second then finds what the first has added.
  */
 export async function adoptCompany(db, table, row, who) {
   if (row.company_id) throw new HttpError(409, 'This is already linked to a company.')
   if (!row.customer) throw new HttpError(400, 'Say who this is from first.')
+  await db.query(`SELECT pg_advisory_xact_lock(hashtextextended(current_schema() || ':adopt:' || lower($1), 0))`, [row.customer])
   const { rows: existing } = await db.query(
     'SELECT id, name FROM companies WHERE lower(name) = lower($1) ORDER BY id LIMIT 1',
     [row.customer],

@@ -1,4 +1,4 @@
-import { HttpError, choice, day, idOf, likePattern, money, queryText, readJson, searchParams, send, text, versionOf } from './http.mjs'
+import { HttpError, choice, day, fit, idOf, likePattern, money, queryText, readJson, searchParams, send, text, versionOf } from './http.mjs'
 import { tx } from './db.mjs'
 import {
   addEvent, adoptCompany, customerFrom, insert, lockVersion, mayDelete, ownerClause, ownerFrom, rememberPerson,
@@ -34,6 +34,7 @@ export const LOST_REASONS = {
 
 const OPEN = Object.keys(STAGES).filter((s) => STAGES[s].open)
 const LIST_LIMIT = 500
+const LIST_CHARS = 900_000
 
 const sqlCase = (column, pick) =>
   `CASE ${column} ${Object.entries(STAGES).map(([id, s]) => `WHEN '${id}' THEN ${pick(s)}`).join(' ')} END`
@@ -83,10 +84,10 @@ export async function dealDetail(db, id, who) {
   return { deal: { ...deal, mayDelete: mayDelete(who, created_by) }, events: await timeline(db, 'deals', id) }
 }
 
-export async function dealsOfCompany(db, companyId) {
+export async function dealsOfCompany(db, companyId, limit) {
   const { rows } = await db.query(
-    `SELECT ${COLUMNS} FROM ${FROM} WHERE t.company_id = $1 ORDER BY t.closed_at DESC NULLS FIRST, t.id DESC LIMIT 100`,
-    [companyId],
+    `SELECT ${COLUMNS} FROM ${FROM} WHERE t.company_id = $1 ORDER BY t.closed_at DESC NULLS FIRST, t.id DESC LIMIT $2`,
+    [companyId, limit],
   )
   return rows
 }
@@ -124,7 +125,8 @@ export function dealRoutes(route, pool) {
          FROM ${FROM} WHERE ${where} GROUP BY t.stage, t.currency ORDER BY sum(t.value) DESC`,
       args,
     )
-    send(res, 200, { deals, totals, currency: await usualCurrency(pool) })
+    const { rows, more } = fit(deals, LIST_CHARS)
+    send(res, 200, { deals: rows, more: more || deals.length === LIST_LIMIT, totals, currency: await usualCurrency(pool) })
   })
 
   route('POST', /^\/deals$/, async (req, res, who) => {

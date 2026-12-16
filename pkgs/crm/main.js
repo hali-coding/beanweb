@@ -406,6 +406,7 @@ async function reload(tab = state.tab) {
   }
   if (answer) {
     t.list = answer[tab]
+    t.more = answer.more ?? t.list.length === 500
     if (tab === 'deals') Object.assign(t, { totals: answer.totals, currency: answer.currency })
   }
   if (state.tab === tab) {
@@ -422,8 +423,7 @@ function sentence(tab) {
   const t = state[tab]
   if (!t.list) return ''
   const n = t.list.length
-  // The service stops a list at 500.
-  const shown = n === 500 ? 'The first 500' : String(n)
+  const shown = t.more ? `The first ${n}` : String(n)
   if (tab === 'companies') return `${shown} ${n === 1 ? 'company' : 'companies'}`
   if (tab === 'deals') return `${shown} ${n === 1 ? 'deal' : 'deals'}`
   const s = t.summary
@@ -776,7 +776,11 @@ const linesHtml = (tab, rows, line) =>
         .join('')}</tbody></table>`
     : '<p class="crm-sub">None.</p>'
 
-function companyHtml({ company, contacts, notes, deals, complaints }) {
+/** A long list is cut short to fit one answer; say so, or the rest looks lost. */
+const cutHtml = (rows, total) =>
+  total > rows.length ? `<p class="crm-sub">Showing ${rows.length} of ${total}.</p>` : ''
+
+function companyHtml({ company, contacts, notes, deals, complaints, totals = {} }) {
   const o = state.options
   return `
     <div class="crm-row">
@@ -802,14 +806,17 @@ function companyHtml({ company, contacts, notes, deals, complaints }) {
             .join('')}</tbody></table>`
         : '<p class="crm-sub">Nobody yet.</p>'
     }
+    ${cutHtml(contacts, totals.contacts)}
     <p><button data-act="add-contact">Add Contact…</button></p>
 
     <h2>Deals</h2>
     ${linesHtml('deals', deals, (d) => `<td>${esc(o.stages[d.stage]?.label)}</td><td>${esc(money(d.value, d.currency))}</td>`)}
+    ${cutHtml(deals, totals.deals)}
     <p><button data-act="new-deal-here">New Deal…</button></p>
 
     <h2>Complaints</h2>
     ${linesHtml('complaints', complaints, (c) => `<td>${esc(o.statuses[c.status])}</td><td>${dueHtml(c)}</td>`)}
+    ${cutHtml(complaints, totals.complaints)}
     <p><button data-act="new-complaint-here">New Complaint…</button></p>
 
     <h2>Notes</h2>${commentBox('Note')}
@@ -819,7 +826,7 @@ function companyHtml({ company, contacts, notes, deals, complaints }) {
           `<li><div class="crm-meta"><b>${esc(n.author_name)}</b><span>${esc(when(n.created_at))}</span>` +
           `<span class="crm-gap"></span>${n.mayDelete ? `<button class="crm-x" data-act="delete-note" data-id="${n.id}" title="Delete" aria-label="Delete this note">✕</button>` : ''}</div>${esc(n.body)}</li>`,
       )
-      .join('')}</ul>`
+      .join('')}</ul>${cutHtml(notes, totals.notes)}`
 }
 
 const contactFields = (c) => [

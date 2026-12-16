@@ -1,5 +1,5 @@
 import { tx } from './db.mjs'
-import { HttpError, idOf, likePattern, queryText, readJson, send, text } from './http.mjs'
+import { HttpError, fit, idOf, likePattern, queryText, readJson, send, text } from './http.mjs'
 import { IDENTITY_HEADER, verifyIdentity } from './identity.mjs'
 import { mayDelete, rememberPerson } from './records.mjs'
 import { LOST_REASONS, SOURCES, STAGES, dealCounts, dealRoutes, dealsOfCompany } from './deals.mjs'
@@ -27,6 +27,9 @@ import {
 
 /** Notes go out newest first until this much text; the bridge refuses an answer over 1 MiB. */
 const NOTES_CHARS = 300_000
+/** How many of each a company's page reads, and its share of an answer under 1 MiB. */
+const PAGE_ROWS = { contacts: 1000, notes: 200, deals: 100, complaints: 100 }
+const PAGE_CHARS = { contacts: 250_000, notes: 450_000, deals: 150_000, complaints: 150_000 }
 
 const CONTACT = {
   name: { max: 200, required: true },
@@ -106,24 +109,30 @@ export function createApp({ pool, secret, appId, version, schemaVersion }) {
   route('GET', /^\/companies\/([^/]+)$/, async (req, res, who, [id]) => {
     const company = (await pool.query(`SELECT * FROM companies WHERE id = $1`, [idOf(id)])).rows[0]
     if (!company) throw new HttpError(404, 'That company is not in the CRM.')
-    const contacts = (await pool.query(`SELECT * FROM contacts WHERE company_id = $1 ORDER BY lower(name)`, [id])).rows
+    const contacts = (await pool.query(`SELECT * FROM contacts WHERE company_id = $1 ORDER BY lower(name), id LIMIT ${PAGE_ROWS.contacts}`, [id])).rows
     const notes = (
       await pool.query(
         `SELECT id, company_id, body, author_sub, author_name, created_at FROM (
            SELECT *, sum(length(body)) OVER (ORDER BY created_at DESC, id DESC) AS running
-             FROM notes WHERE company_id = $1 ORDER BY created_at DESC, id DESC LIMIT 200
+             FROM notes WHERE company_id = $1 ORDER BY created_at DESC, id DESC LIMIT ${PAGE_ROWS.notes}
          ) n WHERE running <= ${NOTES_CHARS} ORDER BY created_at DESC, id DESC`,
         [id],
       )
     ).rows
     const own = (createdBy) => mayDelete(who, createdBy)
-    send(res, 200, {
-      company: { ...company, mayDelete: own(company.created_by) },
+    const { rows: totals } = await pool.query(
+      `SELECT ${Object.keys(PAGE_ROWS).map((t) => `(SELECT count(*)::int FROM ${t} WHERE company_id = $1) AS ${t}`).join(', ')}`,
+      [id],
+    )
+    const parts = {
       contacts: contacts.map((c) => ({ ...c, mayDelete: own(c.created_by) })),
       notes: notes.map((n) => ({ ...n, mayDelete: own(n.author_sub) })),
-      deals: await dealsOfCompany(pool, id),
-      complaints: await complaintsOfCompany(pool, id),
-    })
+      deals: await dealsOfCompany(pool, id, PAGE_ROWS.deals),
+      complaints: await complaintsOfCompany(pool, id, PAGE_ROWS.complaints),
+    }
+    for (const part of Object.keys(parts)) parts[part] = fit(parts[part], PAGE_CHARS[part]).rows
+    // `totals` lets the window say how many of each it is not showing.
+    send(res, 200, { company: { ...company, mayDelete: own(company.created_by) }, ...parts, totals: totals[0] })
   })
 
   route('PATCH', /^\/companies\/([^/]+)$/, async (req, res, who, [id]) => {
@@ -146,11 +155,12 @@ export function createApp({ pool, secret, appId, version, schemaVersion }) {
     const row = (await pool.query(`SELECT created_by FROM companies WHERE id = $1`, [idOf(id)])).rows[0]
     if (!row) throw new HttpError(404, 'That company is not in the CRM.')
     if (!mayDelete(who, row.created_by)) throw new HttpError(403, 'Only whoever added a company, or an admin, can delete it.')
-    // Its deals and complaints stay, under the name it had on the way out.
+    // Its deals and complaints stay, under the name it had on the way out. That
+    // is a change to each, so an edit begun before it has to look again.
     await tx(pool, async (db) => {
       for (const table of ['deals', 'complaints']) {
         await db.query(
-          `UPDATE ${table} t SET customer = c.name FROM companies c WHERE c.id = t.company_id AND c.id = $1`,
+          `UPDATE ${table} t SET customer = c.name, version = t.version + 1, updated_at = now() FROM companies c WHERE c.id = t.company_id AND c.id = $1`,
           [id],
         )
       }

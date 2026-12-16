@@ -43,6 +43,18 @@ export function readJson(req) {
   })
 }
 
+/**
+ * As many rows, from the first, as fit in `chars` of JSON. The bridge refuses
+ * an answer over 1 MiB and then nothing shows at all, so a list is cut by what
+ * it weighs as sent -- escaping included -- and not only by a number of rows.
+ * `more` says that some were left out, for the window to say so too.
+ */
+export function fit(rows, chars) {
+  let size = 0
+  const n = rows.findIndex((r) => (size += JSON.stringify(r).length + 1) > chars)
+  return n < 0 ? { rows, more: false } : { rows: rows.slice(0, n), more: true }
+}
+
 /** A trimmed string field, or null when empty and optional. */
 export function text(body, field, { max, required = false, label = field }) {
   const v = body[field]
