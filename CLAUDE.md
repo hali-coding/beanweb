@@ -31,6 +31,10 @@ and `.github/workflows/packages.yml` builds `pkgs/` into an installable
 **packages** artifact when the packages or the format change. On main it also
 publishes those exact files to the test server's Coffee Shop catalogue
 (`/var/www/beanweb-pkgs`), so nothing in the store was copied there by hand.
+It also runs after each successful `proapps.yml`, through `workflow_run`: the
+repository's Actions policy lets only people and two bots start workflows, so
+**a `GITHUB_TOKEN` dispatch is refused**, and the workflow that made it stays
+green.
 Publishing a GitHub release runs `release.yml`, one matrix leg per edition.
 Both legs build `docker/Dockerfile`, where the `EDITION` build arg picks the
 web build, the packages and the final stage. Each leg runs `docker/smoke.sh`
