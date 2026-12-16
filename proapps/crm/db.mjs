@@ -91,3 +91,19 @@ export async function migrate(pool, dir = MIGRATIONS) {
     client.release()
   }
 }
+
+/** Run `fn` with a client inside a transaction. */
+export async function tx(pool, fn) {
+  const client = await pool.connect()
+  try {
+    await client.query('BEGIN')
+    const out = await fn(client)
+    await client.query('COMMIT')
+    return out
+  } catch (err) {
+    await client.query('ROLLBACK').catch(() => undefined)
+    throw err
+  } finally {
+    client.release()
+  }
+}

@@ -1186,6 +1186,15 @@ own in the Pro database. `docs/pro-apps.md` is the contract for writing one;
   submission never fires `submit` at all, so an `onsubmit` handler is dead code.
   The CRM's sheets shipped that way and were found only in a browser -- jsdom
   never runs a guest frame's script. Drive the browser.
+- **The Mini CRM's rules live in the service** (`deals.mjs`, `complaints.mjs`;
+  `records.mjs` is what the two share): stages, deadlines, the required reason
+  for a lost deal and the required resolution. The window fetches them from
+  `/options` and never carries a copy. An edit names the `version` it was based
+  on (409 if stale) and sends only the fields changed. The service has no user
+  list, so it remembers each identity it sees (`people`) as who work can be
+  assigned to. A complaint can be deleted by an admin only.
+- **A package must not poll `bw.api`.** Each call refreshes the session's
+  `last_seen`, so a timer would defeat `SESSION_IDLE_MINUTES`.
 - Each half tests where it lives: `tests/proapps.test.ts` and the two
   `coffeeshop-pro*` files (the second mocks `@/lib/edition` to be Pro),
   `proserver/test/apps.test.mjs`, `prodeployer/test/` (a fake appsd, and a real
