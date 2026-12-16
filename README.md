@@ -49,7 +49,8 @@ from a laptop as well as from a public host.
 
 ### Run it with Docker
 
-Every release is published as a public image:
+Every release is published as a public image, for amd64 and (after v0.1.1)
+arm64:
 
 ```bash
 docker run --rm -p 8080:8080 halicode/beanweb

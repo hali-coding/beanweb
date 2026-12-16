@@ -119,7 +119,8 @@ For a real office, put HTTPS in front of it and read
 
 - **Tags:** `latest` is the newest stable release. `X.Y.Z` is one exact
   release, and `X.Y` is the newest patch of a minor release. Built for
-  `linux/amd64`.
+  `linux/amd64` and `linux/arm64`; releases up to `0.1.1` are `linux/amd64`
+  only.
 - **Port:** `8080` (nginx), the only one published. PostgreSQL listens on
   the container's loopback only.
 - **User:** every process runs as the unprivileged `node` user, under tini.

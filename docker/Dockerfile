@@ -11,9 +11,9 @@
 #          two default local accounts (docker/entrypoint.sh)
 #
 # Built and pushed by .github/workflows/release.yml, one matrix leg per
-# edition. The build context is the repository root;
-# docker/Dockerfile.dockerignore (BuildKit's per-Dockerfile ignore file) keeps
-# the other images' trees out.
+# edition and architecture (amd64, arm64). The build context is the repository
+# root; docker/Dockerfile.dockerignore (BuildKit's per-Dockerfile ignore file)
+# keeps the other images' trees out.
 
 ARG EDITION=desktop
 
