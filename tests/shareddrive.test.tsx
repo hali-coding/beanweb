@@ -47,8 +47,10 @@ function server() {
   }
   const api = (by: string): SharedApi => ({
     read: async (since) => {
-      const hit = [...rows.values()].filter((n) => n.version > (since ?? 0))
-      return ok<SharedChanges>({ revision, nodes: hit.filter((n) => !n.gone), removed: hit.filter((n) => n.gone).map((n) => n.path) })
+      const complete = since === null || since > revision
+      const hit = [...rows.values()].filter((n) => n.version > (complete ? 0 : since!))
+      const removed = complete ? [] : hit.filter((n) => n.gone).map((n) => n.path)
+      return ok<SharedChanges>({ revision, complete, nodes: hit.filter((n) => !n.gone), removed })
     },
     write: async (path, content, version) => {
       const there = live(path)
@@ -181,7 +183,7 @@ describe('the drive', () => {
     srv.put('/restored.txt', 'text', 'r', 'Bea')
     const first = await srv.api('Ada').read(null)
     drive = sharedDrive(
-      { revision: 500, nodes: [{ path: '/lost.txt', kind: 'text', content: '', version: 500, by: 'Bea', modified: 1 }], removed: [] },
+      { revision: 500, nodes: [{ path: '/lost.txt', kind: 'text', content: '', version: 500, by: 'Bea', modified: 1 }], removed: [], complete: true },
       { api: srv.api('Ada'), writable: true, onFailure: () => {} },
     )
     act(() => setSharedDrive(drive))
@@ -329,9 +331,30 @@ describe('an editor on the shared drive', () => {
     await open()
     type('mine')
     save()
-    await waitFor(() => expect(alertText()).toContain('read but not change'))
+    await waitFor(() => expect(alertText()).toContain('which you cannot change'))
     await press('Save a Copy')
     await waitFor(() => expect($('.savepanel-dir')?.textContent).toBe('/boot/home/documents'))
+  })
+})
+
+describe('when the drive is taken away', () => {
+  it('clears the files, and keeps what an editor holds', async () => {
+    const api = srv.api('Ada')
+    await mount({ api })
+    render(<Desktop />)
+    act(() => void launchApp('styledit', { path: '/shared/Plans/q1.txt' }))
+    await waitFor(() => expect($<HTMLTextAreaElement>('.sedit-area')?.value).toBe('first'))
+    fireEvent.change($('.sedit-area')!, { target: { value: 'mine' } })
+    api.read = async () => ({ ok: false, status: 403, message: 'Your account has no shared drive.' })
+    await poll()
+    expect(fs().list('/shared')).toEqual([])
+    expect(fs().shared).toEqual({ writable: false, problem: 'Your account has no shared drive.' })
+    expect($<HTMLTextAreaElement>('.sedit-area')!.value).toBe('mine')
+    // Not into a /shared of the user's own.
+    fireEvent.keyDown($('.sedit-area')!, { key: 's', altKey: true })
+    await press('Save a Copy')
+    await waitFor(() => expect($('.savepanel-dir')?.textContent).toBe('/boot/home/documents'))
+    expect(fs().exists('/shared/Plans/q1.txt')).toBe(false)
   })
 })
 
@@ -383,6 +406,14 @@ describe('Tracker and the rest', () => {
     expect($$('.tracker-status').some((n) => n.textContent?.includes('read only'))).toBe(true)
     expect(fs().mkdir('/shared/x')).toBe(false)
     expect(fs().remove('/shared/Plans')).toBe(false)
+  })
+
+  it('offers to copy a folder whose name merely starts like the drive', async () => {
+    fs().mkdir('/share')
+    await mount()
+    tracker('/')
+    fireEvent.contextMenu($$('.tracker-table tbody tr').find((r) => r.querySelector('.tracker-cell-name')?.textContent === 'share')!)
+    expect(menuItem('Copy to Shared Drive')).toBeTruthy()
   })
 
   it('copies a folder across, both ways, and beside one of the same name', async () => {

@@ -51,7 +51,7 @@ export async function saveDocument(
   }
 
   if (!fs.writable(path)) {
-    const text = `"${name}" is on the shared drive, which you can read but not change.`
+    const text = `"${name}" is on the shared drive, which you cannot change.`
     if (!copies) {
       await showAlert('stop', app, text)
       return null

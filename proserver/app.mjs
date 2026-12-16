@@ -4,7 +4,7 @@ import { chooseProvider } from './auth/index.mjs'
 import * as store from './store.mjs'
 import { newGatewaySecret, readCatalogueManifest, signIdentity, slugFor, specFromManifest } from './apps.mjs'
 import { forward } from './gateway.mjs'
-import { MAX_SHARED_FILE, SHARED_ACCESS, sharedName, sharedPath } from './shared.mjs'
+import { MAX_SHARED_FILE, SHARED_ACCESS, sharedName, sharedPath, sharedText } from './shared.mjs'
 
 /**
  * Every route under `/api/pro`. `createApp` returns a plain request handler,
@@ -306,8 +306,7 @@ export function createApp({ config, pool, providers }) {
     const ctx = await shared(req, 'write')
     const path = sharedPath(queryOf(req).get('path'))
     const version = ifMatch(req, 15)
-    const content = (await readBody(req, MAX_SHARED_FILE)).toString('utf8')
-    if (content.includes('\0')) throw new HttpError(400, 'Only text can be kept on the shared drive.')
+    const content = sharedText(await readBody(req, MAX_SHARED_FILE))
     sendShared(res, await store.writeShared(pool, { path, content, ifMatch: version, user: ctx.user, quota: config.quota.sharedBytes }))
   })
 
@@ -320,7 +319,7 @@ export function createApp({ config, pool, providers }) {
   route('POST', /^\/shared\/rename$/, async (req, res) => {
     const ctx = await shared(req, 'write')
     const { path, name } = await readJson(req)
-    sendShared(res, await store.renameShared(pool, { path: sharedPath(path), name: sharedName(name), user: ctx.user }))
+    sendShared(res, await store.renameShared(pool, { path: sharedPath(path), name: sharedName(name), user: ctx.user, quota: config.quota.sharedBytes }))
   })
 
   route('DELETE', /^\/shared\/node$/, async (req, res) => {

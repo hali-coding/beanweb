@@ -78,7 +78,7 @@ describe('shared drive', needsDb, () => {
     const a = (await ada.write('/a.txt', 'a')).body.node
     await ada.write('/b.txt', 'b')
     const { revision } = await bea.all()
-    assert.deepEqual((await bea.since(revision)).body, { revision, nodes: [], removed: [] })
+    assert.deepEqual((await bea.since(revision)).body, { revision, complete: false, nodes: [], removed: [] })
     await ada.write('/c.txt', 'c')
     await ada.remove('/a.txt', a.version)
     const { body } = await bea.since(revision)
@@ -139,6 +139,8 @@ describe('shared drive', needsDb, () => {
       assert.equal((await ada.mkdir(path)).status, 400, JSON.stringify(path))
     }
     assert.equal((await ada.write('/bin', 'a\0b')).status, 400)
+    assert.equal((await ada.write('/latin1', Buffer.from([0x63, 0x61, 0x66, 0xe9]))).status, 400)
+    assert.equal((await ada.write('/bom.txt', '\ufeffhé')).body.node.content, '\ufeffhé')
     assert.equal((await ada.client.json('/api/pro/shared/file?path=/x', { method: 'PUT', body: 'x' })).status, 428)
   })
 
@@ -147,6 +149,29 @@ describe('shared drive', needsDb, () => {
     assert.equal((await bea.write('/more.txt', 'x'.repeat(6000))).status, 413)
     const v = (await ada.all()).nodes[0].version
     assert.equal((await bea.write('/big.txt', 'x'.repeat(18000), v)).status, 200, 'the old size is given back')
+  })
+
+  test('a longer folder name counts for everything in the folder', async () => {
+    await ada.mkdir('/F')
+    for (let i = 0; i < 30; i++) await ada.write(`/F/${i}`, 'x'.repeat(300))
+    assert.equal((await ada.rename('/F', 'L'.repeat(200))).status, 413)
+    assert.equal((await ada.all()).nodes.length, 31, 'and nothing has moved')
+    assert.equal((await ada.rename('/F', 'Fits')).status, 200)
+  })
+
+  test('sends everything to a desktop that missed a deletion since forgotten', async () => {
+    const { version } = (await ada.write('/gone.txt', 'x')).body.node
+    await ada.write('/kept.txt', 'x')
+    const { revision } = await bea.all()
+    await ada.remove('/gone.txt', version)
+    const after = (await bea.all()).revision
+    await app.pool.query(`UPDATE shared_nodes SET modified_at = now() - interval '30 days' WHERE deleted`)
+    await store.purgeShared(app.pool, 12)
+    const late = (await bea.since(revision)).body
+    assert.equal(late.complete, true)
+    assert.deepEqual(late.nodes.map((n) => n.path), ['/kept.txt'])
+    assert.equal((await bea.since(after)).body.complete, false, 'one that did hear is not')
+    assert.equal((await bea.since(after + 1000)).body.complete, true, 'a database put back from a backup')
   })
 
   test('reading is not writing, and a guest gets neither', async () => {

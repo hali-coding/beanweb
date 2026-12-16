@@ -207,7 +207,7 @@ export function Tracker({ windowId, args }: AppProps) {
   )
   const copyItem = useCallback(
     (node: FsNode | undefined): MenuItem | null => {
-      if (!shared || !node || node.kind === 'app' || node.path === SHARED_ROOT || SHARED_ROOT.startsWith(node.path)) return null
+      if (!shared || !node || node.kind === 'app' || node.path === SHARED_ROOT || node.path === '/') return null
       const back = useFs.getState().isShared(node.path)
       if (!back && !shared.writable) return null
       return { label: back ? 'Copy to My Documents' : 'Copy to Shared Drive', onSelect: () => void copyAcross(node.path) }

@@ -327,17 +327,24 @@ const sharedNode = (r) => ({
  * Everything on the drive, or with `since` only what has changed after that
  * revision, deletions included. One statement, so the revision handed out is
  * exactly the one the rows were read at.
+ *
+ * `complete` says it is everything, which it also is when `since` is from
+ * before a deletion that has been purged, or from a database since put back
+ * from a backup: what changed since then can no longer be told.
  */
 export async function readShared(pool, since = null) {
   const { rows } = await pool.query(
-    `SELECT d.revision, n.* FROM shared_drive d
-     LEFT JOIN shared_nodes n ON CASE WHEN $1::bigint IS NULL THEN NOT n.deleted ELSE n.version > $1 END
+    `SELECT d.revision, d.complete, n.* FROM (
+       SELECT revision, $1::bigint IS NULL OR $1 < purged OR $1 > revision AS complete FROM shared_drive
+     ) d
+     LEFT JOIN shared_nodes n ON CASE WHEN d.complete THEN NOT n.deleted ELSE n.version > $1 END
      ORDER BY n.path`,
     [since],
   )
   const nodes = rows.filter((r) => r.path !== null)
   return {
     revision: Number(rows[0].revision),
+    complete: rows[0].complete,
     nodes: nodes.filter((r) => !r.deleted).map(sharedNode),
     removed: nodes.filter((r) => r.deleted).map((r) => ({ path: r.path, version: Number(r.version) })),
   }
@@ -362,13 +369,18 @@ async function hasParent(c, path) {
   return parent === '' || (await liveShared(c, parent))?.kind === 'dir'
 }
 
-async function fitsShared(c, path, content, quota) {
+/** What the drive holds, as counted against the quota, leaving out `except`. */
+async function sharedBytes(c, except = '') {
   const { rows } = await c.query(
     `SELECT coalesce(sum(octet_length(path) + $2 + coalesce(octet_length(content), 0)), 0)::bigint AS bytes
        FROM shared_nodes WHERE NOT deleted AND path <> $1`,
-    [path, NODE_OVERHEAD],
+    [except, NODE_OVERHEAD],
   )
-  return Number(rows[0].bytes) + Buffer.byteLength(path) + NODE_OVERHEAD + Buffer.byteLength(content ?? '') <= quota
+  return Number(rows[0].bytes)
+}
+
+async function fitsShared(c, path, content, quota) {
+  return (await sharedBytes(c, path)) + Buffer.byteLength(path) + NODE_OVERHEAD + Buffer.byteLength(content ?? '') <= quota
 }
 
 const conflictWith = (row) => ({ conflict: { version: row ? Number(row.version) : 0, by: row?.modified_name ?? null } })
@@ -436,9 +448,11 @@ export function removeShared(pool, { path, seen, user }) {
 /**
  * Give a file or folder another name in the same place. Who last changed each
  * file, and when, goes with it: a new name is not an edit. Returns `{ ok }`,
- * `{ missing }`, `{ conflict }` when the name is taken, or `{ tooLong }`.
+ * `{ missing }`, `{ conflict }` when the name is taken, `{ tooLong }`, or
+ * `{ overQuota }`: paths count against the quota, and a folder's name is in
+ * the path of everything inside it. A shorter name is always allowed.
  */
-export function renameShared(pool, { path, name, user }) {
+export function renameShared(pool, { path, name, user, quota }) {
   return changeShared(pool, async (c, revision) => {
     const target = `${parentOf(path)}/${name}`
     if (!(await liveShared(c, path))) return { missing: true }
@@ -446,10 +460,12 @@ export function renameShared(pool, { path, name, user }) {
     const taken = await liveShared(c, target)
     if (taken) return conflictWith(taken)
     const { rows } = await c.query(
-      `SELECT max(octet_length(path)) - octet_length($1::text) + octet_length($2::text) AS longest FROM shared_nodes WHERE ${SUBTREE}`,
-      [path, target],
+      `SELECT max(octet_length(path)) AS longest, count(*)::int AS count FROM shared_nodes WHERE ${SUBTREE}`,
+      [path],
     )
-    if (rows[0].longest > 1024) return { tooLong: true }
+    const longer = Buffer.byteLength(target) - Buffer.byteLength(path)
+    if (rows[0].longest + longer > 1024) return { tooLong: true }
+    if (longer > 0 && (await sharedBytes(c)) + longer * rows[0].count > quota) return { overQuota: true }
     // Copied under the new names, then the old ones marked as gone: both
     // halves have to reach a desktop that is only asking what changed.
     await c.query(
@@ -470,13 +486,23 @@ export function renameShared(pool, { path, name, user }) {
   })
 }
 
-/** Forget deletions every open desktop has long since heard about. No session outlives `hours`. */
-export async function purgeShared(pool, hours) {
-  const { rowCount } = await pool.query(
-    `DELETE FROM shared_nodes WHERE deleted AND modified_at < now() - make_interval(hours => $1)`,
-    [Math.max(hours * 2, 24 * 7)],
-  )
-  return rowCount
+/**
+ * Forget deletions open desktops have long since heard about. One that has not
+ * -- a tab left hidden for a week, under a session since renewed in another --
+ * is sent everything when it next asks (`purged`, in readShared).
+ */
+export function purgeShared(pool, hours) {
+  return tx(pool, async (c) => {
+    await c.query('SELECT 1 FROM shared_drive FOR UPDATE')
+    const { rows } = await c.query(
+      `DELETE FROM shared_nodes WHERE deleted AND modified_at < now() - make_interval(hours => $1) RETURNING version`,
+      [Math.max(hours * 2, 24 * 7)],
+    )
+    if (rows.length) {
+      await c.query('UPDATE shared_drive SET purged = greatest(purged, $1)', [Math.max(...rows.map((r) => Number(r.version)))])
+    }
+    return rows.length
+  })
 }
 
 /* --- administration ------------------------------------------------------- */

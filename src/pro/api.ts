@@ -284,6 +284,8 @@ export interface SharedChanges {
   revision: number
   nodes: SharedNode[]
   removed: string[]
+  /** `nodes` is the whole drive, whatever was asked. */
+  complete: boolean
 }
 
 export type SharedAnswer<T> =
@@ -351,6 +353,7 @@ export const sharedApi = {
             revision: body.revision,
             nodes: body.nodes.flatMap((n) => parseSharedNode(n) ?? []),
             removed: body.removed.flatMap((r) => (isObj(r) && typeof r.path === 'string' ? [r.path] : [])),
+            complete: body.complete === true,
           }
         : null,
     ),

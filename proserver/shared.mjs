@@ -37,6 +37,25 @@ export function sharedPath(path) {
   return path
 }
 
+const utf8 = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true })
+
+/**
+ * A file's bytes as text. Anything that is not UTF-8 is refused rather than
+ * patched up: each bad byte would become three, and a body within the limit
+ * could be stored at three times it.
+ */
+export function sharedText(bytes) {
+  let text = null
+  try {
+    text = utf8.decode(bytes)
+  } catch {
+    /* not text */
+  }
+  // Postgres cannot store a NUL in text at all.
+  if (text === null || text.includes('\0')) throw new HttpError(400, 'Only text can be kept on the shared drive.')
+  return text
+}
+
 export const parentOf = (path) => path.slice(0, path.lastIndexOf('/'))
 
 /** The rungs of shared-drive access, lowest first. */

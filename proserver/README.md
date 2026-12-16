@@ -172,7 +172,7 @@ Every route is under `/api/pro`. Any request that is not a GET must carry an
 | `GET /state` | Every record the user has: `{ state: { key: { value, version } } }`. |
 | `PUT /state/:key`, `DELETE /state/:key` | Require `If-Match: <version last seen>` (0 for a new record). Returns 409 if another session wrote first and 413 if over quota. |
 | `GET` / `PUT` / `DELETE /payloads/:id` | A package's files. |
-| `GET /shared[?since=<revision>]` | The shared drive: `{ revision, nodes, removed }`, or only what changed after a revision. With `since` it does not count as the session being used, because desktops ask on a timer. |
+| `GET /shared[?since=<revision>]` | The shared drive: `{ revision, complete, nodes, removed }`, or only what changed after a revision. `complete: true` means `nodes` is everything, which is also the answer to a revision too old to say what changed since. With `since` it does not count as the session being used, because desktops ask on a timer. |
 | `PUT /shared/file?path=`, `DELETE /shared/node?path=` | Require `If-Match`: for a file, the version it was based on (0 for a new one); for a deletion, the newest version seen in there. 409 with `{ conflict: { version, by } }` if someone else got there first. |
 | `POST /shared/folder` `{path}`, `POST /shared/rename` `{path, name}` | 409 if the name is taken. |
 | `GET /apps` | `{ apps: [{ id, status, version, desiredVersion, previousVersion, detail? }] }`: every app service; `detail` (the last failure) for admins only. |

@@ -8,7 +8,10 @@
 -- after the last revision I saw" can never skip one still being committed.
 CREATE TABLE shared_drive (
   id        boolean PRIMARY KEY DEFAULT true CHECK (id),
-  revision  bigint NOT NULL DEFAULT 0
+  revision  bigint NOT NULL DEFAULT 0,
+  -- The newest deletion forgotten. Whoever last looked before it has to be
+  -- sent everything again, or would never hear what went.
+  purged    bigint NOT NULL DEFAULT 0
 );
 INSERT INTO shared_drive DEFAULT VALUES;
 

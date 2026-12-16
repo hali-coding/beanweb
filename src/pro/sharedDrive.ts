@@ -39,6 +39,7 @@ export function sharedDrive(
   let held = new Map(first.nodes.map((n) => [n.path, n]))
   let cursor = first.revision
   let trouble: string | null = null
+  let mayWrite = writable
   /** The session or the permission is gone, and asking again will not help. */
   let over = false
   let pending = 0
@@ -62,19 +63,28 @@ export function sharedDrive(
 
   async function refresh(): Promise<void> {
     if (over) return
-    let answer = await api.read(cursor)
-    // An older revision than we have seen is a database put back from a backup.
-    const restored = answer.ok && answer.value.revision < cursor
-    if (restored) answer = await api.read(null)
+    const answer = await api.read(cursor)
     if (!answer.ok) {
       over = answer.status === 401 || answer.status === 403
-      if (setTrouble(over ? answer.message : 'Not connected to the server')) emit()
+      // Permission withdrawn: the files go. The mount itself stays, read-only
+      // and empty, because an editor may still have one of them open -- its
+      // save then offers a copy, where with no mount it would quietly write a
+      // `/shared` of the user's own. A session that has merely ended leaves
+      // them, as it does the rest of the desktop, until the login screen.
+      const withdrawn = answer.status === 403
+      if (withdrawn) {
+        held = new Map()
+        mayWrite = false
+      }
+      if (setTrouble(over ? answer.message : 'Not connected to the server') || withdrawn) emit()
       return
     }
-    const { revision, nodes, removed } = answer.value
-    if (restored) held = new Map()
+    const { revision, nodes, removed, complete } = answer.value
+    // Everything rather than what changed: the server could not tell us all of
+    // that any more, so what it does not name is gone.
+    if (complete) held = new Map()
     for (const path of removed) held.delete(path)
-    let changed = restored || removed.length > 0
+    let changed = complete || removed.length > 0
     for (const node of nodes) {
       // Our own writes come back too, and are no news.
       if (held.get(node.path)?.version === node.version) continue
@@ -108,7 +118,9 @@ export function sharedDrive(
   }
 
   return {
-    writable,
+    get writable() {
+      return mayWrite
+    },
     problem: () => trouble,
     nodes: () => held.values(),
     subscribe: (fn) => {
