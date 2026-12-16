@@ -9,8 +9,8 @@ database. The package talks to it through `bw.api`. The Pro server's gateway
 checks who is asking before anything reaches the service.
 
 `pkgs/crm/` (the package) and `proapps/crm/` (the service) are the worked
-example, the *Mini CRM*: companies, contacts and a notes timeline signed by
-whoever wrote each note. Copy them.
+example, the *Mini CRM*: a sales pipeline, customer complaints, and the
+companies, contacts and notes behind both. Copy them.
 
 ```text
 package (sandboxed iframe) ── bw.api ──▶ BeanWeb host ── fetch ──▶ /api/pro/apps/<id>/<path>
@@ -111,6 +111,39 @@ this app (`apps` is `*` or names the id). It forwards only `Content-Type`,
 `Authorization` never reach the service. Answers come back with `nosniff`,
 `no-store` and a `sandbox` CSP, so HTML or SVG a service returns never runs
 on BeanWeb's origin, even if someone opens the gateway URL directly. A request times out after 15 seconds.
+
+### What the Mini CRM shows
+
+It is small enough to read in one sitting, and it meets most of what an app
+shared by an office runs into:
+
+- **Assigning work to a colleague.** A service is told who is asking and
+  nothing about anyone else: there is no user list to fetch. The CRM remembers
+  each person the first time they open it (`people`, `rememberPerson` in
+  `records.mjs`), and those are who a deal can be given to.
+- **Two people editing one thing.** Every deal and complaint has a `version`.
+  An edit names the one it was based on and gets a 409 if that has moved on.
+  The window sends only the fields that were changed, so saving again puts
+  your edit on top of theirs rather than undoing it.
+- **Rules the service holds, not the window.** A deal is not lost without a
+  reason, a complaint is not resolved without saying what was done, and only
+  the steps in `NEXT` (`complaints.mjs`) are possible. The window asks
+  `GET /options` for the choices rather than carrying a copy of them.
+- **Answers that fit.** The bridge refuses anything over 1 MiB, so a timeline
+  is cut off by how much text it holds, not only by a number of rows.
+- **No polling.** Every call through the gateway counts as the user being
+  active. A window that refreshed itself on a timer would keep a session
+  alive that the server means to end when nobody is there.
+
+**The pipeline** runs *Incoming → Qualified → Proposal → Negotiation*, then
+*Won* or *Lost*. Each stage has its own chance of ending in a sale, which
+gives the expected total, and its own number of days a deal may sit with
+nothing happening before it is flagged. **Complaints** run *New →
+Acknowledged → Investigating* (or *Waiting on customer*) *→ Resolved →
+Closed*, with a deadline to acknowledge and another to resolve, both set by
+the priority. To change any of these, edit `STAGES` in `deals.mjs`, or `NEXT`
+and `PRIORITIES` in `complaints.mjs`. A new stage or status also needs a
+migration, because the database checks them too.
 
 ## The database
 

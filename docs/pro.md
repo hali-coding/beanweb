@@ -275,7 +275,9 @@ For an app the whole office shares, such as a CRM or a stock list, write a
 container image the Pro server runs, with its own schema in the Pro database.
 The package reaches its service through the server, signed in as the person
 using it. An admin deploys, updates and rolls back the service from Coffee
-Shop's *Service* menu. `pkgs/crm/` with `proapps/crm/` is a working example.
+Shop's *Service* menu. `pkgs/crm/` with `proapps/crm/` is a working example:
+a CRM with a sales pipeline, customer complaints with deadlines, companies and
+contacts.
 Deploying needs the `apps` profile on the server (deploy/README.md).
 
 ## Not built yet

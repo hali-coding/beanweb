@@ -2,14 +2,14 @@
   "format": 1,
   "id": "com.beanweb.crm",
   "name": "Mini CRM",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "kind": "sandboxed",
   "entry": "main.js",
   "publisher": "BeanWeb",
-  "summary": "Companies, contacts and notes, shared by everyone in your organisation.",
-  "description": "The sample BeanWeb Pro app. Keep a list of the companies you work with, who to talk to at each, and a timeline of notes signed with the name of whoever wrote them.\n\nIts data lives on your organisation's BeanWeb server, not in your desktop: an administrator deploys its service once, from this window, and then anyone allowed the app can install it.",
+  "summary": "Your sales pipeline, customer complaints and contacts, shared by everyone in your organisation.",
+  "description": "The sample BeanWeb Pro app. Take a lead from the moment it comes in to won or lost, with what it is worth, who owns it and what happens next. Log customer complaints, see which are running late, and record how each was put right. Behind both, the companies you work with, who to talk to at each, and notes signed by whoever wrote them.\n\nIts data lives on your organisation's BeanWeb server, not in your desktop: an administrator deploys its service once, from this window, and then anyone allowed the app can install it.",
   "icon": "icon.svg",
-  "window": { "defaultW": 720, "defaultH": 480, "minW": 520, "minH": 340 },
+  "window": { "defaultW": 960, "defaultH": 600, "minW": 520, "minH": 340 },
   "permissions": ["backend"],
   "editions": ["pro"],
   "backend": {
@@ -17,6 +17,6 @@
     "port": 8080,
     "database": true,
     "health": "/health",
-    "schemaVersion": 2
+    "schemaVersion": 4
   }
 }

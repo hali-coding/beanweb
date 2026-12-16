@@ -1,84 +1,50 @@
+import { tx } from './db.mjs'
+import { HttpError, fit, idOf, likePattern, queryText, readJson, send, text } from './http.mjs'
 import { IDENTITY_HEADER, verifyIdentity } from './identity.mjs'
+import { mayDelete, rememberPerson } from './records.mjs'
+import { LOST_REASONS, SOURCES, STAGES, dealCounts, dealRoutes, dealsOfCompany } from './deals.mjs'
+import {
+  CATEGORIES, CHANNELS, PRIORITIES, STATUSES, complaintCounts, complaintRoutes, complaintsOfCompany,
+} from './complaints.mjs'
 
 /**
- * Mini CRM's routes: companies, their contacts, and notes on them. The sample
- * BeanWeb Pro app (docs/pro-apps.md) -- small on purpose, so what it shows is
- * the shape every company app has:
+ * Mini CRM's routes: companies, their contacts, and notes on them here, the
+ * sales pipeline in deals.mjs and customer complaints in complaints.mjs. The
+ * sample BeanWeb Pro app (docs/pro-apps.md), so what it shows is the shape
+ * every company app has:
  *
  *  - every route but `/health` starts by verifying the gateway's identity,
  *    and answers 401 without one;
  *  - the data is shared by the whole organisation, and *who did what* comes
  *    from that identity, never from the request body;
- *  - deleting is for whoever created the thing, or an admin.
+ *  - deleting is for whoever created the thing, or an admin (a complaint: an
+ *    admin only);
+ *  - two people may have the same deal open, so an edit names the version it
+ *    was based on and a stale one is refused (409).
  *
  * Plain `node:http` and `pg`, the same choice proserver/ and coffeeshop/ made.
  */
 
-const MAX_BODY = 64 * 1024
+/** Notes go out newest first until this much text; the bridge refuses an answer over 1 MiB. */
+const NOTES_CHARS = 300_000
+/** How many of each a company's page reads, and its share of an answer under 1 MiB. */
+const PAGE_ROWS = { contacts: 1000, notes: 200, deals: 100, complaints: 100 }
+const PAGE_CHARS = { contacts: 250_000, notes: 450_000, deals: 150_000, complaints: 150_000 }
 
-class HttpError extends Error {
-  constructor(status, message) {
-    super(message)
-    this.status = status
+const CONTACT = {
+  name: { max: 200, required: true },
+  title: { max: 200 },
+  email: { max: 320 },
+  phone: { max: 50 },
+}
+
+const decodeSegment = (s) => {
+  try {
+    return decodeURIComponent(s)
+  } catch {
+    throw new HttpError(400, 'Not a path.')
   }
 }
-
-function send(res, status, body) {
-  const payload = JSON.stringify(body)
-  res.writeHead(status, {
-    'Content-Type': 'application/json; charset=utf-8',
-    'Content-Length': Buffer.byteLength(payload),
-    'Cache-Control': 'no-store',
-  })
-  res.end(payload)
-}
-
-function readJson(req) {
-  return new Promise((resolve, reject) => {
-    const chunks = []
-    let size = 0
-    req.on('data', (c) => {
-      size += c.length
-      if (size > MAX_BODY) {
-        reject(new HttpError(413, 'That is too much to send at once.'))
-        req.destroy()
-        return
-      }
-      chunks.push(c)
-    })
-    req.on('end', () => {
-      if (!size) return resolve({})
-      try {
-        const v = JSON.parse(Buffer.concat(chunks).toString('utf8'))
-        if (!v || typeof v !== 'object' || Array.isArray(v)) throw new Error()
-        resolve(v)
-      } catch {
-        reject(new HttpError(400, 'Expected a JSON object.'))
-      }
-    })
-    req.on('error', reject)
-  })
-}
-
-/** A trimmed string field, or null when empty and optional. */
-function text(body, field, { max, required = false }) {
-  const v = body[field]
-  if (v === undefined || v === null || (typeof v === 'string' && !v.trim())) {
-    if (required) throw new HttpError(400, `${field} is required.`)
-    return null
-  }
-  if (typeof v !== 'string') throw new HttpError(400, `${field} must be text.`)
-  const t = v.trim()
-  if (t.length > max) throw new HttpError(400, `${field} is longer than ${max} characters.`)
-  return t
-}
-
-const idOf = (s) => {
-  if (!/^\d{1,18}$/.test(s)) throw new HttpError(404, 'Not found.')
-  return s
-}
-
-const mayDelete = (who, createdBy) => who.admin || who.sub === createdBy
 
 export function createApp({ pool, secret, appId, version, schemaVersion }) {
   const routes = []
@@ -89,19 +55,44 @@ export function createApp({ pool, secret, appId, version, schemaVersion }) {
     send(res, 200, { ok: true, version, schemaVersion })
   })
 
-  route('GET', /^\/me$/, async (req, res, who) => send(res, 200, who))
+  route('GET', /^\/me$/, async (req, res, who) => {
+    await rememberPerson(pool, who)
+    send(res, 200, who)
+  })
+
+  // What the window's menus offer. The service owns the lists, so a package
+  // one version behind still shows the choices this one accepts.
+  route('GET', /^\/options$/, async (req, res) =>
+    send(res, 200, {
+      stages: STAGES,
+      sources: SOURCES,
+      lostReasons: LOST_REASONS,
+      statuses: STATUSES,
+      priorities: PRIORITIES,
+      categories: CATEGORIES,
+      channels: CHANNELS,
+    }),
+  )
+
+  route('GET', /^\/people$/, async (req, res) => {
+    const { rows } = await pool.query('SELECT sub, display_name FROM people ORDER BY lower(display_name), sub LIMIT 1000')
+    send(res, 200, { people: rows })
+  })
+
+  route('GET', /^\/summary$/, async (req, res) =>
+    send(res, 200, { deals: await dealCounts(pool), complaints: await complaintCounts(pool) }),
+  )
 
   route('GET', /^\/companies$/, async (req, res) => {
-    const q = new URL(req.url, 'http://x').searchParams.get('q')?.trim().slice(0, 100) ?? ''
     const { rows } = await pool.query(
       `SELECT c.id, c.name, c.website, c.created_at,
               (SELECT count(*)::int FROM contacts WHERE company_id = c.id) AS contacts,
               (SELECT max(created_at) FROM notes WHERE company_id = c.id) AS last_note
          FROM companies c
-        WHERE $1 = '' OR c.name ILIKE '%' || $1 || '%'
+        WHERE c.name ILIKE $1
         ORDER BY lower(c.name)
         LIMIT 500`,
-      [q],
+      [likePattern(queryText(req))],
     )
     send(res, 200, { companies: rows })
   })
@@ -118,16 +109,30 @@ export function createApp({ pool, secret, appId, version, schemaVersion }) {
   route('GET', /^\/companies\/([^/]+)$/, async (req, res, who, [id]) => {
     const company = (await pool.query(`SELECT * FROM companies WHERE id = $1`, [idOf(id)])).rows[0]
     if (!company) throw new HttpError(404, 'That company is not in the CRM.')
-    const contacts = (await pool.query(`SELECT * FROM contacts WHERE company_id = $1 ORDER BY lower(name)`, [id])).rows
+    const contacts = (await pool.query(`SELECT * FROM contacts WHERE company_id = $1 ORDER BY lower(name), id LIMIT ${PAGE_ROWS.contacts}`, [id])).rows
     const notes = (
-      await pool.query(`SELECT * FROM notes WHERE company_id = $1 ORDER BY created_at DESC, id DESC LIMIT 200`, [id])
+      await pool.query(
+        `SELECT id, company_id, body, author_sub, author_name, created_at FROM (
+           SELECT *, sum(length(body)) OVER (ORDER BY created_at DESC, id DESC) AS running
+             FROM notes WHERE company_id = $1 ORDER BY created_at DESC, id DESC LIMIT ${PAGE_ROWS.notes}
+         ) n WHERE running <= ${NOTES_CHARS} ORDER BY created_at DESC, id DESC`,
+        [id],
+      )
     ).rows
     const own = (createdBy) => mayDelete(who, createdBy)
-    send(res, 200, {
-      company: { ...company, mayDelete: own(company.created_by) },
+    const { rows: totals } = await pool.query(
+      `SELECT ${Object.keys(PAGE_ROWS).map((t) => `(SELECT count(*)::int FROM ${t} WHERE company_id = $1) AS ${t}`).join(', ')}`,
+      [id],
+    )
+    const parts = {
       contacts: contacts.map((c) => ({ ...c, mayDelete: own(c.created_by) })),
       notes: notes.map((n) => ({ ...n, mayDelete: own(n.author_sub) })),
-    })
+      deals: await dealsOfCompany(pool, id, PAGE_ROWS.deals),
+      complaints: await complaintsOfCompany(pool, id, PAGE_ROWS.complaints),
+    }
+    for (const part of Object.keys(parts)) parts[part] = fit(parts[part], PAGE_CHARS[part]).rows
+    // `totals` lets the window say how many of each it is not showing.
+    send(res, 200, { company: { ...company, mayDelete: own(company.created_by) }, ...parts, totals: totals[0] })
   })
 
   route('PATCH', /^\/companies\/([^/]+)$/, async (req, res, who, [id]) => {
@@ -135,7 +140,12 @@ export function createApp({ pool, secret, appId, version, schemaVersion }) {
     const { rows } = await pool.query(
       `UPDATE companies SET name = COALESCE($2, name), website = CASE WHEN $3 THEN $4 ELSE website END, updated_at = now()
         WHERE id = $1 RETURNING *`,
-      [idOf(id), text(body, 'name', { max: 200 }), 'website' in body, text(body, 'website', { max: 500 })],
+      [
+        idOf(id),
+        'name' in body ? text(body, 'name', { max: 200, required: true }) : null,
+        'website' in body,
+        text(body, 'website', { max: 500 }),
+      ],
     )
     if (!rows[0]) throw new HttpError(404, 'That company is not in the CRM.')
     send(res, 200, { company: rows[0] })
@@ -145,7 +155,17 @@ export function createApp({ pool, secret, appId, version, schemaVersion }) {
     const row = (await pool.query(`SELECT created_by FROM companies WHERE id = $1`, [idOf(id)])).rows[0]
     if (!row) throw new HttpError(404, 'That company is not in the CRM.')
     if (!mayDelete(who, row.created_by)) throw new HttpError(403, 'Only whoever added a company, or an admin, can delete it.')
-    await pool.query(`DELETE FROM companies WHERE id = $1`, [id])
+    // Its deals and complaints stay, under the name it had on the way out. That
+    // is a change to each, so an edit begun before it has to look again.
+    await tx(pool, async (db) => {
+      for (const table of ['deals', 'complaints']) {
+        await db.query(
+          `UPDATE ${table} t SET customer = c.name, version = t.version + 1, updated_at = now() FROM companies c WHERE c.id = t.company_id AND c.id = $1`,
+          [id],
+        )
+      }
+      await db.query(`DELETE FROM companies WHERE id = $1`, [id])
+    })
     send(res, 200, { ok: true })
   })
 
@@ -154,17 +174,22 @@ export function createApp({ pool, secret, appId, version, schemaVersion }) {
     const { rows } = await pool.query(
       `INSERT INTO contacts (company_id, name, title, email, phone, created_by)
        SELECT id, $2, $3, $4, $5, $6 FROM companies WHERE id = $1 RETURNING *`,
-      [
-        idOf(id),
-        text(body, 'name', { max: 200, required: true }),
-        text(body, 'title', { max: 200 }),
-        text(body, 'email', { max: 320 }),
-        text(body, 'phone', { max: 50 }),
-        who.sub,
-      ],
+      [idOf(id), ...Object.entries(CONTACT).map(([field, rule]) => text(body, field, rule)), who.sub],
     )
     if (!rows[0]) throw new HttpError(404, 'That company is not in the CRM.')
     send(res, 201, { contact: rows[0] })
+  })
+
+  route('PATCH', /^\/contacts\/([^/]+)$/, async (req, res, who, [id]) => {
+    const body = await readJson(req)
+    const fields = Object.keys(CONTACT).filter((f) => f in body)
+    if (!fields.length) throw new HttpError(400, 'There is nothing to change.')
+    const { rows } = await pool.query(
+      `UPDATE contacts SET ${fields.map((f, i) => `${f} = $${i + 2}`).join(', ')} WHERE id = $1 RETURNING *`,
+      [idOf(id), ...fields.map((f) => text(body, f, CONTACT[f]))],
+    )
+    if (!rows[0]) throw new HttpError(404, 'That contact is not in the CRM.')
+    send(res, 200, { contact: rows[0] })
   })
 
   route('DELETE', /^\/contacts\/([^/]+)$/, async (req, res, who, [id]) => {
@@ -194,6 +219,9 @@ export function createApp({ pool, secret, appId, version, schemaVersion }) {
     send(res, 200, { ok: true })
   })
 
+  dealRoutes(route, pool)
+  complaintRoutes(route, pool)
+
   return async function handle(req, res) {
     const path = new URL(req.url, 'http://x').pathname
     try {
@@ -207,7 +235,7 @@ export function createApp({ pool, secret, appId, version, schemaVersion }) {
         if (!m) continue
         allowed = true
         if (r.method !== req.method) continue
-        await r.handler(req, res, who, m.slice(1).map(decodeURIComponent))
+        await r.handler(req, res, who, m.slice(1).map(decodeSegment))
         return
       }
       throw new HttpError(allowed ? 405 : 404, allowed ? 'Method not allowed.' : 'Not found.')
