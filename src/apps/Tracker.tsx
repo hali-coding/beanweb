@@ -1,13 +1,14 @@
-import { useCallback, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { MenuBar, useContextMenu } from '@/widgets/Menu'
 import type { MenuDef, MenuItem } from '@/widgets/Menu'
 import { ScrollView } from '@/widgets/controls'
-import { FolderIcon, TextFileIcon, AppIcon, TrackerIcon } from '@/lib/icons'
+import { FolderIcon, TextFileIcon, AppIcon, SharedDriveIcon, TrackerIcon } from '@/lib/icons'
 import type { FsNode } from '@/store/fs'
 import { basename, dirname, joinPath, useFs } from '@/store/fs'
 import { useDesktop } from '@/store/desktop'
 import { useSettings } from '@/store/settings'
-import { exportNode, importFiles, importFromHost } from '@/lib/transfer'
+import { copyNode, exportNode, importFiles, importFromHost } from '@/lib/transfer'
+import { SHARED_ROOT } from '@/lib/sharedDrive'
 import { pinMenuItem } from '@/lib/pins'
 import { startupMenuItem } from '@/lib/startup'
 import { appForFile, getApp, launchApp, registerApp, useApps } from './registry'
@@ -15,6 +16,7 @@ import type { AppProps } from './registry'
 import './tracker.css'
 
 function iconFor(node: FsNode, size: number) {
+  if (node.path === SHARED_ROOT && useFs.getState().shared) return <SharedDriveIcon size={size} />
   if (node.kind === 'dir') return <FolderIcon size={size} />
   if (node.kind === 'app') {
     const Icon = (node.appId && getApp(node.appId)?.icon) || AppIcon
@@ -22,6 +24,8 @@ function iconFor(node: FsNode, size: number) {
   }
   return <TextFileIcon size={size} />
 }
+
+const DOCUMENTS = '/boot/home/documents'
 
 function formatDate(ms: number) {
   return new Date(ms).toLocaleString(undefined, {
@@ -39,6 +43,53 @@ function sizeOf(node: FsNode) {
   return bytes < 1024 ? `${bytes} bytes` : `${(bytes / 1024).toFixed(1)} KiB`
 }
 
+/** One icon. Not a button while its name is a text field: a button's Space and Return would take the keys. */
+function TrackerIconItem({ renaming, ...props }: { renaming: boolean } & React.HTMLAttributes<HTMLElement>) {
+  return renaming ? <div className="tracker-icon" {...props} /> : <button type="button" className="tracker-icon" {...props} />
+}
+
+/**
+ * A name being changed, in the place the name was. The text starts selected up
+ * to the extension, so typing replaces the name and keeps the type. Return or
+ * clicking away takes it; Escape does not.
+ */
+function RenameField({ name, onDone }: { name: string; onDone: (name: string | null) => void }) {
+  const ref = useRef<HTMLInputElement>(null)
+  // Taking the field away blurs it, which must not answer a second time.
+  const done = useRef(false)
+  const finish = (value: string | null) => {
+    if (done.current) return
+    done.current = true
+    onDone(value)
+  }
+  useEffect(() => {
+    const el = ref.current
+    if (!el) return
+    el.focus()
+    const dot = name.lastIndexOf('.')
+    el.setSelectionRange(0, dot > 0 ? dot : name.length)
+  }, [name])
+  return (
+    <input
+      ref={ref}
+      className="tracker-rename"
+      defaultValue={name}
+      spellCheck={false}
+      autoComplete="off"
+      aria-label="New name"
+      onClick={(e) => e.stopPropagation()}
+      onDoubleClick={(e) => e.stopPropagation()}
+      onContextMenu={(e) => e.stopPropagation()}
+      onKeyDown={(e) => {
+        e.stopPropagation()
+        if (e.key === 'Enter') finish(e.currentTarget.value)
+        if (e.key === 'Escape') finish(null)
+      }}
+      onBlur={(e) => finish(e.currentTarget.value)}
+    />
+  )
+}
+
 export function Tracker({ windowId, args }: AppProps) {
   const [path, setPath] = useState(args?.path ?? '/boot/home')
   // A view over the setting, never a copy of it: the choice outlives the
@@ -46,6 +97,9 @@ export function Tracker({ windowId, args }: AppProps) {
   const mode = useSettings((s) => s.trackerView)
   const setMode = useSettings((s) => s.setTrackerView)
   const [selected, setSelected] = useState<string | null>(null)
+  const [renaming, setRenaming] = useState<string | null>(null)
+  // What the last copy did, since it lands somewhere this window does not show.
+  const [copied, setCopied] = useState<string | null>(null)
   const [dropping, setDropping] = useState(false)
   const context = useContextMenu()
 
@@ -61,6 +115,11 @@ export function Tracker({ windowId, args }: AppProps) {
   const nodes = useFs((s) => s.nodes)
   const mkdir = useFs((s) => s.mkdir)
   const remove = useFs((s) => s.remove)
+  const rename = useFs((s) => s.rename)
+  // The organisation's drive, when there is one, and what may be done here.
+  const shared = useFs((s) => s.shared)
+  const here = useFs((s) => s.isShared(path))
+  const canWrite = useFs((s) => s.writable(path))
   const listOf = useFs((s) => s.list)
 
   // An application stub whose app is not registered is left out of the
@@ -76,6 +135,7 @@ export function Tracker({ windowId, args }: AppProps) {
     (next: string) => {
       setPath(next)
       setSelected(null)
+      setCopied(null)
       setTitle(windowId, basename(next) === '/' ? 'Disk' : basename(next))
     },
     [setTitle, windowId],
@@ -113,6 +173,48 @@ export function Tracker({ windowId, args }: AppProps) {
    * the *previous* selection when it ran -- the state has not committed yet.
    * Passing the path is what makes both routes act on the same file.
    */
+  // The drive itself is a fixture: what is in it can go, or be renamed.
+  const changeable = useCallback(
+    (target: string) => target !== '/' && !(shared && target === SHARED_ROOT) && useFs.getState().writable(target),
+    [shared],
+  )
+
+  const finishRename = useCallback(
+    async (target: string, name: string | null) => {
+      setRenaming(null)
+      const next = name?.trim()
+      if (!next || next === basename(target)) return
+      if (next === '.' || next === '..' || next.includes('/')) {
+        await showAlert('stop', 'Tracker', `"${next}" cannot be used as a name.`)
+      } else if (rename(target, next)) {
+        setSelected(joinPath(dirname(target), next))
+      } else {
+        await showAlert('stop', 'Tracker', `There is already a "${next}" here.`)
+      }
+    },
+    [rename, showAlert],
+  )
+
+  /** Copy to the other disk: to the drive's top from here, or back home. */
+  const copyAcross = useCallback(
+    async (target: string) => {
+      const to = useFs.getState().isShared(target) ? DOCUMENTS : SHARED_ROOT
+      if (to === DOCUMENTS && !useFs.getState().exists(DOCUMENTS)) mkdir(DOCUMENTS)
+      const copy = await copyNode(target, to)
+      setCopied(copy && `copied to ${copy}`)
+    },
+    [mkdir],
+  )
+  const copyItem = useCallback(
+    (node: FsNode | undefined): MenuItem | null => {
+      if (!shared || !node || node.kind === 'app' || node.path === SHARED_ROOT || SHARED_ROOT.startsWith(node.path)) return null
+      const back = useFs.getState().isShared(node.path)
+      if (!back && !shared.writable) return null
+      return { label: back ? 'Copy to My Documents' : 'Copy to Shared Drive', onSelect: () => void copyAcross(node.path) }
+    },
+    [copyAcross, shared],
+  )
+
   const trashNode = useCallback(
     async (target: string) => {
       const node = nodes[target]
@@ -120,7 +222,9 @@ export function Tracker({ windowId, args }: AppProps) {
       const answer = await showAlert(
         'warn',
         'Tracker',
-        `Delete "${node.name}"?\nThis cannot be undone.`,
+        useFs.getState().isShared(target)
+          ? `Delete "${node.name}" for everyone?\nIt is on the shared drive. This cannot be undone.`
+          : `Delete "${node.name}"?\nThis cannot be undone.`,
         ['Cancel', 'Delete'],
         1,
       )
@@ -163,6 +267,9 @@ export function Tracker({ windowId, args }: AppProps) {
   )
 
   const atRoot = path === '/'
+  // Someone else may delete or rename the folder this window is looking at.
+  const gone = !nodes[path]
+  const readOnly = !canWrite || gone
   const exportable = Boolean(selected && nodes[selected]?.kind === 'text')
 
   // Right-click menus. Both are built from the same callbacks the menu bar
@@ -189,17 +296,19 @@ export function Tracker({ windowId, args }: AppProps) {
         ...(node.kind === 'text'
           ? [{ label: 'Export…', onSelect: () => exportNode(node.path) }]
           : []),
+        ...(copyItem(node) ? [copyItem(node)!] : []),
         { separator: true },
-        { label: 'Move to Trash', onSelect: () => void trashNode(node.path) },
+        { label: 'Rename…', disabled: !changeable(node.path), onSelect: () => setRenaming(node.path) },
+        { label: 'Move to Trash', disabled: !changeable(node.path), onSelect: () => void trashNode(node.path) },
       ]
     },
-    [openNode, trashNode],
+    [changeable, copyItem, openNode, trashNode],
   )
 
   const backgroundMenu: MenuItem[] = useMemo(
     () => [
-      { label: 'New folder', shortcut: 'Alt+N', onSelect: newFolder },
-      { label: 'Import…', onSelect: () => void importFromHost(path) },
+      { label: 'New folder', shortcut: 'Alt+N', disabled: readOnly, onSelect: newFolder },
+      { label: 'Import…', disabled: readOnly, onSelect: () => void importFromHost(path) },
       { separator: true },
       { label: 'Open Terminal here', onSelect: () => launchApp('terminal', { cwd: path }) },
       { label: 'Parent folder', disabled: atRoot, onSelect: () => navigate(dirname(path)) },
@@ -207,7 +316,7 @@ export function Tracker({ windowId, args }: AppProps) {
       { label: 'Icon view', checked: mode === 'icon', onSelect: () => setMode('icon') },
       { label: 'List view', checked: mode === 'list', onSelect: () => setMode('list') },
     ],
-    [atRoot, mode, navigate, newFolder, path, setMode],
+    [atRoot, mode, navigate, newFolder, path, readOnly, setMode],
   )
 
   // Right-clicking an item selects it first: every item action reads
@@ -226,7 +335,7 @@ export function Tracker({ windowId, args }: AppProps) {
       {
         title: 'File',
         items: [
-          { label: 'New folder', shortcut: 'Alt+N', onSelect: newFolder },
+          { label: 'New folder', shortcut: 'Alt+N', disabled: readOnly, onSelect: newFolder },
           { separator: true },
           {
             label: 'Open',
@@ -234,17 +343,23 @@ export function Tracker({ windowId, args }: AppProps) {
             onSelect: () => selected && nodes[selected] && openNode(nodes[selected]),
           },
           {
+            label: 'Rename…',
+            disabled: !selected || !nodes[selected] || !changeable(selected),
+            onSelect: () => selected && setRenaming(selected),
+          },
+          {
             label: 'Move to Trash',
-            disabled: !selected,
+            disabled: !selected || !nodes[selected] || !changeable(selected),
             onSelect: () => selected && void trashNode(selected),
           },
           { separator: true },
-          { label: 'Import…', onSelect: () => void importFromHost(path) },
+          { label: 'Import…', disabled: readOnly, onSelect: () => void importFromHost(path) },
           {
             label: 'Export…',
             disabled: !exportable,
             onSelect: () => selected && exportNode(selected),
           },
+          ...(selected && copyItem(nodes[selected]) ? [copyItem(nodes[selected])!] : []),
           { separator: true },
           { label: 'Close', shortcut: 'Alt+W', onSelect: () => void requestClose(windowId) },
         ],
@@ -254,6 +369,7 @@ export function Tracker({ windowId, args }: AppProps) {
         items: [
           { label: 'Parent folder', shortcut: 'Alt+Up', disabled: atRoot, onSelect: () => navigate(dirname(path)) },
           { label: 'Home', onSelect: () => navigate('/boot/home') },
+          ...(shared ? [{ label: 'Shared drive', onSelect: () => navigate(SHARED_ROOT) }] : []),
           { separator: true },
           {
             label: 'Open Terminal here',
@@ -269,8 +385,15 @@ export function Tracker({ windowId, args }: AppProps) {
         ],
       },
     ],
-    [atRoot, requestClose, trashNode, exportable, mode, navigate, newFolder, nodes, openNode, path, selected, setMode, windowId],
+    [atRoot, changeable, copyItem, readOnly, requestClose, shared, trashNode, exportable, mode, navigate, newFolder, nodes, openNode, path, selected, setMode, windowId],
   )
+
+  const label = (node: FsNode) =>
+    renaming === node.path ? (
+      <RenameField name={node.name} onDone={(name) => void finishRename(node.path, name)} />
+    ) : (
+      node.name
+    )
 
   return (
     <div
@@ -301,21 +424,20 @@ export function Tracker({ windowId, args }: AppProps) {
         onContextMenu={(e) => context.open(e, backgroundMenu)}
       >
         {entries.length === 0 ? (
-          <p className="tracker-empty">This folder is empty.</p>
+          <p className="tracker-empty">{gone ? 'This folder is no longer here.' : 'This folder is empty.'}</p>
         ) : mode === 'icon' ? (
           entries.map((node) => (
-            <button
+            <TrackerIconItem
               key={node.path}
-              type="button"
-              className="tracker-icon"
+              renaming={renaming === node.path}
               data-selected={selected === node.path}
               onClick={() => setSelected(node.path)}
               onDoubleClick={() => openNode(node)}
               onContextMenu={(e) => onItemContext(e, node)}
             >
               {iconFor(node, 32)}
-              <span className="tracker-icon-label">{node.name}</span>
-            </button>
+              {renaming === node.path ? label(node) : <span className="tracker-icon-label">{node.name}</span>}
+            </TrackerIconItem>
           ))
         ) : (
           <table className="tracker-table">
@@ -324,6 +446,7 @@ export function Tracker({ windowId, args }: AppProps) {
                 <th>Name</th>
                 <th>Size</th>
                 <th>Modified</th>
+                {here ? <th>Changed by</th> : null}
               </tr>
             </thead>
             <tbody>
@@ -338,11 +461,12 @@ export function Tracker({ windowId, args }: AppProps) {
                   <td>
                     <span className="tracker-cell-name">
                       {iconFor(node, 16)}
-                      {node.name}
+                      {label(node)}
                     </span>
                   </td>
                   <td>{sizeOf(node)}</td>
                   <td>{formatDate(node.modified)}</td>
+                  {here ? <td>{node.by}</td> : null}
                 </tr>
               ))}
             </tbody>
@@ -354,7 +478,10 @@ export function Tracker({ windowId, args }: AppProps) {
 
       <div className="tracker-status b-fixed">
         {entries.length} item{entries.length === 1 ? '' : 's'}
-        {selected ? ` — ${basename(selected)}` : ''}
+        {selected && nodes[selected] ? ` — ${basename(selected)}` : ''}
+        {copied ? ` — ${copied}` : ''}
+        {here && shared?.problem ? ` — ${shared.problem}` : ''}
+        {here && !canWrite ? ' — read only' : ''}
       </div>
     </div>
   )

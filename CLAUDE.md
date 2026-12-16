@@ -112,6 +112,8 @@ src/
               storage.ts (where every store's record goes: the seam
               the editions differ by), policy.ts (what the user may do),
               session.ts (Log Out's seam), edition.ts (the build flag),
+              sharedDrive.ts (the organisation's drive: Pro's seam),
+              documents.ts (saving a file someone else may have changed),
               disk.ts (factory reset: the confirmation and the wipe),
               keystore.ts (sealed storage for the API key),
               transfer.ts (import/export between the host and the disk),
@@ -638,7 +640,8 @@ and `svg.ts` the two directions of the file format.
   never `javascript:`, `vbscript:` or `data:image/svg+xml`). It also removes
   comments and processing instructions and turns CDATA into text: the HTML
   parser reads the result once more, and a `</style>` hidden in one of those
-  let live markup out. Package icons go through it too. A regex over
+  let live markup out. Package icons go through it too, and drawings on the
+  shared drive are other people's, so this is a boundary between users. A regex over
   markup has to re-implement the parser to know where a tag ends, and the
   one that used to live here only knew the literal string `javascript:`.
 - **A live drag never re-renders.** Same rule as `useWindowGesture`: the
@@ -1089,6 +1092,27 @@ options do.
   session gets the memory backends and the server refuses its writes.
 - **Policies are a union.** Defaults are the floor and each group can only
   widen them, so adding someone to a group never takes anything away.
+- **The shared drive is mounted at `/shared`, through a seam like the others.**
+  `lib/sharedDrive.ts` imports nothing; `pro/sharedDrive.ts` holds the whole
+  drive in memory and polls `?since=<revision>`; `store/fs.ts` merges its nodes
+  into the same map, so every reader works on them. They are *never* persisted
+  with the user's disk (`ownNodes`), and `reset()` leaves them alone.
+  - **A shared change is not shown until the server has made it**, so there is
+    nothing to roll back. `fs.write` there is fire-and-forget with an alert;
+    anything that has to know uses `fs.put`.
+  - **An editor saves against the version it opened, never the store's.** The
+    poll updates the node under an open window, so by the time of the save the
+    store already holds the other person's version, and naming that would
+    overwrite it. `lib/documents.ts` (`useDocument`) keeps the version and asks
+    the one conflict question; a new editor must go through it.
+  - **A save is now a round trip**: text typed meanwhile is still unsaved, so
+    `settle` compares before clearing `dirty`, and returns null so a close
+    guard does not close over it.
+  - **The poll must not touch `last_seen`** (`sessionUser`'s `touch: false`), or
+    no session would ever go idle. It also stops on a 401 or 403.
+  - Every change takes the one `shared_drive` row `FOR UPDATE`, so revision
+    order is commit order and a `since` can never skip a change.
+  - An anonymous provider never gets it, whatever the policy says.
 - **The Pro login screen is a replica window**, like the parked Shut Down
   one, and imports no store. It asks for a **name first**, and the server
   (`POST /auth/discover`, `chooseProvider` in `proserver/auth/index.mjs`) says
@@ -1116,7 +1140,8 @@ Not built yet: an admin window over `/api/pro/admin` (the API is there;
 bootstrap admins come from `ADMIN_GROUPS`/`ADMIN_SUBJECTS`), packages pushed to
 a group from the catalogue, an idle auto-logout and a single-app kiosk mode,
 Claude through a server proxy, a self-service password change for local
-accounts, per-file sync instead of whole-disk writes, and a top-level CSP on the Pro
+accounts, per-file sync instead of whole-disk writes for a user's own disk, folder
+permissions and a trash on the shared drive, and a top-level CSP on the Pro
 hosts.
 
 ## Pro apps
@@ -1454,7 +1479,8 @@ because the project has no backend to proxy through.
   works. jsdom does not implement that default blur, so this class of bug
   passes a headless test and only shows up in a real browser.
 - **The desktop icon column is a literal in `shell/DesktopIcons.tsx`**, not a
-  view of the filesystem: beanweb, home, Terminal, Coffee Shop, Trash, on a
+  view of the filesystem: beanweb, home, Terminal, Coffee Shop, Trash (and
+  `shared` above Trash while a shared drive is mounted), on a
   fixed 76px pitch down the left edge. An app earns a place there by being one
   a user reaches for cold — the store is one, which is why it sits above Trash
   rather than only in the Deskbar menu. **Trash keeps the foot of the column**,

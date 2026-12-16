@@ -4,6 +4,7 @@ import type { MenuDef } from '@/widgets/Menu'
 import { Button } from '@/widgets/controls'
 import { BasicIcon } from '@/lib/icons'
 import { basename, dirname, useFs } from '@/store/fs'
+import { useDocument } from '@/lib/documents'
 import { useDesktop } from '@/store/desktop'
 import { useCloseGuard } from '@/lib/closeGuards'
 import { BasicError, Interpreter, build } from '@/lib/basic'
@@ -68,7 +69,11 @@ export function Basic({ windowId, args }: AppProps) {
   const [errorLine, setErrorLine] = useState<number | null>(null)
 
   const read = useFs((s) => s.read)
-  const write = useFs((s) => s.write)
+  const onDisk = useFs((s) => (path ? s.nodes[path] : undefined))
+  const file = useDocument('BASIC')
+  // What is in the editor now, for a save that returns after more typing.
+  const sourceRef = useRef(source)
+  sourceRef.current = source
   const setTitle = useDesktop((s) => s.setTitle)
   const showAlert = useDesktop((s) => s.showAlert)
   const showSavePanel = useDesktop((s) => s.showSavePanel)
@@ -146,12 +151,29 @@ export function Basic({ windowId, args }: AppProps) {
   const openScreenRef = useRef(openScreen)
   openScreenRef.current = openScreen
 
-  useEffect(() => {
-    if (path) {
-      setSource(read(path) ?? '')
+  const load = useCallback(
+    (target: string) => {
+      setSource(read(target) ?? '')
       setDirty(false)
-    }
-  }, [path, read])
+      file.opened(target)
+    },
+    [file, read],
+  )
+  // The program named at launch, once. Everything that changes `path` later
+  // has already put the right listing in the editor.
+  const loadedRef = useRef(false)
+  useEffect(() => {
+    if (loadedRef.current) return
+    loadedRef.current = true
+    if (path) load(path)
+  }, [load, path])
+
+  // Someone else saved this program on the shared drive. Follow them, unless
+  // there is something unsaved here to lose; saving asks about that.
+  const behind = Boolean(path && onDisk && file.behind(path))
+  useEffect(() => {
+    if (path && behind && !dirty) load(path)
+  }, [behind, dirty, load, onDisk, path])
 
   useEffect(() => {
     const name = path ? basename(path) : 'Untitled.bas'
@@ -283,23 +305,27 @@ export function Basic({ windowId, args }: AppProps) {
 
   /* ------------------------------------------------------------ file I/O */
 
+  /** As in StyledEdit: what was typed while the save was away is not saved. */
+  const settle = useCallback((target: string | null, saved: string): string | null => {
+    if (!target) return null
+    const still = sourceRef.current !== saved
+    setPath(target)
+    setDirty(still)
+    return still ? null : target
+  }, [])
+
   const saveAs = useCallback(async (): Promise<string | null> => {
     let name = path ? basename(path) : 'Untitled.bas'
     if (!name.toLowerCase().endsWith('.bas')) name += '.bas'
     const target = await showSavePanel('Save program', path ? dirname(path) : '/boot/home', name)
     if (!target) return null
-    write(target, source)
-    setPath(target)
-    setDirty(false)
-    return target
-  }, [path, showSavePanel, source, write])
+    return settle(await file.saveTo(target, source), source)
+  }, [file, path, settle, showSavePanel, source])
 
   const save = useCallback(async (): Promise<string | null> => {
     if (!path) return saveAs()
-    write(path, source)
-    setDirty(false)
-    return path
-  }, [path, saveAs, source, write])
+    return settle(await file.save(path, source), source)
+  }, [file, path, saveAs, settle, source])
 
   /**
    * Anything that throws the listing away asks first. `what` finishes the
@@ -358,7 +384,8 @@ export function Basic({ windowId, args }: AppProps) {
     const target = await showOpenPanel('Open program', path ? dirname(path) : '/boot/home/basic')
     if (!target) return
     reset(read(target) ?? '', target)
-  }, [confirmDiscard, path, read, reset, showOpenPanel])
+    file.opened(target)
+  }, [confirmDiscard, file, path, read, reset, showOpenPanel])
 
   const running = status === 'running' || status === 'awaiting-input'
 

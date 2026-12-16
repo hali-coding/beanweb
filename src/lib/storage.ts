@@ -106,8 +106,12 @@ export const kv = {
   set: (key: string, value: string) => backend.set(key, value),
   remove: (key: string) => backend.remove(key),
   flush: async () => {
-    await writePendingNow()
+    // Both run whatever the other does: a change the shared drive refused is
+    // no reason to leave the user's own disk unsaved.
+    const handed = await Promise.allSettled([...pendingWriters].map(async (fn) => fn()))
     await backend.flush()
+    const failed = handed.find((r) => r.status === 'rejected')
+    if (failed) throw failed.reason
   },
 }
 

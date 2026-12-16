@@ -43,7 +43,8 @@ export interface BridgeHost {
   close(): void
   alert(kind: AlertKind, text: string, buttons?: string[]): Promise<number>
   readFile(path: string): string | undefined
-  writeFile(path: string, content: string): void
+  /** Rejects when the file was not saved: one on the shared drive may not be. */
+  writeFile(path: string, content: string): void | Promise<void>
   listDir(path: string): string[]
   removeFile(path: string): boolean
   /**
@@ -222,7 +223,7 @@ export function createBridge(ctx: BridgeContext, host: BridgeHost) {
           if (!path) return denied(id, 'That path is outside the package folder.')
           const content = str(message.content)
           if (content === null) return denied(id, 'fs.write needs a string.')
-          host.writeFile(path, content)
+          await host.writeFile(path, content)
           return { id, ok: true }
         }
 

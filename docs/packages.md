@@ -227,7 +227,7 @@ With the `fs` permission, and **only** inside `/boot/home/packages/<id>/`:
 
 ```js
 await bw.fs.read(path)                 // string, or null
-await bw.fs.write(path, content)
+await bw.fs.write(path, content)       // rejects if it was not saved
 await bw.fs.list(path)                 // array of names
 await bw.fs.remove(path)               // boolean
 ```

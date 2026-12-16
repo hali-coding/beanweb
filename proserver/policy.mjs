@@ -1,3 +1,5 @@
+import { widest } from './shared.mjs'
+
 /**
  * What a user may do: the configured defaults, widened by every group they are
  * in. A pure function, so the rule is tested without a database.
@@ -13,10 +15,15 @@
  * a different first screen -- so the group policy with the lowest `priority`
  * that sets one wins, ties broken by group name so the answer is stable.
  *
+ * `sharedDrive` is a ladder rather than a switch -- none, read, write -- and
+ * the highest rung any of them grants is the one that holds. `shared: false`
+ * is a session that never gets it whatever the policies say: a guest button is
+ * open to whoever finds the page, and these are the organisation's files.
+ *
  * Admins get everything; the client still hides what an admin chooses to.
  */
 
-export function resolvePolicy({ defaults, groupPolicies = [], admin = false, persist = true }) {
+export function resolvePolicy({ defaults, groupPolicies = [], admin = false, persist = true, shared = true }) {
   if (admin) {
     return {
       apps: '*',
@@ -25,6 +32,7 @@ export function resolvePolicy({ defaults, groupPolicies = [], admin = false, per
       allowShutdown: true,
       startup: defaults.startup ?? null,
       persist,
+      sharedDrive: shared ? 'write' : 'none',
     }
   }
 
@@ -32,6 +40,7 @@ export function resolvePolicy({ defaults, groupPolicies = [], admin = false, per
   let { allowInstall, allowFactoryReset, allowShutdown } = defaults
   let startup = defaults.startup ?? null
   let startupRank = null
+  let sharedDrive = defaults.sharedDrive ?? 'none'
 
   const ordered = [...groupPolicies].sort((a, b) => a.priority - b.priority || a.name.localeCompare(b.name))
   for (const p of ordered) {
@@ -42,6 +51,7 @@ export function resolvePolicy({ defaults, groupPolicies = [], admin = false, per
     allowInstall ||= p.allowInstall
     allowFactoryReset ||= p.allowFactoryReset
     allowShutdown ||= p.allowShutdown
+    sharedDrive = widest(sharedDrive, p.sharedDrive ?? 'none')
     if (p.startup !== null && startupRank === null) {
       startup = p.startup
       startupRank = p.priority
@@ -55,6 +65,7 @@ export function resolvePolicy({ defaults, groupPolicies = [], admin = false, per
     allowShutdown,
     startup,
     persist,
+    sharedDrive: shared ? sharedDrive : 'none',
   }
 }
 

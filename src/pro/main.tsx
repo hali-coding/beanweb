@@ -19,6 +19,7 @@ import {
   kv,
   memoryBackend,
   memoryPayloadBackend,
+  registerPendingWriter,
   setPayloadBackend,
   setStorageBackend,
   writePendingNow,
@@ -28,7 +29,9 @@ import { setPolicy } from '@/lib/policy'
 import { setSignOutHandler } from '@/lib/session'
 import { setAppTransport } from '@/lib/packages/transport'
 import { setOrgApps } from '@/lib/packages/orgApps'
-import { fetchSession, fetchState, logout, writeState } from './api'
+import { setSharedDrive } from '@/lib/sharedDrive'
+import { fetchSession, fetchState, logout, sharedApi, writeState } from './api'
+import { sharedDrive, type ProSharedDrive } from './sharedDrive'
 import { serverBackend } from './serverBackend'
 import { serverPayloads } from './payloads'
 import { Login } from './Login'
@@ -74,6 +77,54 @@ function mirrorTheme(inner: StorageBackend): StorageBackend {
   }
 }
 
+/** How often an open desktop asks whether the shared drive has changed. */
+const SHARED_POLL_MS = 5000
+/** How long the desktop waits for the drive before booting without it. */
+const SHARED_WAIT_MS = 4000
+
+// Reported through the desktop's own alerts. Imported lazily: by the time
+// anything is written the desktop has booted and the module is loaded.
+const alert = async (title: string, text: string) => {
+  const { useDesktop } = await import('@/store/desktop')
+  void useDesktop.getState().showAlert('stop', title, text)
+}
+
+/**
+ * Mount the shared drive, and keep asking what has changed for as long as
+ * someone is looking at the page. It appears once the server has answered: a
+ * drive that cannot be reached is no reason not to boot, and an empty folder
+ * in its place would say the files were gone.
+ */
+async function mountSharedDrive(writable: boolean) {
+  let drive: ProSharedDrive | null = null
+  const ask = async () => {
+    if (drive) return drive.poll()
+    const answer = await sharedApi.read(null)
+    if (!answer.ok || drive) return
+    drive = sharedDrive(answer.value, {
+      api: sharedApi,
+      writable,
+      onFailure: (message) => void alert('Shared Drive', message),
+    })
+    setSharedDrive(drive)
+  }
+  registerPendingWriter(() => drive?.flush())
+  window.addEventListener('beforeunload', (e) => {
+    if (drive?.dirty()) e.preventDefault()
+  })
+  // One at a time: a slow answer must not have the next question behind it.
+  let asking = false
+  const tick = async () => {
+    if (asking || document.visibilityState === 'hidden') return
+    asking = true
+    await ask().catch(() => undefined)
+    asking = false
+  }
+  setInterval(() => void tick(), SHARED_POLL_MS)
+  document.addEventListener('visibilitychange', () => void tick())
+  await ask().catch(() => undefined)
+}
+
 /**
  * One page load is one user. Every store reads its record the moment its
  * module is evaluated, so the order here is the whole design: find out who is
@@ -96,6 +147,10 @@ async function boot() {
 
   setPolicy({ user: session.user, ...session.policy })
 
+  // Asked for beside the user's own records rather than after them.
+  const access = session.policy.sharedDrive
+  const mounted = access === 'none' ? null : mountSharedDrive(access === 'write')
+
   if (session.policy.persist) {
     let state
     try {
@@ -103,12 +158,6 @@ async function boot() {
     } catch (e) {
       showLogin((e as Error).message)
       return
-    }
-    // Reported through the desktop's own alerts. Imported lazily: by the time
-    // anything is written the desktop has booted and the module is loaded.
-    const alert = async (title: string, text: string) => {
-      const { useDesktop } = await import('@/store/desktop')
-      void useDesktop.getState().showAlert('stop', title, text)
     }
     // One alert per cause, however many records it stops.
     const told = new Set<string>()
@@ -141,7 +190,7 @@ async function boot() {
       if (document.visibilityState === 'hidden') void kv.flush().catch(() => undefined)
     })
     window.addEventListener('beforeunload', (e) => {
-      void writePendingNow()
+      void writePendingNow().catch(() => undefined)
       if (backend.dirty()) e.preventDefault()
     })
   } else {
@@ -161,6 +210,8 @@ async function boot() {
   setAppTransport(appApi)
   setOrgApps(orgApps)
 
+  // A slow drive appears when it has loaded; it does not hold up the desktop.
+  if (mounted) await Promise.race([mounted, new Promise((done) => setTimeout(done, SHARED_WAIT_MS))])
   await import('../boot')
 }
 

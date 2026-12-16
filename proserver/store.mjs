@@ -1,5 +1,6 @@
 import { createHash, randomBytes } from 'node:crypto'
 import { tx } from './db.mjs'
+import { parentOf } from './shared.mjs'
 
 /**
  * Every query the server makes, in one place. Route handlers call these and
@@ -158,6 +159,7 @@ const policyRow = (r) => ({
   allowShutdown: r.allow_shutdown,
   startup: r.startup,
   priority: r.priority,
+  sharedDrive: r.shared_drive,
 })
 
 export async function groupPoliciesFor(pool, userId) {
@@ -188,9 +190,11 @@ export async function createSession(pool, { userId, provider, hours }) {
  * The user behind a token, or null. A session past its absolute expiry, or
  * idle for longer than `idleMinutes`, is deleted on sight. `last_seen` is
  * only written when it is a minute stale, so a busy desktop does not cost a
- * write per request.
+ * write per request. `touch: false` is for a request no person made -- a
+ * desktop asking on a timer whether the shared drive has changed -- which must
+ * not keep a session alive that nobody is using.
  */
-export async function sessionUser(pool, token, idleMinutes) {
+export async function sessionUser(pool, token, idleMinutes, { touch = true } = {}) {
   if (!token) return null
   const hash = hashToken(token)
   const { rows } = await pool.query(
@@ -208,7 +212,7 @@ export async function sessionUser(pool, token, idleMinutes) {
     await pool.query('DELETE FROM sessions WHERE token_hash = $1', [hash])
     return null
   }
-  if (row.stale) await pool.query('UPDATE sessions SET last_seen = now() WHERE token_hash = $1', [hash])
+  if (row.stale && touch) await pool.query('UPDATE sessions SET last_seen = now() WHERE token_hash = $1', [hash])
   return row
 }
 
@@ -305,6 +309,176 @@ export async function deletePayload(pool, userId, packageId) {
   await pool.query('DELETE FROM user_payloads WHERE user_id = $1 AND package_id = $2', [userId, packageId])
 }
 
+/* --- the shared drive ------------------------------------------------------ */
+
+/** What a name costs against the quota, so a million empty files are not free. */
+const NODE_OVERHEAD = 256
+
+const sharedNode = (r) => ({
+  path: r.path,
+  kind: r.kind,
+  ...(r.kind === 'text' ? { content: r.content ?? '' } : {}),
+  version: Number(r.version),
+  by: r.modified_name,
+  modified: r.modified_at.getTime(),
+})
+
+/**
+ * Everything on the drive, or with `since` only what has changed after that
+ * revision, deletions included. One statement, so the revision handed out is
+ * exactly the one the rows were read at.
+ */
+export async function readShared(pool, since = null) {
+  const { rows } = await pool.query(
+    `SELECT d.revision, n.* FROM shared_drive d
+     LEFT JOIN shared_nodes n ON CASE WHEN $1::bigint IS NULL THEN NOT n.deleted ELSE n.version > $1 END
+     ORDER BY n.path`,
+    [since],
+  )
+  const nodes = rows.filter((r) => r.path !== null)
+  return {
+    revision: Number(rows[0].revision),
+    nodes: nodes.filter((r) => !r.deleted).map(sharedNode),
+    removed: nodes.filter((r) => r.deleted).map((r) => ({ path: r.path, version: Number(r.version) })),
+  }
+}
+
+/** Run one change to the drive with the drive to itself; `fn(client, revision)`. */
+function changeShared(pool, fn) {
+  return tx(pool, async (c) => {
+    const { rows } = await c.query('UPDATE shared_drive SET revision = revision + 1 RETURNING revision')
+    return fn(c, rows[0].revision)
+  })
+}
+
+async function liveShared(c, path) {
+  const { rows } = await c.query('SELECT * FROM shared_nodes WHERE path = $1 AND NOT deleted', [path])
+  return rows[0] ?? null
+}
+
+/** Whether `path` has a folder to be in; the drive's own root always is one. */
+async function hasParent(c, path) {
+  const parent = parentOf(path)
+  return parent === '' || (await liveShared(c, parent))?.kind === 'dir'
+}
+
+async function fitsShared(c, path, content, quota) {
+  const { rows } = await c.query(
+    `SELECT coalesce(sum(octet_length(path) + $2 + coalesce(octet_length(content), 0)), 0)::bigint AS bytes
+       FROM shared_nodes WHERE NOT deleted AND path <> $1`,
+    [path, NODE_OVERHEAD],
+  )
+  return Number(rows[0].bytes) + Buffer.byteLength(path) + NODE_OVERHEAD + Buffer.byteLength(content ?? '') <= quota
+}
+
+const conflictWith = (row) => ({ conflict: { version: row ? Number(row.version) : 0, by: row?.modified_name ?? null } })
+
+async function putShared(c, { path, kind, content, revision, user }) {
+  const { rows } = await c.query(
+    `INSERT INTO shared_nodes (path, kind, content, version, modified_by, modified_name) VALUES ($1, $2, $3, $4, $5, $6)
+     ON CONFLICT (path) DO UPDATE SET kind = EXCLUDED.kind, content = EXCLUDED.content, version = EXCLUDED.version,
+       deleted = false, modified_by = EXCLUDED.modified_by, modified_name = EXCLUDED.modified_name, modified_at = now()
+     RETURNING *`,
+    [path, kind, content, revision, user.id, user.display_name],
+  )
+  return { node: sharedNode(rows[0]) }
+}
+
+/**
+ * Write a file if, and only if, `ifMatch` is the version there -- 0 for one
+ * that is not. Returns `{ node }`, or why not: `{ conflict }` (version 0 when
+ * the file has gone), `{ noParent }` or `{ overQuota }`. A file that already
+ * says exactly this is no conflict: it is the same write sent twice, after an
+ * answer that never arrived.
+ */
+export function writeShared(pool, { path, content, ifMatch, user, quota }) {
+  return changeShared(pool, async (c, revision) => {
+    const row = await liveShared(c, path)
+    if (row?.kind === 'text' && row.content === content) return { node: sharedNode(row) }
+    if (row?.kind === 'dir' || Number(row?.version ?? 0) !== ifMatch) return conflictWith(row)
+    if (!(await hasParent(c, path))) return { noParent: true }
+    if (!(await fitsShared(c, path, content, quota))) return { overQuota: true }
+    return putShared(c, { path, kind: 'text', content, revision, user })
+  })
+}
+
+export function mkdirShared(pool, { path, user, quota }) {
+  return changeShared(pool, async (c, revision) => {
+    const row = await liveShared(c, path)
+    if (row) return conflictWith(row)
+    if (!(await hasParent(c, path))) return { noParent: true }
+    if (!(await fitsShared(c, path, null, quota))) return { overQuota: true }
+    return putShared(c, { path, kind: 'dir', content: null, revision, user })
+  })
+}
+
+const SUBTREE = `(path = $1 OR starts_with(path, $1 || '/')) AND NOT deleted`
+
+/**
+ * Delete a file, or a folder and everything in it. `seen` is the newest
+ * version the person could see in there: if anything is newer, someone has
+ * changed or added something since, and it is not this person's to lose.
+ * Deleting what has already gone is fine.
+ */
+export function removeShared(pool, { path, seen, user }) {
+  return changeShared(pool, async (c, revision) => {
+    const { rows } = await c.query(`SELECT * FROM shared_nodes WHERE ${SUBTREE} ORDER BY version DESC LIMIT 1`, [path])
+    if (rows[0] && Number(rows[0].version) > seen) return conflictWith(rows[0])
+    await c.query(
+      `UPDATE shared_nodes SET deleted = true, content = NULL, version = $2, modified_by = $3, modified_name = $4,
+         modified_at = now() WHERE ${SUBTREE}`,
+      [path, revision, user.id, user.display_name],
+    )
+    return { ok: true }
+  })
+}
+
+/**
+ * Give a file or folder another name in the same place. Who last changed each
+ * file, and when, goes with it: a new name is not an edit. Returns `{ ok }`,
+ * `{ missing }`, `{ conflict }` when the name is taken, or `{ tooLong }`.
+ */
+export function renameShared(pool, { path, name, user }) {
+  return changeShared(pool, async (c, revision) => {
+    const target = `${parentOf(path)}/${name}`
+    if (!(await liveShared(c, path))) return { missing: true }
+    if (target === path) return { ok: true }
+    const taken = await liveShared(c, target)
+    if (taken) return conflictWith(taken)
+    const { rows } = await c.query(
+      `SELECT max(octet_length(path)) - octet_length($1::text) + octet_length($2::text) AS longest FROM shared_nodes WHERE ${SUBTREE}`,
+      [path, target],
+    )
+    if (rows[0].longest > 1024) return { tooLong: true }
+    // Copied under the new names, then the old ones marked as gone: both
+    // halves have to reach a desktop that is only asking what changed.
+    await c.query(
+      `INSERT INTO shared_nodes (path, kind, content, version, modified_by, modified_name, modified_at)
+       SELECT $2::text || substr(path, length($1) + 1), kind, content, $3, modified_by, modified_name, modified_at
+         FROM shared_nodes WHERE ${SUBTREE}
+       ON CONFLICT (path) DO UPDATE SET kind = EXCLUDED.kind, content = EXCLUDED.content, version = EXCLUDED.version,
+         deleted = false, modified_by = EXCLUDED.modified_by, modified_name = EXCLUDED.modified_name,
+         modified_at = EXCLUDED.modified_at`,
+      [path, target, revision],
+    )
+    await c.query(
+      `UPDATE shared_nodes SET deleted = true, content = NULL, version = $2, modified_by = $3, modified_name = $4,
+         modified_at = now() WHERE ${SUBTREE}`,
+      [path, revision, user.id, user.display_name],
+    )
+    return { ok: true }
+  })
+}
+
+/** Forget deletions every open desktop has long since heard about. No session outlives `hours`. */
+export async function purgeShared(pool, hours) {
+  const { rowCount } = await pool.query(
+    `DELETE FROM shared_nodes WHERE deleted AND modified_at < now() - make_interval(hours => $1)`,
+    [Math.max(hours * 2, 24 * 7)],
+  )
+  return rowCount
+}
+
 /* --- administration ------------------------------------------------------- */
 
 export async function listUsers(pool) {
@@ -342,7 +516,7 @@ export async function deleteUser(pool, userId) {
 
 export async function listGroups(pool) {
   const { rows } = await pool.query(
-    `SELECT g.id, g.name, p.apps, p.allow_install, p.allow_factory_reset, p.allow_shutdown, p.startup, p.priority,
+    `SELECT g.id, g.name, p.apps, p.allow_install, p.allow_factory_reset, p.allow_shutdown, p.startup, p.priority, p.shared_drive,
             (p.group_id IS NOT NULL) AS has_policy,
             (SELECT count(DISTINCT user_id) FROM user_groups WHERE group_id = g.id)::int AS members
      FROM groups g LEFT JOIN group_policy p ON p.group_id = g.id
@@ -390,13 +564,14 @@ export async function removeMember(pool, groupId, userId) {
 
 export async function setGroupPolicy(pool, groupId, p) {
   const { rowCount } = await pool.query(
-    `INSERT INTO group_policy (group_id, apps, allow_install, allow_factory_reset, allow_shutdown, startup, priority)
-     SELECT id, $2, $3, $4, $5, $6, $7 FROM groups WHERE id = $1
+    `INSERT INTO group_policy (group_id, apps, allow_install, allow_factory_reset, allow_shutdown, startup, priority, shared_drive)
+     SELECT id, $2, $3, $4, $5, $6, $7, $8 FROM groups WHERE id = $1
      ON CONFLICT (group_id) DO UPDATE SET
        apps = EXCLUDED.apps, allow_install = EXCLUDED.allow_install,
        allow_factory_reset = EXCLUDED.allow_factory_reset, allow_shutdown = EXCLUDED.allow_shutdown,
-       startup = EXCLUDED.startup, priority = EXCLUDED.priority, updated_at = now()`,
-    [groupId, p.apps, p.allowInstall, p.allowFactoryReset, p.allowShutdown, p.startup, p.priority],
+       startup = EXCLUDED.startup, priority = EXCLUDED.priority,
+       shared_drive = EXCLUDED.shared_drive, updated_at = now()`,
+    [groupId, p.apps, p.allowInstall, p.allowFactoryReset, p.allowShutdown, p.startup, p.priority, p.sharedDrive],
   )
   return rowCount > 0
 }

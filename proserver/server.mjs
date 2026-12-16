@@ -10,7 +10,7 @@ import { loadConfig } from './config.mjs'
 import { createPool, migrate } from './db.mjs'
 import { createProviders } from './auth/index.mjs'
 import { createApp } from './app.mjs'
-import { purgeSessions } from './store.mjs'
+import { purgeSessions, purgeShared } from './store.mjs'
 
 let config
 try {
@@ -42,6 +42,7 @@ const server = createServer(createApp({ config, pool, providers }))
 
 setInterval(() => {
   purgeSessions(pool, config.idleMinutes).catch((err) => console.error('[proserver] purge:', err.message))
+  purgeShared(pool, config.sessionHours).catch((err) => console.error('[proserver] purge:', err.message))
 }, 15 * 60 * 1000).unref()
 
 server.listen(config.port, config.host, () => {

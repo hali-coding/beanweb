@@ -278,7 +278,7 @@ describe('save panel', () => {
 
     await waitFor(() => expect($('.savepanel')).toBeNull())
     expect(useFs.getState().read('/boot/home/documents/fresh.txt')).toBe('brand new')
-    expect(titles()).toContain('fresh.txt')
+    await waitFor(() => expect(titles()).toContain('fresh.txt'))
   })
 
   it('keeps the suggested name while browsing for a folder', async () => {

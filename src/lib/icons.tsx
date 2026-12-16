@@ -30,6 +30,22 @@ export function FolderIcon({ size = 32, className }: IconProps) {
   )
 }
 
+/** The folder everyone has: two heads and shoulders on its front. */
+export function SharedDriveIcon({ size = 32, className }: IconProps) {
+  return (
+    <svg {...box(size)} className={className}>
+      <path d="M2 6h10l3 3h15v19H2z" fill="#c8a24a" stroke="#4a3a12" strokeWidth="1.5" strokeLinejoin="round" />
+      <path d="M2 10h28v18H2z" fill="#e8cb7c" stroke="#4a3a12" strokeWidth="1.5" strokeLinejoin="round" />
+      <g stroke="#2f3d57" strokeWidth="1.3" strokeLinejoin="round">
+        <circle cx="20.5" cy="16" r="2.6" fill="#b3c3de" />
+        <path d="M15.5 25c0-3.4 2-5 5-5s5 1.6 5 5z" fill="#b3c3de" />
+        <circle cx="12" cy="16.5" r="2.9" fill="#fdfdfd" />
+        <path d="M6.5 26c0-3.6 2.2-5.4 5.5-5.4s5.5 1.8 5.5 5.4z" fill="#fdfdfd" />
+      </g>
+    </svg>
+  )
+}
+
 export function TextFileIcon({ size = 32, className }: IconProps) {
   return (
     <svg {...box(size)} className={className}>

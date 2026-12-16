@@ -45,6 +45,8 @@ test('config: lists every problem at once, by variable name', () => {
   )
   assert.throws(() => loadConfig({ ...base, AUTH_PROVIDERS: 'ldap' }), /AUTH_LDAP_KIND/)
   assert.throws(() => loadConfig({ ...base, PUBLIC_ORIGIN: 'https://x.example/path' }), /PUBLIC_ORIGIN/)
+  assert.throws(() => loadConfig({ ...base, DEFAULT_SHARED_DRIVE: 'yes' }), /DEFAULT_SHARED_DRIVE/)
+  assert.equal(loadConfig(base).defaults.sharedDrive, 'write')
 })
 
 test('policy: groups only ever widen the defaults', () => {
@@ -68,6 +70,21 @@ test('policy: groups only ever widen the defaults', () => {
   assert.equal(all.apps, '*')
   assert.equal(resolvePolicy({ defaults, persist: false }).persist, false)
   assert.equal(resolvePolicy({ defaults, admin: true }).apps, '*')
+})
+
+test('policy: the shared drive goes to the highest rung anyone grants, and never to a guest', () => {
+  const at = (sharedDrive, over = {}) =>
+    resolvePolicy({
+      defaults: { apps: '*', sharedDrive },
+      groupPolicies: (over.groups ?? []).map((s, i) => ({ name: `g${i}`, apps: [], startup: null, priority: 1, sharedDrive: s })),
+      ...over,
+    }).sharedDrive
+  assert.equal(at('none'), 'none')
+  assert.equal(at('read', { groups: ['none', 'write', 'read'] }), 'write')
+  assert.equal(at('write', { groups: ['none'] }), 'write', 'a group takes nothing away')
+  assert.equal(at('none', { admin: true }), 'write')
+  assert.equal(at('write', { admin: true, shared: false }), 'none')
+  assert.equal(at('write', { groups: ['write'], shared: false }), 'none')
 })
 
 test('policy: admin by grant, by subject or by group', () => {

@@ -1,5 +1,6 @@
 import { create } from 'zustand'
 import { getCloseGuard } from '@/lib/closeGuards'
+import { getSharedDrive } from '@/lib/sharedDrive'
 import type {
   AlertKind,
   AlertState,
@@ -306,6 +307,7 @@ export const useDesktop = create<DesktopStore>((set, get) => ({
           (open > 0
             ? 'Open applications are asked to quit first, and one holding unsaved work can stop this.\n\n'
             : '') +
+          (getSharedDrive() ? 'Files on the shared drive are left alone.\n\n' : '') +
           'This cannot be undone.',
         ['Cancel', 'Reset'],
         0,

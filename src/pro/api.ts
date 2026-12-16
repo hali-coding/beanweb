@@ -13,6 +13,7 @@
  */
 
 import type { Policy, PolicyUser } from '@/lib/policy'
+import type { SharedConflict, SharedNode } from '@/lib/sharedDrive'
 
 export const BASE_URL = '/api/pro'
 
@@ -80,6 +81,7 @@ export function parseSession(body: unknown): Session | null {
       allowShutdown: p.allowShutdown === true,
       startup: Array.isArray(p.startup) ? strings(p.startup) : null,
       persist: p.persist !== false,
+      sharedDrive: p.sharedDrive === 'write' || p.sharedDrive === 'read' ? p.sharedDrive : 'none',
     },
   }
 }
@@ -274,4 +276,92 @@ export async function writePayloadBytes(id: string, bytes: Uint8Array): Promise<
 export async function deletePayloadBytes(id: string): Promise<boolean> {
   const res = await call(`/payloads/${encodeURIComponent(id)}`, { method: 'DELETE' })
   return res.ok || res.status === 404
+}
+
+/* --- the shared drive ---------------------------------------------------- */
+
+export interface SharedChanges {
+  revision: number
+  nodes: SharedNode[]
+  removed: string[]
+}
+
+export type SharedAnswer<T> =
+  | { ok: true; value: T }
+  | { ok: false; status: number; message: string; conflict?: SharedConflict }
+
+function parseSharedNode(v: unknown): SharedNode | null {
+  if (!isObj(v) || typeof v.path !== 'string' || !v.path.startsWith('/') || typeof v.version !== 'number') return null
+  if (v.kind !== 'dir' && v.kind !== 'text') return null
+  return {
+    path: v.path,
+    kind: v.kind,
+    ...(v.kind === 'text' ? { content: typeof v.content === 'string' ? v.content : '' } : {}),
+    version: v.version,
+    by: typeof v.by === 'string' ? v.by : '',
+    modified: typeof v.modified === 'number' ? v.modified : 0,
+  }
+}
+
+async function shared<T>(path: string, init: RequestInit, parse: (body: unknown) => T | null): Promise<SharedAnswer<T>> {
+  try {
+    const res = await call(`/shared${path}`, init)
+    const body: unknown = await res.json().catch(() => null)
+    if (res.ok) {
+      const value = parse(body)
+      if (value) return { ok: true, value }
+      return { ok: false, status: 0, message: 'The BeanWeb server gave an answer this page does not understand.' }
+    }
+    const message =
+      res.status === 401
+        ? 'Your session has ended. Log in again to keep working.'
+        : isObj(body) && typeof body.error === 'string'
+          ? body.error
+          : `The BeanWeb server said ${res.status}.`
+    const c = isObj(body) && isObj(body.conflict) ? body.conflict : null
+    return {
+      ok: false,
+      status: res.status,
+      message,
+      ...(res.status === 409 && c
+        ? { conflict: { version: typeof c.version === 'number' ? c.version : 0, by: typeof c.by === 'string' ? c.by : null } }
+        : {}),
+    }
+  } catch (e) {
+    return { ok: false, status: 0, message: (e as Error).message }
+  }
+}
+
+const post = (body: unknown): RequestInit => ({
+  method: 'POST',
+  headers: { 'Content-Type': 'application/json' },
+  body: JSON.stringify(body),
+})
+const parseMade = (body: unknown) => {
+  const node = isObj(body) ? parseSharedNode(body.node) : null
+  return node && { node }
+}
+const at = (path: string) => `?path=${encodeURIComponent(path)}`
+
+export const sharedApi = {
+  read: (since: number | null) =>
+    shared(since === null ? '' : `?since=${since}`, {}, (body): SharedChanges | null =>
+      isObj(body) && typeof body.revision === 'number' && Array.isArray(body.nodes) && Array.isArray(body.removed)
+        ? {
+            revision: body.revision,
+            nodes: body.nodes.flatMap((n) => parseSharedNode(n) ?? []),
+            removed: body.removed.flatMap((r) => (isObj(r) && typeof r.path === 'string' ? [r.path] : [])),
+          }
+        : null,
+    ),
+  write: (path: string, content: string, version: number) =>
+    shared(
+      `/file${at(path)}`,
+      { method: 'PUT', headers: { 'If-Match': String(version), 'Content-Type': 'text/plain;charset=utf-8' }, body: content },
+      parseMade,
+    ),
+  mkdir: (path: string) => shared('/folder', post({ path }), parseMade),
+  rename: (path: string, name: string) => shared('/rename', post({ path, name }), () => ({})),
+  remove: (path: string, version: number) =>
+    shared(`/node${at(path)}`, { method: 'DELETE', headers: { 'If-Match': String(version) } }, () => ({})),
 }

@@ -40,6 +40,8 @@ export interface Policy {
   startup: string[] | null
   /** False: nothing this session writes outlives the page. */
   persist: boolean
+  /** The organisation's shared drive. The desktop edition has none. */
+  sharedDrive: 'none' | 'read' | 'write'
 }
 
 export const OPEN_POLICY: Policy = {
@@ -51,6 +53,7 @@ export const OPEN_POLICY: Policy = {
   allowShutdown: true,
   startup: null,
   persist: true,
+  sharedDrive: 'none',
 }
 
 let current: Policy = OPEN_POLICY
