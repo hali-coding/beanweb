@@ -392,6 +392,16 @@ describe('when someone else gets there first', () => {
     expect(await saved).toBeNull()
   })
 
+  it('offers Documents for the copy when the folder it was in is now a file', async () => {
+    await mount()
+    render(<Desktop />)
+    await srv.api('Bea').remove('/Plans', 99)
+    srv.put('/Plans', 'text', 'a file now', 'Bea')
+    void saveDocument('StyledEdit', '/shared/Plans/q1.txt', 'mine', 2)
+    await press('Save a Copy')
+    await waitFor(() => expect($('.savepanel-dir')?.textContent).toBe('/boot/home/documents'))
+  })
+
   it('does not open an editor on a folder', async () => {
     await mount()
     render(<Desktop />)

@@ -77,7 +77,7 @@ export async function saveDocument(
   const buttons = ['Cancel', ...(over ? [over] : []), ...(copies ? ['Save a Copy'] : [])]
   const chosen = buttons[await showAlert('warn', app, text, buttons, buttons.length - 1)]
   if (over && chosen === over) return saveDocument(app, path, content, there.version, { copies })
-  if (chosen === 'Save a Copy') return saveCopy(useFs.getState().nodes[dirname(path)] ? dirname(path) : '/boot/home/documents')
+  if (chosen === 'Save a Copy') return saveCopy(useFs.getState().nodes[dirname(path)]?.kind === 'dir' ? dirname(path) : '/boot/home/documents')
   return null
 }
 
