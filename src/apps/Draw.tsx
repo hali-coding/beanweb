@@ -4,6 +4,7 @@ import type { MenuDef } from '@/widgets/Menu'
 import { Box, Button, TextControl } from '@/widgets/controls'
 import { DrawIcon } from '@/lib/icons'
 import { basename, dirname, useFs } from '@/store/fs'
+import { useDocument } from '@/lib/documents'
 import { useDesktop } from '@/store/desktop'
 import { useCloseGuard } from '@/lib/closeGuards'
 import { exportText } from '@/lib/transfer'
@@ -236,7 +237,10 @@ export function Draw({ windowId, args }: AppProps) {
   const rootRef = useRef<HTMLDivElement>(null)
 
   const read = useFs((s) => s.read)
-  const write = useFs((s) => s.write)
+  const file = useDocument('Draw')
+  // The drawing as it is now, for a save that returns after another edit.
+  const docRef = useRef(doc)
+  docRef.current = doc
   const setTitle = useDesktop((s) => s.setTitle)
   const showAlert = useDesktop((s) => s.showAlert)
   const showSavePanel = useDesktop((s) => s.showSavePanel)
@@ -334,6 +338,7 @@ export function Draw({ windowId, args }: AppProps) {
       }
       try {
         const parsed = parseSVG(text)
+        file.opened(target)
         adopt(parsed)
         if (parsed.lossy.length) {
           // Never let a save quietly rewrite what it could not understand.
@@ -352,7 +357,7 @@ export function Draw({ windowId, args }: AppProps) {
         return false
       }
     },
-    [adopt, read, showAlert],
+    [adopt, file, read, showAlert],
   )
 
   // The file named at launch. Runs once per path, like StyledEdit's.
@@ -368,6 +373,19 @@ export function Draw({ windowId, args }: AppProps) {
     setTitle(windowId, dirty ? `${name} *` : name)
   }, [dirty, path, setTitle, windowId])
 
+  /**
+   * A save has come back. On the shared drive that takes a moment, and an edit
+   * made meanwhile leaves the drawing unsaved by itself, `dirty` being a
+   * comparison -- but then whoever was about to close the window must not.
+   */
+  const settle = useCallback((target: string | null, saved: DrawDoc): string | null => {
+    if (!target) return null
+    setPath(target)
+    loadedRef.current = target
+    setSavedDoc(saved)
+    return docRef.current === saved ? target : null
+  }, [])
+
   const saveAs = useCallback(async (): Promise<string | null> => {
     const target = await showSavePanel(
       'Save drawing',
@@ -375,19 +393,13 @@ export function Draw({ windowId, args }: AppProps) {
       path ? basename(path) : 'Untitled.svg',
     )
     if (!target) return null
-    write(target, toSVG(doc))
-    setPath(target)
-    loadedRef.current = target
-    setSavedDoc(doc)
-    return target
-  }, [doc, path, showSavePanel, write])
+    return settle(await file.saveTo(target, toSVG(doc)), doc)
+  }, [doc, file, path, settle, showSavePanel])
 
   const save = useCallback(async (): Promise<string | null> => {
     if (!path) return saveAs()
-    write(path, toSVG(doc))
-    setSavedDoc(doc)
-    return path
-  }, [doc, path, saveAs, write])
+    return settle(await file.save(path, toSVG(doc)), doc)
+  }, [doc, file, path, saveAs, settle])
 
   const confirmDiscard = useCallback(
     async (what: string) => {

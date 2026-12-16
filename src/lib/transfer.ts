@@ -1,5 +1,6 @@
 import { useDesktop } from '@/store/desktop'
 import { joinPath, useFs } from '@/store/fs'
+import { SHARED_ROOT, getSharedDrive, type SharedResult } from '@/lib/sharedDrive'
 
 /**
  * The two doors between the virtual disk and the real computer.
@@ -54,7 +55,7 @@ export function pickFiles(options: PickOptions = {}): Promise<File[]> {
 }
 
 /** "notes.txt" landing beside an existing "notes.txt" becomes "notes 2.txt". */
-function uniqueName(dir: string, name: string): string {
+export function uniqueName(dir: string, name: string): string {
   const nodes = useFs.getState().nodes
   if (!nodes[joinPath(dir, name)]) return name
   const dot = name.lastIndexOf('.')
@@ -74,6 +75,11 @@ function uniqueName(dir: string, name: string): string {
 export async function importFiles(files: File[], dir: string): Promise<string[]> {
   const parent = useFs.getState().nodes[dir]
   if (!parent || parent.kind !== 'dir') return []
+
+  if (!useFs.getState().writable(dir)) {
+    void useDesktop.getState().showAlert('stop', 'Import', 'You can read the shared drive, but not change it.')
+    return []
+  }
 
   const written: string[] = []
   const refused: string[] = []
@@ -97,8 +103,9 @@ export async function importFiles(files: File[], dir: string): Promise<string[]>
     // Read fresh each time, so two files of the same name in one drop do not
     // collide with each other.
     const target = joinPath(dir, uniqueName(dir, name))
-    useFs.getState().write(target, text)
-    written.push(target)
+    const saved = await useFs.getState().put(target, text)
+    if (saved.ok) written.push(target)
+    else refused.push(`"${name}" was not imported. ${saved.conflict ? 'There is already one there.' : saved.message}`)
   }
 
   if (refused.length) {
@@ -147,4 +154,36 @@ export function exportNode(path: string): boolean {
   if (!node || node.kind !== 'text') return false
   exportText(node.name, node.content ?? '', mimeFor(node.name))
   return true
+}
+
+/**
+ * Copy a file, or a folder and everything in it, into `dir` -- which is how
+ * something gets from the user's own disk to the shared drive and back.
+ * Resolves the new path, or null with the reason shown. Applications are left
+ * out: a stub means nothing on somebody else's desktop.
+ */
+export async function copyNode(path: string, dir: string): Promise<string | null> {
+  const { nodes, list, put, mkdir, isShared } = useFs.getState()
+  const node = nodes[path]
+  if (!node || node.kind === 'app') return null
+
+  // From a snapshot, so a folder copied into itself does not copy the copy.
+  const walk = (from: string): string[] => [from, ...(nodes[from].kind === 'dir' ? list(from).flatMap((n) => walk(n.path)) : [])]
+  const all = walk(path).filter((p) => nodes[p].kind !== 'app')
+  const target = joinPath(dir, uniqueName(dir, node.name))
+
+  for (const from of all) {
+    const to = target + from.slice(path.length)
+    let made: SharedResult = { ok: true, version: 0 }
+    if (nodes[from].kind !== 'dir') made = await put(to, nodes[from].content ?? '')
+    else if (isShared(to)) made = await getSharedDrive()!.mkdir(to.slice(SHARED_ROOT.length))
+    else mkdir(to)
+    if (made.ok) continue
+    const why = made.conflict ? 'There is already one there.' : made.message
+    void useDesktop
+      .getState()
+      .showAlert('stop', 'Copy', `"${node.name}" was not copied${to === target ? '' : ' in full'}. ${why}`)
+    return null
+  }
+  return target
 }

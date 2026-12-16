@@ -4,6 +4,7 @@ import { basename, dirname, resolvePath, useFs } from '@/store/fs'
 import { useDesktop } from '@/store/desktop'
 import { exportNode, importFromHost } from '@/lib/transfer'
 import { getPolicy } from '@/lib/policy'
+import { SHARED_ROOT } from '@/lib/sharedDrive'
 import { appForFile, launchApp, listApps, registerApp } from './registry'
 import type { AppProps } from './registry'
 import './terminal.css'
@@ -77,6 +78,25 @@ export function Terminal({ windowId, args }: AppProps) {
       const arg = rest.join(' ')
       const state = fs.getState()
 
+      /** Why nothing at `target` may be changed, or null. */
+      const locked = (target: string) => (state.writable(target) ? null : 'the shared drive is read-only for you')
+
+      /** Make an empty file at `target` unless it has one, then go on. */
+      const create = (verb: string, target: string, then?: () => void) => {
+        if (state.nodes[target]) return then?.()
+        const no = locked(target)
+        if (no) return emit(`${verb}: ${basename(target)}: ${no}`, 'err')
+        if (!state.isShared(target)) {
+          state.write(target, '')
+          return then?.()
+        }
+        // The file is not there until the server has made it.
+        void state.put(target, '').then((r) => {
+          if (r.ok || r.conflict) then?.()
+          else emit(`${verb}: ${basename(target)}: ${r.message}`, 'err')
+        })
+      }
+
       switch (cmd) {
         case 'help':
           emit(
@@ -143,8 +163,7 @@ export function Terminal({ windowId, args }: AppProps) {
           if (!arg) return emit('edit: missing operand', 'err')
           const target = resolvePath(cwd, arg)
           if (state.nodes[target]?.kind === 'dir') return emit(`edit: ${arg}: is a directory`, 'err')
-          if (!state.nodes[target]) state.write(target, '')
-          launchApp('styledit', { path: target }, basename(target))
+          create('edit', target, () => launchApp('styledit', { path: target }, basename(target)))
           break
         }
 
@@ -152,8 +171,7 @@ export function Terminal({ windowId, args }: AppProps) {
           if (!arg) return emit('basic: missing operand', 'err')
           const target = resolvePath(cwd, arg)
           if (state.nodes[target]?.kind === 'dir') return emit(`basic: ${arg}: is a directory`, 'err')
-          if (!state.nodes[target]) state.write(target, '')
-          launchApp('basic', { path: target }, basename(target))
+          create('basic', target, () => launchApp('basic', { path: target }, basename(target)))
           break
         }
 
@@ -161,8 +179,7 @@ export function Terminal({ windowId, args }: AppProps) {
           if (!arg) return emit('draw: missing operand', 'err')
           const target = resolvePath(cwd, arg)
           if (state.nodes[target]?.kind === 'dir') return emit(`draw: ${arg}: is a directory`, 'err')
-          if (!state.nodes[target]) state.write(target, '')
-          launchApp('draw', { path: target }, basename(target))
+          create('draw', target, () => launchApp('draw', { path: target }, basename(target)))
           break
         }
 
@@ -200,6 +217,8 @@ export function Terminal({ windowId, args }: AppProps) {
           if (!arg) return emit('mkdir: missing operand', 'err')
           const target = resolvePath(cwd, arg)
           if (!state.nodes[dirname(target)]) return emit(`mkdir: ${arg}: no such parent`, 'err')
+          const no = locked(target)
+          if (no) return emit(`mkdir: ${arg}: ${no}`, 'err')
           if (!state.mkdir(target)) return emit(`mkdir: ${arg}: already exists`, 'err')
           break
         }
@@ -208,13 +227,18 @@ export function Terminal({ windowId, args }: AppProps) {
           if (!arg) return emit('touch: missing operand', 'err')
           const target = resolvePath(cwd, arg)
           if (!state.nodes[dirname(target)]) return emit(`touch: ${arg}: no such parent`, 'err')
-          if (!state.nodes[target]) state.write(target, '')
+          create('touch', target)
           break
         }
 
         case 'rm': {
           if (!arg) return emit('rm: missing operand', 'err')
           const target = resolvePath(cwd, arg)
+          if (state.isShared(target) && state.nodes[target]) {
+            if (target === SHARED_ROOT) return emit('rm: the shared drive cannot be removed', 'err')
+            const no = locked(target)
+            if (no) return emit(`rm: ${arg}: ${no}`, 'err')
+          }
           if (!state.remove(target)) return emit(`rm: ${arg}: no such file or directory`, 'err')
           break
         }

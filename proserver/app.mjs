@@ -4,6 +4,7 @@ import { chooseProvider } from './auth/index.mjs'
 import * as store from './store.mjs'
 import { newGatewaySecret, readCatalogueManifest, signIdentity, slugFor, specFromManifest } from './apps.mjs'
 import { forward } from './gateway.mjs'
+import { MAX_SHARED_FILE, SHARED_ACCESS, sharedName, sharedPath, sharedText } from './shared.mjs'
 
 /**
  * Every route under `/api/pro`. `createApp` returns a plain request handler,
@@ -18,7 +19,8 @@ import { forward } from './gateway.mjs'
  *    Browsers send `Origin` on every non-GET request, so a write without one,
  *    or from anywhere else, is refused. That and SameSite are the CSRF defence.
  *  - **A user only ever reaches their own rows.** Every query takes the user
- *    id from the session, never from the request.
+ *    id from the session, never from the request. The one thing users have in
+ *    common is the shared drive, behind its own policy field.
  *
  * What the client hides because of a policy (an app, the install button) is
  * presentation; what is refused *here* -- a payload upload without
@@ -49,9 +51,9 @@ export function createApp({ config, pool, providers }) {
   /* --- who is asking ------------------------------------------------------ */
 
   /** The signed-in user, their groups and their policy -- or null. */
-  async function context(req) {
+  async function context(req, { touch = true } = {}) {
     const token = parseCookies(req.headers.cookie)[SESSION_COOKIE]
-    const user = await store.sessionUser(pool, token, config.idleMinutes)
+    const user = await store.sessionUser(pool, token, config.idleMinutes, { touch })
     if (!user) return null
     // A session from a provider since removed from the configuration is not
     // one this server will honour any more.
@@ -64,12 +66,14 @@ export function createApp({ config, pool, providers }) {
       groupPolicies: await store.groupPoliciesFor(pool, user.id),
       admin,
       persist: provider.persist !== false,
+      // `auto` is a sign-in nobody had to say who they were for: a guest.
+      shared: provider.kind !== 'auto',
     })
     return { token, user, groups, admin, policy }
   }
 
-  async function required(req) {
-    const ctx = await context(req)
+  async function required(req, options) {
+    const ctx = await context(req, options)
     if (!ctx) throw new HttpError(401, 'not signed in')
     return ctx
   }
@@ -265,6 +269,63 @@ export function createApp({ config, pool, providers }) {
     if (!ctx.policy.allowInstall) throw new HttpError(403, 'installing is turned off for this account')
     await store.deletePayload(pool, ctx.user.id, packageId(id))
     sendJson(res, 200, { ok: true })
+  })
+
+  /* --- the shared drive ---------------------------------------------------- */
+
+  const shared = async (req, need, options) => {
+    const ctx = await required(req, options)
+    if (SHARED_ACCESS.indexOf(ctx.policy.sharedDrive) < SHARED_ACCESS.indexOf(need)) {
+      throw new HttpError(403, need === 'read' ? 'Your account has no shared drive.' : 'Your account can read the shared drive, but not change it.')
+    }
+    return ctx
+  }
+  const queryOf = (req) => new URL(req.url, 'http://x').searchParams
+
+  /** A change's outcome: what it returned, or the refusal in words. */
+  const sendShared = (res, result) => {
+    if (result.overQuota) throw new HttpError(413, 'The shared drive is full.')
+    if (result.noParent) throw new HttpError(404, 'The folder it goes in is no longer on the shared drive.')
+    if (result.missing) throw new HttpError(404, 'That is no longer on the shared drive.')
+    if (result.tooLong) throw new HttpError(400, 'That name would make a path too long for the shared drive.')
+    if (result.conflict) sendJson(res, 409, { error: 'changed by someone else', conflict: result.conflict })
+    else sendJson(res, 200, result)
+  }
+
+  // With `since`, only what changed: what every open desktop asks every few
+  // seconds. That is a timer and not a person, so it does not count as the
+  // session being used -- or no session would ever go idle again.
+  route('GET', /^\/shared$/, async (req, res) => {
+    const since = queryOf(req).get('since')
+    if (since !== null && !/^\d{1,15}$/.test(since)) throw new HttpError(400, 'since: expected a revision')
+    await shared(req, 'read', { touch: since === null })
+    sendJson(res, 200, await store.readShared(pool, since === null ? null : Number(since)))
+  })
+
+  route('PUT', /^\/shared\/file$/, async (req, res) => {
+    const ctx = await shared(req, 'write')
+    const path = sharedPath(queryOf(req).get('path'))
+    const version = ifMatch(req, 15)
+    const content = sharedText(await readBody(req, MAX_SHARED_FILE))
+    sendShared(res, await store.writeShared(pool, { path, content, ifMatch: version, user: ctx.user, quota: config.quota.sharedBytes }))
+  })
+
+  route('POST', /^\/shared\/folder$/, async (req, res) => {
+    const ctx = await shared(req, 'write')
+    const path = sharedPath((await readJson(req)).path)
+    sendShared(res, await store.mkdirShared(pool, { path, user: ctx.user, quota: config.quota.sharedBytes }))
+  })
+
+  route('POST', /^\/shared\/rename$/, async (req, res) => {
+    const ctx = await shared(req, 'write')
+    const { path, name } = await readJson(req)
+    sendShared(res, await store.renameShared(pool, { path: sharedPath(path), name: sharedName(name), user: ctx.user, quota: config.quota.sharedBytes }))
+  })
+
+  route('DELETE', /^\/shared\/node$/, async (req, res) => {
+    const ctx = await shared(req, 'write')
+    const path = sharedPath(queryOf(req).get('path'))
+    sendShared(res, await store.removeShared(pool, { path, seen: ifMatch(req, 15), user: ctx.user }))
   })
 
   /* --- Pro apps: the gateway and the organisation's services --------------- */
@@ -511,9 +572,10 @@ function loginError(res, message, setCookie) {
   redirect(res, `/?login_error=${encodeURIComponent(message)}`, setCookie ? { 'Set-Cookie': setCookie } : {})
 }
 
-function ifMatch(req) {
+/** `digits` bounds it to the column it is compared with: an integer, or the drive's bigint. */
+function ifMatch(req, digits = 9) {
   const raw = String(req.headers['if-match'] ?? '').replace(/^W\//, '').replace(/"/g, '').trim()
-  if (!/^\d{1,9}$/.test(raw)) throw new HttpError(428, 'If-Match: the version last seen is required')
+  if (!/^\d+$/.test(raw) || raw.length > digits) throw new HttpError(428, 'If-Match: the version last seen is required')
   return Number(raw)
 }
 
@@ -534,6 +596,8 @@ function parsePolicy(body) {
   if (!Number.isInteger(priority) || priority < 0 || priority > 10000) {
     throw new HttpError(400, 'priority: expected a whole number 0-10000')
   }
+  const sharedDrive = body.sharedDrive ?? 'none'
+  if (!SHARED_ACCESS.includes(sharedDrive)) throw new HttpError(400, 'sharedDrive: expected none, read or write')
   return {
     apps: ids(body.apps, 'apps'),
     allowInstall: flag(body.allowInstall, 'allowInstall'),
@@ -541,5 +605,6 @@ function parsePolicy(body) {
     allowShutdown: flag(body.allowShutdown, 'allowShutdown'),
     startup: ids(body.startup, 'startup'),
     priority,
+    sharedDrive,
   }
 }

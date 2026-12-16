@@ -1,5 +1,13 @@
 import { create } from 'zustand'
 import { kv, registerPendingWriter } from '@/lib/storage'
+import {
+  SHARED_ROOT,
+  getSharedDrive,
+  onSharedDrive,
+  onSharedPath,
+  type SharedNode,
+  type SharedResult,
+} from '@/lib/sharedDrive'
 
 /**
  * A small in-memory filesystem, persisted to localStorage.
@@ -7,6 +15,12 @@ import { kv, registerPendingWriter } from '@/lib/storage'
  * Nodes are stored flat and keyed by path rather than by id: paths are what
  * Tracker, Terminal and StyledEdit all address files by, so keying on them
  * keeps every lookup O(1) and avoids a parallel id->path index.
+ *
+ * Under Pro the organisation's shared drive is mounted at `/shared` (see
+ * `lib/sharedDrive.ts`). Its nodes sit in the same map, so every reader works
+ * on them unchanged, but they are the server's: they are never persisted with
+ * the user's disk, and every change to one goes to the drive and shows up here
+ * once the server has made it.
  */
 
 export type NodeKind = 'dir' | 'text' | 'app'
@@ -20,6 +34,9 @@ export interface FsNode {
   /** Which app a `app` node launches. */
   appId?: string
   modified: number
+  /** Shared drive only: what a write there has to name, and who made it. */
+  version?: number
+  by?: string
 }
 
 const STORAGE_KEY = 'beanweb.fs.v1'
@@ -258,7 +275,7 @@ function writeNow() {
   const nodes = unsaved
   unsaved = null
   // The backend swallows a quota failure: the session still works in memory.
-  kv.set(STORAGE_KEY, JSON.stringify(nodes))
+  kv.set(STORAGE_KEY, JSON.stringify(useFs.getState().shared ? ownNodes(nodes) : nodes))
 }
 
 function persist(nodes: Record<string, FsNode>) {
@@ -270,11 +287,98 @@ function persist(nodes: Record<string, FsNode>) {
 
 registerPendingWriter(writeNow)
 
+/* --- the shared drive ---------------------------------------------------- */
+
+/** The user's own files, without the shared drive's. */
+export function ownNodes(nodes: Record<string, FsNode>): Record<string, FsNode> {
+  return Object.fromEntries(Object.entries(nodes).filter(([path]) => !onSharedPath(path)))
+}
+
+/** How many files and folders are the user's own -- what About and Preferences count. */
+export const countOwn = (s: Pick<FsStore, 'nodes' | 'shared'>): number =>
+  s.shared ? Object.keys(s.nodes).filter((p) => !onSharedPath(p)).length : Object.keys(s.nodes).length
+
+const inDrive = (path: string) => path.slice(SHARED_ROOT.length)
+
+// Cached by the drive's own node, so a file nobody touched stays the same object.
+const mountedNodes = new WeakMap<SharedNode, FsNode>()
+function mounted(n: SharedNode): FsNode {
+  let node = mountedNodes.get(n)
+  if (!node) {
+    const path = SHARED_ROOT + n.path
+    node = { path, name: basename(path), kind: n.kind, content: n.content, modified: n.modified, version: n.version, by: n.by }
+    mountedNodes.set(n, node)
+  }
+  return node
+}
+
+/**
+ * A user may already have a `/shared` of their own, from before there was a
+ * drive to put there. It moves into their home folder rather than vanishing.
+ */
+function makeWay(nodes: Record<string, FsNode>): Record<string, FsNode> {
+  if (!Object.keys(nodes).some(onSharedPath)) return nodes
+  const home = '/boot/home'
+  let target = `${home}/shared`
+  for (let n = 2; nodes[target]; n++) target = `${home}/shared ${n}`
+  const next = ownNodes(nodes)
+  if (!next['/boot']) next['/boot'] = dir('/boot')
+  if (!next[home]) next[home] = dir(home)
+  for (const [path, node] of Object.entries(nodes)) {
+    if (!onSharedPath(path)) continue
+    const moved = target + path.slice(SHARED_ROOT.length)
+    next[moved] = { ...node, path: moved, name: basename(moved) }
+  }
+  if (!next[target]) next[target] = dir(target)
+  return next
+}
+
+/** Put what the drive holds now into the map, or take it out if it is gone. */
+function syncShared() {
+  const drive = getSharedDrive()
+  const { nodes, shared } = useFs.getState()
+  let own = nodes
+  if (shared) own = ownNodes(nodes)
+  else if (drive) {
+    own = makeWay(nodes)
+    if (own !== nodes) persist(own)
+  }
+  if (!drive) {
+    if (shared) useFs.setState({ nodes: own, shared: null })
+    return
+  }
+  const next: Record<string, FsNode> = { ...own, [SHARED_ROOT]: nodes[SHARED_ROOT] && shared ? nodes[SHARED_ROOT] : dir(SHARED_ROOT) }
+  for (const n of drive.nodes()) next[SHARED_ROOT + n.path] = mounted(n)
+  useFs.setState({ nodes: next, shared: { writable: drive.writable, problem: drive.problem() } })
+}
+
+/** A change on the drive that nobody is waiting for: say so if it was not made. */
+function unattended(result: Promise<SharedResult>, refused: (by: string | null) => string) {
+  const drive = getSharedDrive()
+  void result.then((r) => {
+    if (!r.ok) drive?.report(r.conflict ? refused(r.conflict.by) : r.message)
+  })
+}
+
+const READ_ONLY = 'You can read the shared drive, but not change it.'
+
 interface FsStore {
   nodes: Record<string, FsNode>
+  /** The shared drive, while one is mounted at `/shared`. */
+  shared: { writable: boolean; problem: string | null } | null
+  /** Whether `path` is on the shared drive. */
+  isShared: (path: string) => boolean
+  /** Whether the user may change what is at `path`. */
+  writable: (path: string) => boolean
   list: (path: string) => FsNode[]
   read: (path: string) => string | undefined
   write: (path: string, content: string) => void
+  /**
+   * `write`, for a caller that has to know whether it worked. `version` is the
+   * one `content` was based on (`FsNode.version`, 0 for a new file); the user's
+   * own disk has no versions and always takes it, before this returns.
+   */
+  put: (path: string, content: string, version?: number) => Promise<SharedResult>
   mkdir: (path: string) => boolean
   /** Create an application stub. `write` only ever makes text nodes. */
   mkapp: (path: string, appId: string) => boolean
@@ -286,6 +390,10 @@ interface FsStore {
 
 export const useFs = create<FsStore>((set, get) => ({
   nodes: load(),
+  shared: null,
+
+  isShared: (path) => get().shared !== null && onSharedPath(path),
+  writable: (path) => !get().isShared(path) || get().shared!.writable,
 
   list: (path) => {
     const nodes = get().nodes
@@ -301,7 +409,14 @@ export const useFs = create<FsStore>((set, get) => ({
 
   read: (path) => get().nodes[path]?.content,
 
-  write: (path, content) =>
+  write: (path, content) => {
+    if (get().isShared(path)) {
+      unattended(
+        get().put(path, content, get().nodes[path]?.version ?? 0),
+        (by) => `"${basename(path)}" was not saved: ${by ?? 'someone else'} has changed it.`,
+      )
+      return
+    }
     set((s) => {
       const existing = s.nodes[path]
       const node: FsNode = existing
@@ -310,10 +425,26 @@ export const useFs = create<FsStore>((set, get) => ({
       const nodes = { ...s.nodes, [path]: node }
       persist(nodes)
       return { nodes }
-    }),
+    })
+  },
+
+  put: async (path, content, version = 0) => {
+    const { isShared, writable, write } = get()
+    if (!isShared(path)) {
+      write(path, content)
+      return { ok: true, version: 0 }
+    }
+    if (path === SHARED_ROOT) return { ok: false, message: 'That is the shared drive itself, not a file.' }
+    if (!writable(path)) return { ok: false, message: READ_ONLY }
+    return getSharedDrive()!.write(inDrive(path), content, version)
+  },
 
   mkdir: (path) => {
-    if (get().nodes[path]) return false
+    if (get().nodes[path] || !get().writable(path)) return false
+    if (get().isShared(path)) {
+      unattended(getSharedDrive()!.mkdir(inDrive(path)), () => `There is already a "${basename(path)}" here.`)
+      return true
+    }
     set((s) => {
       const nodes = { ...s.nodes, [path]: dir(path) }
       persist(nodes)
@@ -323,7 +454,7 @@ export const useFs = create<FsStore>((set, get) => ({
   },
 
   mkapp: (path, appId) => {
-    if (get().nodes[path]) return false
+    if (get().nodes[path] || get().isShared(path)) return false
     set((s) => {
       const nodes = { ...s.nodes, [path]: app(path, appId) }
       persist(nodes)
@@ -334,6 +465,18 @@ export const useFs = create<FsStore>((set, get) => ({
 
   remove: (path) => {
     if (path === '/' || !get().nodes[path]) return false
+    if (get().isShared(path)) {
+      // The drive itself is not a folder anyone can throw away.
+      if (path === SHARED_ROOT || !get().writable(path)) return false
+      const inside = Object.values(get().nodes).filter((n) => n.path === path || n.path.startsWith(`${path}/`))
+      unattended(
+        getSharedDrive()!.remove(inDrive(path), Math.max(...inside.map((n) => n.version ?? 0))),
+        (by) =>
+          `"${basename(path)}" was not deleted: ${by ?? 'someone else'} has just changed it.\n\n` +
+          'Delete it again if you still want it gone.',
+      )
+      return true
+    }
     set((s) => {
       const nodes = { ...s.nodes }
       // Removing a directory takes its whole subtree with it.
@@ -352,6 +495,11 @@ export const useFs = create<FsStore>((set, get) => ({
     if (!node || !name || name.includes('/')) return false
     const target = joinPath(dirname(path), name)
     if (get().nodes[target]) return false
+    if (get().isShared(path)) {
+      if (path === SHARED_ROOT || !get().writable(path)) return false
+      unattended(getSharedDrive()!.rename(inDrive(path), name), () => `There is already a "${name}" here.`)
+      return true
+    }
     set((s) => {
       const nodes = { ...s.nodes }
       const prefix = `${path}/`
@@ -373,9 +521,13 @@ export const useFs = create<FsStore>((set, get) => ({
 
   exists: (path) => Boolean(get().nodes[path]),
 
+  // The user's own disk only: the shared drive is not theirs to wipe.
   reset: () => {
     const nodes = seed()
     persist(nodes)
-    set({ nodes })
+    set({ nodes, shared: null })
+    syncShared()
   },
 }))
+
+onSharedDrive(syncShared)

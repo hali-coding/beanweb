@@ -96,6 +96,21 @@
   background: var(--list-selected);
 }
 
+.tracker-rename {
+  width: 100%;
+  min-width: 0;
+  padding: 0 2px;
+  border: none;
+  font: inherit;
+  font-size: var(--fs-plain);
+  line-height: 14px;
+  color: var(--document-text);
+  background: var(--document);
+  box-shadow: 0 0 0 1px var(--navigation);
+  outline: none;
+  user-select: text;
+}
+
 /* -------------------------------------------------------------- list view */
 .tracker-table {
   width: 100%;

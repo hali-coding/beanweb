@@ -7,6 +7,7 @@ import { getAppTransport } from '@/lib/packages/transport'
 import { useFs } from '@/store/fs'
 import { packagesReady, readPayload, usePackages } from '@/store/packages'
 import { useDesktop } from '@/store/desktop'
+import { saveDocument, versionOf } from '@/lib/documents'
 import type { AppProps } from './registry'
 import './sandboxhost.css'
 
@@ -79,12 +80,29 @@ export function SandboxHost({ windowId, args, pkgId }: AppProps & { pkgId: strin
     if (!manifest) return
     const desktop = useDesktop.getState()
 
+    // The opened document may be on the shared drive: its version is the one
+    // the package last read or wrote, not the one there by now.
+    // Writes go one after another, or the second would name it too early.
+    let version = args?.path ? versionOf(args.path) : 0
+    let writing: Promise<unknown> = Promise.resolve()
+
     const host: BridgeHost = {
       setTitle: (title) => desktop.setTitle(windowId, title || manifest.name),
       close: () => void desktop.requestClose(windowId),
       alert: (kind, text, buttons) => desktop.showAlert(kind, manifest.name, text, buttons),
-      readFile: (path) => useFs.getState().read(path),
-      writeFile: (path, content) => useFs.getState().write(path, content),
+      readFile: (path) => {
+        if (path === args?.path) version = versionOf(path)
+        return useFs.getState().read(path)
+      },
+      writeFile: (path, content) => {
+        const run = writing.then(async () => {
+          const saved = await saveDocument(manifest.name, path, content, version, { copies: false })
+          if (!saved) throw new Error('The file was not saved.')
+          if (path === args?.path) version = saved.version
+        })
+        writing = run.catch(() => undefined)
+        return run
+      },
       listDir: (path) => useFs.getState().list(path).map((n) => n.name),
       removeFile: (path) => useFs.getState().remove(path),
     }

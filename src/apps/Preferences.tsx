@@ -4,7 +4,7 @@ import { Box, Button, CheckBox, RadioButton } from '@/widgets/controls'
 import { confirmFactoryReset } from '@/lib/disk'
 import { getPolicy, volumeLocation } from '@/lib/policy'
 import { canStartup } from '@/lib/startup'
-import { useFs } from '@/store/fs'
+import { countOwn, useFs } from '@/store/fs'
 import { useSettings, type ClockFormat } from '@/store/settings'
 import { registerApp, useApps } from './registry'
 import './preferences.css'
@@ -37,7 +37,7 @@ export function Preferences() {
   const setTheme = useSettings((s) => s.setTheme)
   const clock = useSettings((s) => s.clock)
   const setClock = useSettings((s) => s.setClock)
-  const nodeCount = useFs((s) => Object.keys(s.nodes).length)
+  const nodeCount = useFs(countOwn)
   const startup = useSettings((s) => s.startup)
   const setStartup = useSettings((s) => s.setStartup)
   // Every app the Be menu lists, in its order. Subscribed, so a package

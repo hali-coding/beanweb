@@ -91,6 +91,7 @@ server's own deployment. A few that matter here:
 | `BEANWEB_GUEST_USER` / `_PASSWORD` | `guest` / `beanweb-guest` | The first ordinary user, made on the first start only |
 | `DEFAULT_APPS` | `*` | The apps everyone sees before a group widens it |
 | `DEFAULT_ALLOW_INSTALL` | `true` | Whether everyone may install packages |
+| `DEFAULT_SHARED_DRIVE` | `write` | What everyone signed in may do with the shared drive: `none`, `read` or `write` |
 
 To sign in through Okta, Entra ID, Google or Keycloak instead, see the
 [Pro server's reference](https://github.com/hali-coding/beanweb/blob/main/proserver/README.md).

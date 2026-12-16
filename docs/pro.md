@@ -19,6 +19,9 @@ how BeanWeb's own hosted instances are deployed.
 - **A desktop that follows each person.** Their files, settings, pinned
   icons and installed apps are stored per user in Postgres. They get the same
   desktop on any machine they sign in from.
+- **A shared drive.** One folder, `/shared`, that everyone allowed to use it
+  sees on their own desktop, with the same files in it. See
+  [The shared drive](#the-shared-drive).
 - **Groups and policies.** A policy decides which apps a group's members
   see, whether they may install packages, factory-reset their desktop or
   shut it down, and what opens when they sign in.
@@ -122,6 +125,7 @@ DEFAULT_APPS=tracker,styledit
 DEFAULT_ALLOW_INSTALL=false
 DEFAULT_ALLOW_FACTORY_RESET=false
 DEFAULT_ALLOW_SHUTDOWN=false
+DEFAULT_SHARED_DRIVE=none
 ```
 
 The defaults are deliberately narrow, because **policies only ever widen**.
@@ -174,9 +178,10 @@ const api = (path, method = 'GET', body) =>
 await api('/admin/groups')                                 // ids, members, policies
 await api('/admin/groups', 'POST', { name: 'beanweb-staff' })   // only if it does not exist yet
 
-// staff: every app, and may install, reset and shut down
+// staff: every app, the shared drive, and may install, reset and shut down
 await api('/admin/groups/<id>/policy', 'PUT', {
   apps: null, allowInstall: true, allowFactoryReset: true, allowShutdown: true,
+  sharedDrive: 'write',
 })
 ```
 
@@ -196,6 +201,7 @@ await api('/admin/groups/<visitors id>/policy', 'PUT', { apps: [], startup: ['st
 | `allowInstall` | May install and remove packages | On if any group turns it on |
 | `allowFactoryReset` | May wipe their own desktop | On if any group turns it on |
 | `allowShutdown` | *Restart* and *Shut Down* appear in the Be menu | On if any group turns it on |
+| `sharedDrive` | `none`, `read` or `write` | The most that any group gives |
 | `startup` | App ids opened at sign-in, replacing the person's own *Launch at Startup* list | Not combinable: the group with the lowest `priority` that sets one wins |
 | `priority` | 0–10000, default 100 | Only used to choose `startup` |
 
@@ -213,12 +219,48 @@ Three things catch people out:
   already in the page, so treat the app list as tidiness, not access control.
   What the server enforces: each session reaches only its own records,
   package uploads are refused without `allowInstall`, a guest that does not
-  persist cannot write at all, and every admin route checks for admin.
+  persist cannot write at all, the shared drive is served only to those who
+  may read it and changed only by those who may write, and every admin route
+  checks for admin.
 
 The app ids are `tracker`, `terminal`, `styledit`, `draw`, `basic`, `pulse`,
 `preferences`, `coffeeshop`, `tetris` and `beanchallenge`, plus the id of any
 installed package. About BeanWeb, About Packages and BASIC's screen window
 are always allowed, because they follow the apps that open them.
+
+## The shared drive
+
+Everyone who may use it has a **shared** icon on the desktop and a `/shared`
+folder in Tracker, Terminal and every file panel. They all see the same files.
+What one person saves reaches the others' desktops within a few seconds.
+
+**Who gets it.** `DEFAULT_SHARED_DRIVE` is what everyone signed in may do with
+it, and is `write` unless you set it. For a drive only some people can use or
+change, set it to `none` or `read` and widen it with a group's `sharedDrive`.
+A guest from an anonymous provider never gets it, whatever the settings say.
+Admins always may write.
+
+**Two people, one file.** A save is refused if someone else saved the file
+after you opened it. The editor then says who, and offers to replace their
+version, save yours as a copy, or cancel. StyledEdit and BASIC also follow
+along: a file you have open and have not changed shows the newer version by
+itself. Draw does not, so a drawing that is already open stays as it was until
+you open it again. Deleting a folder is refused if somebody has just added to
+it.
+
+**Moving files there.** Save straight into `/shared`, drop files from your
+computer onto its window, or right-click something of your own and choose *Copy
+to Shared Drive*. *Copy to My Documents* goes the other way.
+
+Some limits to know about:
+
+- **It is one drive with one permission.** There are no private folders on it.
+  Anyone who may write can change or delete anything.
+- **There is no undo.** It has no trash and no older versions. A deleted file
+  comes back only from a database backup.
+- **Text only**, like the rest of the desktop: documents, drawings, programs.
+  A file may be up to 2 MiB, and the drive up to `SHARED_QUOTA_BYTES` (16 MiB).
+  Each open desktop holds a copy of all of it, so raise that with care.
 
 ## Choosing how people sign in
 
@@ -289,6 +331,8 @@ Deploying needs the `apps` profile on the server (deploy/README.md).
   persist.
 - Idle auto-logout and a single-app kiosk mode.
 - Self-service password changes for local accounts.
-- Per-file sync. Today each record is written whole.
+- Per-file sync of each person's own disk. Today it is written whole. (The
+  shared drive is per file.)
+- Permissions per folder, a trash and older versions on the shared drive.
 - A top-level Content-Security-Policy on the Pro hosts.
 - Claude through a server-side proxy holding an organisation key.

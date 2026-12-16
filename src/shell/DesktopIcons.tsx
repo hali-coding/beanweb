@@ -1,11 +1,13 @@
 import { useCallback, useMemo, useRef, useState, type ComponentType } from 'react'
 import { useContextMenu, type MenuItem } from '@/widgets/Menu'
-import { CoffeeShopIcon, DiskIcon, FolderIcon, TerminalIcon, TrashIcon } from '@/lib/icons'
+import { CoffeeShopIcon, DiskIcon, FolderIcon, SharedDriveIcon, TerminalIcon, TrashIcon } from '@/lib/icons'
 import type { IconProps } from '@/lib/icons'
 import { canPin } from '@/lib/pins'
 import { startupMenuItem } from '@/lib/startup'
 import { launchApp, useApps } from '@/apps/registry'
+import { SHARED_ROOT } from '@/lib/sharedDrive'
 import { useDesktop } from '@/store/desktop'
+import { useFs } from '@/store/fs'
 import { useSettings } from '@/store/settings'
 import { useViewport } from '@/wm/useViewport'
 
@@ -26,6 +28,8 @@ interface DeskIcon {
   /** The app this icon opens. Left off the desktop when it is not registered,
    *  which is what a Pro policy that leaves the app out amounts to. */
   requires?: string
+  /** Only there while the organisation's shared drive is mounted (Pro). */
+  needsShared?: boolean
 }
 
 interface Point {
@@ -72,6 +76,15 @@ const FIXED: DeskIcon[] = [
     appId: 'coffeeshop',
     requires: 'coffeeshop',
   },
+  {
+    id: 'shared',
+    label: 'shared',
+    Icon: SharedDriveIcon,
+    open: () => void launchApp('tracker', { path: SHARED_ROOT }, 'shared'),
+    cwd: SHARED_ROOT,
+    requires: 'tracker',
+    needsShared: true,
+  },
 ]
 
 const TRASH: DeskIcon = { id: 'trash', label: 'Trash', Icon: TrashIcon, open: () => void openTrash() }
@@ -84,9 +97,6 @@ const COL_PITCH = PITCH + 4
 const ICON_W = 72
 /** Room left under the column for the dock a narrow viewport puts at the foot. */
 const FOOT = 46
-/** The fixed icons plus Trash never wrap, however short the window. */
-const MIN_ROWS = FIXED.length + 1
-
 const at = (col: number, row: number): Point => ({
   x: MARGIN + col * COL_PITCH,
   y: MARGIN + row * PITCH,
@@ -124,9 +134,9 @@ function columnsIn(w: number): number {
  * gets its clicks, and `.b-desktop` clips. The fixed icons never fold away,
  * even on a screen too narrow to hold them.
  */
-function foldOverflow(stack: DeskIcon[], room: number): DeskIcon[] {
+function foldOverflow(stack: DeskIcon[], fixed: number, room: number): DeskIcon[] {
   if (stack.length <= room) return stack
-  const keep = Math.max(FIXED.length, room - 1)
+  const keep = Math.max(fixed, room - 1)
   const rest = stack.slice(keep)
   return [
     ...stack.slice(0, keep),
@@ -152,6 +162,7 @@ export function DesktopIcons() {
   const pinned = useSettings((s) => s.pinned)
   const unpinApp = useSettings((s) => s.unpinApp)
   const apps = useApps()
+  const hasShared = useFs((s) => s.shared !== null)
   const { w, h } = useViewport()
 
   const icons: Placed[] = useMemo(() => {
@@ -170,17 +181,20 @@ export function DesktopIcons() {
         },
       ]
     })
-    const rows = Math.max(MIN_ROWS, Math.floor((h - MARGIN - FOOT) / PITCH))
+    const fixed = FIXED.filter(
+      (icon) => (!icon.requires || apps.some((a) => a.id === icon.requires)) && (!icon.needsShared || hasShared),
+    )
+    // The fixed icons plus Trash never wrap, however short the window.
+    const rows = Math.max(fixed.length + 1, Math.floor((h - MARGIN - FOOT) / PITCH))
     // Pins sit between the fixed icons and Trash, which keeps the foot. What
     // does not fit across the screen either is folded into one icon.
-    const fixed = FIXED.filter((icon) => !icon.requires || apps.some((a) => a.id === icon.requires))
-    const stack = foldOverflow([...fixed, ...pins], columnsIn(w) * rows - 1)
+    const stack = foldOverflow([...fixed, ...pins], fixed.length, columnsIn(w) * rows - 1)
     const slots = layout(stack.length, rows)
     return [
       ...stack.map((icon, n) => ({ ...icon, ...(moved[icon.id] ?? slots.icons[n]) })),
       { ...TRASH, ...(moved[TRASH.id] ?? slots.trash) },
     ]
-  }, [apps, h, moved, pinned, w])
+  }, [apps, h, hasShared, moved, pinned, w])
 
   const menuFor = useCallback(
     (icon: DeskIcon): MenuItem[] => {

@@ -3,7 +3,7 @@ import { Button } from '@/widgets/controls'
 import { confirmFactoryReset } from '@/lib/disk'
 import { getPolicy, volumeLocation } from '@/lib/policy'
 import { useDesktop } from '@/store/desktop'
-import { useFs } from '@/store/fs'
+import { countOwn, useFs } from '@/store/fs'
 import { useSettings } from '@/store/settings'
 import { registerApp } from './registry'
 import type { AppProps } from './registry'
@@ -17,7 +17,7 @@ const BUILT = new Date(__BUILD_TIME__)
 /** Modelled on R5's "About this System": logo block left, spec sheet right. */
 export function About({ windowId }: AppProps) {
   const requestClose = useDesktop((s) => s.requestClose)
-  const nodeCount = useFs((s) => Object.keys(s.nodes).length)
+  const nodeCount = useFs(countOwn)
 
   // The Deskbar's rule: `hourCycle`, never `hour12: false`.
   const hourCycle = useSettings((s) => (s.clock === '12h' ? 'h12' : 'h23'))

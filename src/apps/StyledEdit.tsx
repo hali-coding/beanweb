@@ -3,6 +3,7 @@ import { MenuBar } from '@/widgets/Menu'
 import type { MenuDef } from '@/widgets/Menu'
 import { StyledEditIcon } from '@/lib/icons'
 import { basename, dirname, useFs } from '@/store/fs'
+import { useDocument } from '@/lib/documents'
 import { useDesktop } from '@/store/desktop'
 import { useCloseGuard } from '@/lib/closeGuards'
 import { registerApp } from './registry'
@@ -20,26 +21,62 @@ export function StyledEdit({ windowId, args }: AppProps) {
   const [wrap, setWrap] = useState(true)
 
   const areaRef = useRef<HTMLTextAreaElement>(null)
+  // What is in the window now, for a save that returns after more typing.
+  const textRef = useRef(text)
+  textRef.current = text
 
   const read = useFs((s) => s.read)
-  const write = useFs((s) => s.write)
+  const onDisk = useFs((s) => (path ? s.nodes[path] : undefined))
+  const isShared = useFs((s) => s.isShared)
+  const file = useDocument('StyledEdit')
   const setTitle = useDesktop((s) => s.setTitle)
   const showAlert = useDesktop((s) => s.showAlert)
   const showSavePanel = useDesktop((s) => s.showSavePanel)
   const showOpenPanel = useDesktop((s) => s.showOpenPanel)
   const requestClose = useDesktop((s) => s.requestClose)
 
-  // Load the file once per path. Later external writes are deliberately not
-  // pulled in -- clobbering what someone is typing would be worse.
+  // The file named at launch, once. Everything that changes `path` later has
+  // already put the right text in the window.
+  const loadedRef = useRef(false)
+  const load = useCallback(
+    (target: string) => {
+      setText(read(target) ?? '')
+      setDirty(false)
+      file.opened(target)
+    },
+    [file, read],
+  )
   useEffect(() => {
-    if (path) setText(read(path) ?? '')
-    setDirty(false)
-  }, [path, read])
+    if (loadedRef.current) return
+    loadedRef.current = true
+    if (path) load(path)
+  }, [load, path])
+
+  // Later writes by others are pulled in only while there is nothing unsaved
+  // here: clobbering what someone is typing would be worse. Then the status
+  // line says so, and saving asks.
+  const behind = Boolean(path && onDisk && file.behind(path))
+  useEffect(() => {
+    if (path && behind && !dirty) load(path)
+  }, [behind, dirty, load, onDisk, path])
 
   useEffect(() => {
     const name = path ? basename(path) : 'Untitled'
     setTitle(windowId, dirty ? `${name} *` : name)
   }, [dirty, path, setTitle, windowId])
+
+  /**
+   * A save has come back. On the shared drive that takes a moment, and what
+   * was typed meanwhile is not saved yet -- so null, and whoever was about to
+   * close the window does not.
+   */
+  const settle = useCallback((target: string | null, saved: string): string | null => {
+    if (!target) return null
+    const still = textRef.current !== saved
+    setPath(target)
+    setDirty(still)
+    return still ? null : target
+  }, [])
 
   /** Prompt for a location and name. Resolves null if the user cancels. */
   const saveAs = useCallback(async (): Promise<string | null> => {
@@ -49,19 +86,14 @@ export function StyledEdit({ windowId, args }: AppProps) {
       path ? basename(path) : 'Untitled.txt',
     )
     if (!target) return null
-    write(target, text)
-    setPath(target)
-    setDirty(false)
-    return target
-  }, [path, showSavePanel, text, write])
+    return settle(await file.saveTo(target, text), text)
+  }, [file, path, settle, showSavePanel, text])
 
   /** An untitled document has nowhere to go, so Save becomes Save as. */
   const save = useCallback(async (): Promise<string | null> => {
     if (!path) return saveAs()
-    write(path, text)
-    setDirty(false)
-    return path
-  }, [path, saveAs, text, write])
+    return settle(await file.save(path, text), text)
+  }, [file, path, saveAs, settle, text])
 
   /**
    * Anything that throws the document away asks first. `what` finishes the
@@ -103,10 +135,9 @@ export function StyledEdit({ windowId, args }: AppProps) {
       path ? dirname(path) : '/boot/home/documents',
     )
     if (!target) return
-    setText(read(target) ?? '')
+    load(target)
     setPath(target)
-    setDirty(false)
-  }, [confirmDiscard, path, read, showOpenPanel])
+  }, [confirmDiscard, load, path, showOpenPanel])
 
   const menus: MenuDef[] = useMemo(
     () => [
@@ -200,6 +231,7 @@ export function StyledEdit({ windowId, args }: AppProps) {
       />
       <div className="sedit-status b-fixed">
         {path ?? 'Untitled — not saved yet'}
+        {path && isShared(path) && (behind && dirty ? ` — ${onDisk?.by || 'someone else'} has changed this file` : '')}
         <span className="b-spacer" />
         {text.length} chars
       </div>

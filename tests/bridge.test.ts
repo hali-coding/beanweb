@@ -70,6 +70,16 @@ describe('the package path jail', () => {
   })
 })
 
+it('tells the package when a write was refused, as one to the shared drive can be', async () => {
+  const { host, handle } = bridge()
+  host.writeFile = async () => {
+    throw new Error('The file was not saved.')
+  }
+  expect(await handle({ id: 1, verb: 'fs.write', path: 'a.txt', content: 'x' })).toEqual({
+    id: 1, ok: false, error: 'The file was not saved.',
+  })
+})
+
 describe('the opened document', () => {
   const DOC = '/boot/home/documents/logo.bicon'
   const ctx = { pkgId: PKG, permissions: ['fs'] as Permission[], openPath: DOC }

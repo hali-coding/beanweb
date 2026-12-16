@@ -12,6 +12,8 @@
  * `AUTH_OKTA_*` and `AUTH_KIOSK_*`. README.md has the full reference.
  */
 
+import { SHARED_ACCESS } from './shared.mjs'
+
 const list = (v) =>
   (v ?? '')
     .split(',')
@@ -60,6 +62,12 @@ const upstreams = (v) => {
     out.set(id, parsed.origin)
   }
   return out
+}
+
+const access = (v, fallback) => {
+  if (v === undefined || v === '') return fallback
+  if (!SHARED_ACCESS.includes(v.trim())) throw new Error(`expected none, read or write, got "${v}"`)
+  return v.trim()
 }
 
 /** `18000-18999`. */
@@ -202,10 +210,14 @@ export function loadConfig(env = process.env) {
       allowFactoryReset: read('DEFAULT_ALLOW_FACTORY_RESET', (v) => bool(v, true)),
       allowShutdown: read('DEFAULT_ALLOW_SHUTDOWN', (v) => bool(v, true)),
       startup: env.DEFAULT_STARTUP === undefined ? null : list(env.DEFAULT_STARTUP),
+      /** The shared drive. Never reaches an anonymous guest, whatever it says. */
+      sharedDrive: read('DEFAULT_SHARED_DRIVE', (v) => access(v, 'write')),
     },
     quota: {
       stateBytes: read('STATE_QUOTA_BYTES', (v) => int(v, 16 * 1024 * 1024)),
       payloadBytes: read('PAYLOAD_QUOTA_BYTES', (v) => int(v, 64 * 1024 * 1024)),
+      /** The whole shared drive, for everyone together. Every desktop holds a copy while it is open. */
+      sharedBytes: read('SHARED_QUOTA_BYTES', (v) => int(v, 16 * 1024 * 1024)),
     },
     /** Pro apps (docs/pro-apps.md). Everything here is off until configured. */
     apps: {

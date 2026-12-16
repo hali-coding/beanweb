@@ -50,6 +50,7 @@ function SavePanelBody({ panel }: { panel: SavePanelState }) {
   }, [nodes, listOf, dir])
 
   const atRoot = dir === '/'
+  const locked = useFs((s) => !opening && !s.writable(dir))
 
   /**
    * Navigating drops the name: one picked in the old folder does not name
@@ -99,6 +100,10 @@ function SavePanelBody({ panel }: { panel: SavePanelState }) {
         return
       }
 
+      if (locked) {
+        await showAlert('stop', verb, 'You can read the shared drive, but not change it.')
+        return
+      }
       if (existing?.kind === 'dir') {
         await showAlert('stop', verb, `"${trimmed}" is a folder.\nChoose another name.`)
         return
@@ -115,7 +120,7 @@ function SavePanelBody({ panel }: { panel: SavePanelState }) {
       }
       dismiss(panel.id, target)
     },
-    [dir, dismiss, enter, name, nodes, opening, panel.id, showAlert, verb],
+    [dir, dismiss, enter, locked, name, nodes, opening, panel.id, showAlert, verb],
   )
 
   const cancel = useCallback(() => dismiss(panel.id, null), [dismiss, panel.id])
@@ -145,7 +150,10 @@ function SavePanelBody({ panel }: { panel: SavePanelState }) {
           >
             ▲
           </Button>
-          <span className="savepanel-dir b-fixed">{dir}</span>
+          <span className="savepanel-dir b-fixed">
+            {dir}
+            {locked ? ' (read only)' : ''}
+          </span>
         </div>
 
         <ScrollView className="savepanel-list">
@@ -191,7 +199,7 @@ function SavePanelBody({ panel }: { panel: SavePanelState }) {
 
         <div className="savepanel-buttons">
           <Button onClick={cancel}>Cancel</Button>
-          <Button isDefault disabled={!name.trim()} onClick={() => void confirm()}>
+          <Button isDefault disabled={!name.trim() || locked} onClick={() => void confirm()}>
             {verb}
           </Button>
         </div>
