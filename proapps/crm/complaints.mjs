@@ -45,7 +45,7 @@ export const CHANNELS = {
 
 const OPEN = ['new', 'acknowledged', 'investigating', 'waiting']
 const LIST_LIMIT = 500
-const LIST_CHARS = 900_000
+const LIST_BYTES = 900_000
 /** Short of an event's 4000, so the timeline keeps all of it when a reopening clears the field. */
 const RESOLUTION_MAX = 3500
 const DAY = 24 * 60 * 60 * 1000
@@ -127,7 +127,7 @@ export function complaintRoutes(route, pool) {
         ORDER BY ${view === 'open' ? 'next_due_at' : 't.resolved_at DESC'}, t.id LIMIT ${LIST_LIMIT}`,
       [views[view], q, likePattern(q), number, ...owner.params],
     )
-    const { rows, more } = fit(found, LIST_CHARS)
+    const { rows, more } = fit(found, LIST_BYTES)
     send(res, 200, { complaints: rows, more: more || found.length === LIST_LIMIT })
   })
 

@@ -44,14 +44,14 @@ export function readJson(req) {
 }
 
 /**
- * As many rows, from the first, as fit in `chars` of JSON. The bridge refuses
+ * As many rows, from the first, as fit in `bytes` of JSON. The bridge refuses
  * an answer over 1 MiB and then nothing shows at all, so a list is cut by what
  * it weighs as sent -- escaping included -- and not only by a number of rows.
  * `more` says that some were left out, for the window to say so too.
  */
-export function fit(rows, chars) {
+export function fit(rows, bytes) {
   let size = 0
-  const n = rows.findIndex((r) => (size += JSON.stringify(r).length + 1) > chars)
+  const n = rows.findIndex((r) => (size += Buffer.byteLength(JSON.stringify(r)) + 1) > bytes)
   return n < 0 ? { rows, more: false } : { rows: rows.slice(0, n), more: true }
 }
 
@@ -98,10 +98,12 @@ export function money(body, field, { label = field } = {}) {
   const v = body[field]
   if (v === undefined || v === null || v === '') return 0
   const n = typeof v === 'string' ? Number(v) : v
-  if (typeof n !== 'number' || !Number.isFinite(n) || n < 0 || n >= 1e12) {
+  // Rounded before it is checked: just under the limit can round up onto it.
+  const rounded = typeof n === 'number' ? Math.round(n * 100) / 100 : NaN
+  if (!Number.isFinite(rounded) || n < 0 || rounded >= 1e12) {
     throw new HttpError(400, `${label} must be an amount, zero or more.`)
   }
-  return Math.round(n * 100) / 100
+  return rounded
 }
 
 export const idOf = (s) => {

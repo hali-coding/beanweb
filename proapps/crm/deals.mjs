@@ -34,7 +34,7 @@ export const LOST_REASONS = {
 
 const OPEN = Object.keys(STAGES).filter((s) => STAGES[s].open)
 const LIST_LIMIT = 500
-const LIST_CHARS = 900_000
+const LIST_BYTES = 900_000
 
 const sqlCase = (column, pick) =>
   `CASE ${column} ${Object.entries(STAGES).map(([id, s]) => `WHEN '${id}' THEN ${pick(s)}`).join(' ')} END`
@@ -125,7 +125,7 @@ export function dealRoutes(route, pool) {
          FROM ${FROM} WHERE ${where} GROUP BY t.stage, t.currency ORDER BY sum(t.value) DESC`,
       args,
     )
-    const { rows, more } = fit(deals, LIST_CHARS)
+    const { rows, more } = fit(deals, LIST_BYTES)
     send(res, 200, { deals: rows, more: more || deals.length === LIST_LIMIT, totals, currency: await usualCurrency(pool) })
   })
 

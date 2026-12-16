@@ -1,4 +1,4 @@
-import { HttpError, idOf, text } from './http.mjs'
+import { HttpError, fit, idOf, text } from './http.mjs'
 
 /**
  * What a deal and a complaint have in common: someone outside the company they
@@ -11,7 +11,7 @@ const COLUMN = { deals: 'deal_id', complaints: 'complaint_id' }
 
 /** How much of a timeline is sent. The bridge refuses an answer over 1 MiB. */
 const TIMELINE_ROWS = 200
-const TIMELINE_CHARS = 300_000
+const TIMELINE_BYTES = 900_000
 
 export const mayDelete = (who, createdBy) => who.admin || who.sub === createdBy
 
@@ -110,13 +110,11 @@ export async function addEvent(db, table, id, who, kind, body) {
 /** Newest first, as much of it as fits in one answer. */
 export async function timeline(db, table, id) {
   const { rows } = await db.query(
-    `SELECT id, kind, body, author_name, created_at FROM (
-       SELECT *, sum(length(body)) OVER (ORDER BY id DESC) AS running
-         FROM events WHERE ${COLUMN[table]} = $1 ORDER BY id DESC LIMIT ${TIMELINE_ROWS}
-     ) e WHERE running <= ${TIMELINE_CHARS} ORDER BY id DESC`,
+    `SELECT id, kind, body, author_name, created_at FROM events
+      WHERE ${COLUMN[table]} = $1 ORDER BY id DESC LIMIT ${TIMELINE_ROWS}`,
     [id],
   )
-  return rows
+  return fit(rows, TIMELINE_BYTES).rows
 }
 
 /* --- editing ------------------------------------------------------------------ */
