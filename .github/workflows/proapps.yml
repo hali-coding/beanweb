@@ -8,9 +8,9 @@ name: Pro app images
 # proapps/<name>>, and packages.yml resolves that tag, never :latest, so a .pkg
 # can only pin the image built from the same commit's source. A push touching
 # pkgs/ and proapps/ together starts both workflows at once; packages.yml then
-# holds its publish until the image exists, and this workflow asks it to run
-# again once the image is pushed -- the release unit docs/pro-apps.md
-# describes.
+# holds its publish until the image exists, and runs again by itself when this
+# workflow finishes (its workflow_run trigger, which names this workflow) --
+# the release unit docs/pro-apps.md describes.
 #
 # The images are private unless made public in the package settings on
 # GitHub; the deployer pulls a private one with REGISTRY_AUTH (.env.example).
@@ -37,9 +37,6 @@ jobs:
     permissions:
       contents: read
       packages: write
-      # To start packages.yml afterwards. workflow_dispatch is one of the
-      # events GITHUB_TOKEN may trigger.
-      actions: write
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -68,8 +65,3 @@ jobs:
             digest="$(docker inspect --format '{{index .RepoDigests 0}}' "${image}:latest")"
             echo "| \`${name}\` | \`${digest}\` |" >> "$GITHUB_STEP_SUMMARY"
           done
-
-      - name: Rebuild the packages with the new digests
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: gh workflow run packages.yml --repo "${{ github.repository }}" --ref main

@@ -2,8 +2,8 @@ name: Docker Hub overview
 
 # Keeps each image's Overview tab on Docker Hub in step with its page in
 # docker/hub/, which is named after the repository: docker/hub/beanweb.md is
-# halicode/beanweb. Same matrix shape as release.yml, so a new image is one
-# more `include` entry here and there.
+# halicode/beanweb. A new image is one more `include` entry here, plus its
+# entries in release.yml and pr.yml.
 #
 # A workflow of its own, rather than a step in release.yml, so a wording fix
 # goes live without cutting a release, and a failure here can never hold up an

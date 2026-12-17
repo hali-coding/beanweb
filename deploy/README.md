@@ -57,8 +57,8 @@ main (`gh workflow run packages.yml --ref main`). It never deletes: a package
 dropped from `pkgs/` stays listed until someone removes the file on the
 server, which is also how a package *not* built from `pkgs/` can live there.
 A Pro app's `.pkg` is held back until the **Pro app images** workflow has
-pushed the image built from the same source (its `src-<tree>` tag); that
-workflow re-runs Packages when it finishes. The first time after this rule
+pushed the image built from the same source (its `src-<tree>` tag); Packages
+runs again by itself when that workflow finishes. The first time after this rule
 landed, images pushed before it carry no such tag, so run Pro app images once
 by hand from main (`gh workflow run proapps.yml --ref main`).
 

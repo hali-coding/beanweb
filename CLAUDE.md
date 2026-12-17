@@ -31,18 +31,25 @@ and `.github/workflows/packages.yml` builds `pkgs/` into an installable
 **packages** artifact when the packages or the format change. On main it also
 publishes those exact files to the test server's Coffee Shop catalogue
 (`/var/www/beanweb-pkgs`), so nothing in the store was copied there by hand.
-Publishing a GitHub release runs `release.yml`, one matrix leg per edition.
-Both legs build `docker/Dockerfile`, where the `EDITION` build arg picks the
-web build, the packages and the final stage. Each leg runs `docker/smoke.sh`
-against the image, then pushes it to Docker Hub as `halicode/beanweb`
+It also runs after each successful `proapps.yml`, through `workflow_run`: the
+repository's Actions policy lets only people and two bots start workflows, so
+**a `GITHUB_TOKEN` dispatch is refused**, and the workflow that made it stays
+green.
+Publishing a GitHub release runs `release.yml`, one leg per edition and
+architecture (amd64, arm64), each on a native runner.
+Every leg builds `docker/Dockerfile`, where the `EDITION` build arg picks the
+web build, the packages and the final stage, runs `docker/smoke.sh`
+against the image, then pushes it untagged; a `publish` leg per edition tags
+the two architectures as one image on Docker Hub, `halicode/beanweb`
 (desktop: nginx plus a bundled Coffee Shop) or `halicode/beanweb-pro` (the
-same, plus Postgres, proserver and two default local accounts). The account
+same, plus Postgres, proserver and two default local accounts). `pr.yml`
+builds and smoke-tests the same four on every PR. The account
 is the variable `DOCKERIO_USER` and the token is the secret `DOCKERIO_TOKEN`.
 A manual run with `push` off only builds and tests.
-`dockerhub-description.yml` has the same matrix: it publishes
+`dockerhub-description.yml` has one leg per image: it publishes
 `docker/hub/<image>.md` as each repository's Docker Hub overview. The token
-needs Read, Write & Delete scope to do that. A new image is one more `include`
-entry in both workflows.
+needs Read, Write & Delete scope to do that. A new image is one more matrix
+entry there, in both jobs of `release.yml` and in `pr.yml`'s `images`.
 
 Deploys are `deploy-*.yml`. Test (`beanweb-test.halicode.com`) and prod
 (`beanweb.halicode.com`) both run on sysweb1 behind nginx, a host **shared

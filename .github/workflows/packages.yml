@@ -10,6 +10,13 @@ name: Packages
 # lists is always what this workflow built and verified -- never a file
 # copied there by hand. PRs only build.
 #
+# It also runs each time proapps.yml finishes on main, to publish a Pro app's
+# package once the image it names has been pushed. That is a workflow_run
+# trigger and not a dispatch from proapps.yml: a dispatch made with
+# GITHUB_TOKEN runs as github-actions[bot], which the repository's Actions
+# policy does not let start workflows, and proapps.yml stays green when that
+# happens.
+#
 # The two `paths` lists are duplicated rather than shared through a YAML
 # anchor: anchors are not documented as supported in workflow files, and a
 # parse failure here would take the whole workflow out.
@@ -30,10 +37,16 @@ on:
       - 'src/lib/packages/**'
       - '.github/workflows/packages.yml'
       - 'package-lock.json'
+  workflow_run:
+    workflows: [Pro app images]
+    types: [completed]
+    branches: [main]
   workflow_dispatch:
 
+# A run after a failed proapps.yml does nothing, so it gets a group of its own:
+# in the shared one it would still cancel a real run in progress.
 concurrency:
-  group: pkgs-${{ github.workflow }}-${{ github.ref }}
+  group: pkgs-${{ github.workflow }}-${{ github.event_name == 'workflow_run' && github.event.workflow_run.conclusion != 'success' && github.run_id || github.ref }}
   cancel-in-progress: true
 
 permissions:
@@ -42,6 +55,7 @@ permissions:
 jobs:
   build:
     name: Build packages
+    if: github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -50,11 +64,16 @@ jobs:
       packages: read
     outputs:
       # false when a Pro app's image for this commit's source is not pushed
-      # yet: the artifact is still built, but publish waits for the re-run
-      # proapps.yml dispatches.
+      # yet: the artifact is still built, but publish waits for the run that
+      # follows proapps.yml.
       images-ready: ${{ steps.digests.outputs.ready }}
 
     steps:
+      # After proapps.yml this is the newest main, not that run's head_sha, and
+      # that is wanted. An older commit's packages would replace newer ones in
+      # the catalogue, and a push held back while the image was building would
+      # never be published. If main has a newer proapps/ by now, its image is
+      # not up yet, so publish is held until that run of proapps.yml finishes.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
@@ -79,8 +98,8 @@ jobs:
       # src-<tree> tag -- never :latest, which a concurrent proapps.yml run
       # may not have replaced yet. If that image is not pushed, the
       # placeholder stays (proserver refuses to deploy it) and on main the
-      # publish job is held: proapps.yml dispatches this workflow again once
-      # the image is up, and that run publishes the matching pair.
+      # publish job is held: this workflow runs again once proapps.yml has
+      # pushed the image, and that run publishes the matching pair.
       - name: Resolve Pro app image digests
         id: digests
         env:
