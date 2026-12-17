@@ -1,0 +1,15 @@
+{
+  "format": 1,
+  "id": "com.beanweb.wireupcafe",
+  "name": "WireupCafe",
+  "version": "1.0.0",
+  "kind": "sandboxed",
+  "entry": "main.js",
+  "publisher": "BeanWeb",
+  "summary": "Drag, drop and wire up your network so everything on it runs as fast as it can.",
+  "description": "Lay out your switches, routers, access points and internet line, drag in the computers, phones and NAS boxes that use them, and pull cables from port to port. Ports run from 100 Mbit to 100 gig, and every cable shows the speed it really gets.\n\nThe coffee cup shows how much of your gear's speed you are using. Tips name each choke point and fix the ones a different port can fix, and Brew Better Wiring works out the best wiring for what you already own. Switch on the traffic to watch everyone share the internet line, pull files off the NAS, or run a speed test between any two devices.\n\nPlans are saved as .wireup files.",
+  "icon": "icon.svg",
+  "window": { "defaultW": 1060, "defaultH": 660, "minW": 620, "minH": 420 },
+  "extensions": [".wireup"],
+  "permissions": ["fs"]
+}
