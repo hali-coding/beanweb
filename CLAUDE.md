@@ -19,7 +19,7 @@ npm run build:pro  # the Pro edition       -> dist-pro/
 npm run preview    # serve the production build
 npm run build:pkgs # pack pkgs/* into installable .pkg files
 npm run typecheck  # types only
-npm test           # vitest run  (790 tests)
+npm test           # vitest run  (854 tests)
 npm run test:watch # vitest, watch mode
 ```
 
@@ -823,6 +823,13 @@ build step, using `bw.fs`, `bw.setTitle`, `bw.alert` and the opened document.
 It is also where the two things a sandboxed frame *cannot* do are visible:
 there is no `allow-modals`, so `prompt()` and `confirm()` are blocked and it
 draws its own sheets, and `connect-src 'none'` means a `fetch` never leaves.
+
+`pkgs/wireup-cafe` (WireupCafe, a network planner) is the one whose rules are
+unit-tested, and shows how: the part of its `main.js` between the
+`engine` markers is pure, and `tests/wireupcafe.test.ts` cuts it out and runs
+it. Keep the DOM and `bw` out of that half. `compile` is the only function in
+it that decides what can reach what, so VLANs go there, with a higher `FORMAT`
+so that an older copy refuses the file. `pkgs/README.md` has the model.
 
 `node pkgs/build.mjs init <dir>` scaffolds a new one, and what it writes
 **already builds, installs and runs** — a working package to change, not a

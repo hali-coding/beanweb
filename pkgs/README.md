@@ -106,3 +106,40 @@ character per pixel: a hex digit indexes the sixteen-colour palette in
 `main.js`, and `.` is transparent. The palette is part of the format —
 appending to it is safe, reordering it silently recolours every icon ever
 saved.
+
+## wireup-cafe
+
+**WireupCafe** — a network planner. Drag in switches, routers, access points,
+internet lines and clients, pull cables from port to port, and it shows what
+speed every cable and every client really gets, what is holding it back, and
+how to wire the same gear better.
+
+- `index.html` holds the markup and the styles; `main.js` is the program
+- The half of `main.js` between its `engine` markers is pure, and
+  `tests/wireupcafe.test.ts` cuts it out and runs it. Nothing in there may use
+  the DOM, `bw` or anything below the closing marker
+- A package cannot ask before its window closes, so every change is also
+  written to a draft in its own folder and picked up by the next window
+
+What the numbers mean:
+
+| | |
+|---|---|
+| A cable | runs at the speed of its slower port |
+| A path | runs at the speed of its slowest cable |
+| Devices joined in a ring | keep the fastest cables that make a tree; the rest are spare |
+| A device that is neither a switch nor a router | uses one cable |
+| The internet | is reached only by a path that passes a router |
+| Wi-Fi networks on one band of one device | share that radio's airtime |
+| The score | is what the wiring gives over what the hardware allows, between every pair of clients and out to the internet |
+
+Wi-Fi rates are round real-world figures from a table, not the number on the
+box. VLANs, bonded cables and wireless links between access points are not
+modelled.
+
+### The `.wireup` format
+
+JSON with a `"wireup": 1` version, then `nodes`, `links` (cables, as two
+`[node, port]` ends) and `airs` (a client on a Wi-Fi network). Speeds are in
+Mbit/s. A file with a higher version is refused rather than read in part,
+which is what leaves room to add VLANs later.

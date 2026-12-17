@@ -19,4 +19,5 @@ pkgs/**/
 !pkgs/mushroom-command
 !pkgs/bean-sweeper
 !pkgs/crm
+!pkgs/wireup-cafe
 
