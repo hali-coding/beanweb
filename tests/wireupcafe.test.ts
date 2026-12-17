@@ -289,6 +289,23 @@ describe('the example cafe', () => {
   })
 })
 
+describe('two internet lines', () => {
+  it('sends each direction out of the line that is faster that way', () => {
+    const p = net(
+      {
+        a: { ports: [[1, 10 * G]], wan: [10 * G, 100] },
+        b: { ports: [[1, 10 * G]], wan: [100, 10 * G] },
+        r: { roles: ['router', 'switch'], ports: [[3, 10 * G]] },
+        c: { type: 'desktop', ports: [[1, 10 * G]] },
+      },
+      [['a', 1, 'r', 1], ['b', 1, 'r', 2], ['c', 1, 'r', 3]],
+    )
+    const { g } = E.analyse(p)
+    expect(E.simulate(g, 'down').total).toBe(10 * G)
+    expect(E.simulate(g, 'up').total).toBe(10 * G)
+  })
+})
+
 describe('where the ports go', () => {
   const p = net(
     { line, router, s: switchOf([2, G]), pc },

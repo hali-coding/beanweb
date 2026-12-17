@@ -255,10 +255,10 @@ function findPath(g, from, to) {
  * somewhere on the network, traffic goes there first and comes back, crossing
  * some cables twice. With no router at all, `routed` is false and nothing flows.
  */
-function internetPath(g, from) {
+function internetPath(g, from, way = 'down') {
   let best = null
   const offer = (p) => {
-    const full = { ...p, speed: Math.min(p.speed, g.nodes.get(p.egress).wan.down) }
+    const full = { ...p, speed: Math.min(p.speed, g.nodes.get(p.egress).wan[way]) }
     if (!best || full.routed > best.routed || (full.routed === best.routed && full.speed > best.speed)) best = full
   }
   const nodes = [...g.nodes.values()]
@@ -357,10 +357,11 @@ function simulate(g, mode, a, b) {
   const clients = g.plan.nodes.filter(isClient)
 
   const internet = (c, up) => {
-    const path = internetPath(g, c.id)
+    const way = up ? 'up' : 'down'
+    const path = internetPath(g, c.id, way)
     if (!path || !path.routed) return { id: c.id, client: c.id, path, uses: [] }
-    const wan = `wan:${path.egress}:${up ? 'up' : 'down'}`
-    caps.set(wan, g.nodes.get(path.egress).wan[up ? 'up' : 'down'])
+    const wan = `wan:${path.egress}:${way}`
+    caps.set(wan, g.nodes.get(path.egress).wan[way])
     return { id: c.id, client: c.id, path, reverse: !up, uses: [[wan, 1], ...usesOf(path, !up, caps)] }
   }
 
@@ -2536,7 +2537,8 @@ async function save(as) {
 
 /** True when it is fine to throw the current plan away. */
 async function settled() {
-  if (!isDirty() || !plan.nodes.length) return true
+  // Nothing on the page is nothing to lose, unless a file says otherwise.
+  if (!isDirty() || (!plan.nodes.length && !path)) return true
   const answer = await bw.alert(`Save the changes to "${docName}"?`, 'warn', ['Cancel', 'Discard', 'Save'])
   return answer === 1 || (answer === 2 && (await save(false)))
 }
