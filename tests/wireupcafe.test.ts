@@ -37,7 +37,7 @@ type Spec = Record<string, unknown>
 
 const E = new Function(
   `${engine}\nreturn { emptyPlan, makeNode, analyse, advise, percent, betterPorts, betterWiring, movesBetween,
-    findPath, internetPath, simulate, parsePlan, serialise, examplePlan, tidy, shapeOf, objective, share }`,
+    findPath, internetPath, simulate, parsePlan, serialise, examplePlan, tidy, shapeOf, flipsOf, jackPoint, objective, share }`,
 )() as {
   emptyPlan(): Plan
   makeNode(id: string, spec: Spec): Node
@@ -54,7 +54,9 @@ const E = new Function(
   serialise(p: Plan): string
   examplePlan(): Plan
   tidy(p: Plan): Plan
-  shapeOf(n: Node): { w: number; h: number }
+  shapeOf(n: Node, flipped?: string[]): { w: number; h: number }
+  flipsOf(p: Plan): Map<string, string[]>
+  jackPoint(n: Node, port: string, flipped?: string[]): { x: number; y: number; dir: number }
   objective(info: unknown): number
 }
 
@@ -283,6 +285,49 @@ describe('the example cafe', () => {
         if (a === b) continue
         expect(a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h).toBe(false)
       }
+    }
+  })
+})
+
+describe('where the ports go', () => {
+  const p = net(
+    { line, router, s: switchOf([2, G]), pc },
+    [['line', 1, 'router', 1], ['router', 2, 's', 1], ['s', 2, 'pc', 1]],
+  )
+  const at = (plan: Plan, id: string) => plan.nodes.find((n) => n.id === id)!
+
+  it('puts the line at the top and each uplink on the upper edge of what is below it', () => {
+    const q = E.tidy(p)
+    const order = ['line', 'router', 's', 'pc'].map((id) => at(q, id).y)
+    expect([...order].sort((a, b) => a - b)).toEqual(order)
+    const flips = E.flipsOf(q)
+    expect(flips.get('line')).toEqual([])
+    expect(flips.get('router')).toEqual(['p1'])
+    expect(flips.get('s')).toEqual(['p1'])
+    // A client has its ports on top already.
+    expect(flips.get('pc')).toEqual([])
+    expect(E.jackPoint(at(q, 'router'), 'p1', flips.get('router')).dir).toBe(-1)
+    expect(E.jackPoint(at(q, 'router'), 'p2', flips.get('router')).dir).toBe(1)
+  })
+
+  it('keeps every line on top when there are two', () => {
+    const q = E.tidy(net(
+      { r1: router, r2: router, l1: line, l2: line },
+      [['r1', 1, 'r2', 1], ['l1', 1, 'r1', 2], ['l2', 1, 'r2', 2]],
+    ))
+    const bottom = Math.max(at(q, 'l1').y, at(q, 'l2').y)
+    expect(Math.min(at(q, 'r1').y, at(q, 'r2').y)).toBeGreaterThan(bottom)
+  })
+
+  it('turns a client over when its switch is below it, and never resizes a card', () => {
+    const q = E.tidy(p)
+    at(q, 'pc').y = -500
+    const flips = E.flipsOf(q)
+    expect(flips.get('pc')).toEqual(['p1'])
+    expect([...flips.get('s')!].sort()).toEqual(['p1', 'p2'])
+    for (const n of q.nodes) {
+      const { w, h } = E.shapeOf(n, flips.get(n.id))
+      expect({ w, h }).toEqual({ w: E.shapeOf(n).w, h: E.shapeOf(n).h })
     }
   })
 })

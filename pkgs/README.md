@@ -121,6 +121,11 @@ how to wire the same gear better.
 - A package cannot ask before its window closes, so every change is also
   written to a draft in its own folder and picked up by the next window
 
+Which edge of a card a port is on is worked out from the plan and never saved:
+`flipsOf` puts a device's port on top when its cable goes to something above
+it, so uplinks point up and the rest hang below. *Tidy Up* lays a plan out the
+same way, with the internet lines along the top.
+
 What the numbers mean:
 
 | | |

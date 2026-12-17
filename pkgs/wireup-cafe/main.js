@@ -1116,20 +1116,20 @@ function parsePlan(text) {
 /** A small cafe, wired by somebody in a hurry. Every fault in it can be fixed. */
 function examplePlan() {
   const plan = emptyPlan()
-  const add = (id, spec, x, y) => plan.nodes.push(makeNode(id, spec, x, y))
-  add('line', { name: 'Internet line', ports: [[1, 2500]], wan: [2500, 1000] }, 60, 40)
-  add('router', { name: 'Counter router', roles: ['router', 'switch'], ports: [[4, 1000], [2, 2500]] }, 330, 60)
-  add('studio', { name: 'Studio switch', roles: ['switch'], ports: [[4, 2500], [2, 10000]] }, 330, 260)
-  add('office', { name: 'Back office switch', roles: ['switch'], ports: [[8, 1000], [2, 10000]] }, 20, 260)
-  add('ap', { name: 'Ceiling Wi-Fi', roles: ['wifi'], gen: '6', ports: [[1, 2500]], networks: [['Cafe Guest', '2.4'], ['Cafe Guest', '5'], ['Staff', '5']] }, 620, 110)
-  add('nas', { name: 'NAS', type: 'nas', ports: [[1, 10000]] }, 0, 450)
-  add('till', { name: 'Till', type: 'till', ports: [[1, 1000]] }, 125, 450)
-  add('printer', { name: 'Printer', type: 'printer', ports: [[1, 100]] }, 250, 450)
-  add('edit', { name: 'Video editor', type: 'desktop', ports: [[1, 1000], [1, 10000]] }, 390, 450)
-  add('tv', { name: 'Menu screen', type: 'tv', ports: [[1, 1000]], gen: '5' }, 520, 450)
-  add('laptop', { name: 'Laptop', type: 'laptop', ports: [], gen: '6' }, 660, 360)
-  add('phone', { name: 'Phone', type: 'phone', gen: '7' }, 790, 360)
-  add('tablet', { name: 'Tablet', type: 'tablet', gen: '5' }, 920, 360)
+  const add = (id, spec) => plan.nodes.push(makeNode(id, spec))
+  add('line', { name: 'Internet line', ports: [[1, 2500]], wan: [2500, 1000] })
+  add('router', { name: 'Counter router', roles: ['router', 'switch'], ports: [[4, 1000], [2, 2500]] })
+  add('studio', { name: 'Studio switch', roles: ['switch'], ports: [[4, 2500], [2, 10000]] })
+  add('office', { name: 'Back office switch', roles: ['switch'], ports: [[8, 1000], [2, 10000]] })
+  add('ap', { name: 'Ceiling Wi-Fi', roles: ['wifi'], gen: '6', ports: [[1, 2500]], networks: [['Cafe Guest', '2.4'], ['Cafe Guest', '5'], ['Staff', '5']] })
+  add('nas', { name: 'NAS', type: 'nas', ports: [[1, 10000]] })
+  add('till', { name: 'Till', type: 'till', ports: [[1, 1000]] })
+  add('printer', { name: 'Printer', type: 'printer', ports: [[1, 100]] })
+  add('edit', { name: 'Video editor', type: 'desktop', ports: [[1, 1000], [1, 10000]] })
+  add('tv', { name: 'Menu screen', type: 'tv', ports: [[1, 1000]], gen: '5' })
+  add('laptop', { name: 'Laptop', type: 'laptop', ports: [], gen: '6' })
+  add('phone', { name: 'Phone', type: 'phone', gen: '7' })
+  add('tablet', { name: 'Tablet', type: 'tablet', gen: '5' })
   const wire = (id, a, pa, b, pb) => plan.links.push({ id, a: [a, `p${pa}`], b: [b, `p${pb}`] })
   wire('l1', 'line', 1, 'router', 1)
   wire('l2', 'router', 2, 'studio', 1)
@@ -1143,7 +1143,7 @@ function examplePlan() {
   plan.airs.push({ id: 'a1', client: 'laptop', node: 'ap', network: 'w3' })
   plan.airs.push({ id: 'a2', client: 'phone', node: 'ap', network: 'w1' })
   plan.airs.push({ id: 'a3', client: 'tablet', node: 'ap', network: 'w2' })
-  return plan
+  return tidy(plan)
 }
 
 /* --- where things are drawn ------------------------------------------------ *
@@ -1155,20 +1155,24 @@ const CLIENT_W = 108
 const CHIP_H = 20
 const textW = (s, px = 6.6) => Math.ceil(String(s).length * px)
 
-function shapeOf(node) {
+/**
+ * The size of a card, and where everything on it goes.
+ *
+ * A device has its ports along the bottom and a client along the top. `flipped`
+ * lists the ports that go on the other edge, in order: see `flipsOf`. It moves
+ * ports about but never changes the size, or a card would twitch as it is
+ * dragged past its neighbours.
+ */
+function shapeOf(node, flipped = []) {
   const jacks = new Map()
   if (isClient(node)) {
-    const n = node.ports.length
-    const cols = Math.min(n, 3)
-    const rows = n ? Math.ceil(n / 3) : 0
-    node.ports.forEach((p, i) => {
-      const row = Math.floor(i / 3)
-      const inRow = row === rows - 1 ? n - row * 3 : cols
-      jacks.set(p.id, { x: (CLIENT_W - (inRow * JACK.dx - 3)) / 2 + (i % 3) * JACK.dx, y: -9 + row * JACK.dy })
-    })
+    const rows = Math.ceil(node.ports.length / 3)
     const top = rows ? 14 + (rows - 1) * JACK.dy : 6
     const h = top + 38 + 18 + (node.gen ? 24 : 4)
     const badge = node.gen ? { x: 9, y: top + 56, w: CLIENT_W - 18, h: 18 } : null
+    const over = flipped.slice(0, 3)
+    placeRows(jacks, node.ports.filter((p) => !over.includes(p.id)).map((p) => p.id), 3, CLIENT_W, -9)
+    placeRows(jacks, over, 3, CLIENT_W, h - 5)
     return { w: CLIENT_W, h, jacks, icon: { x: CLIENT_W / 2 - 17, y: top + 2, size: 34 }, label: top + 50, badge }
   }
   if (isLine(node)) {
@@ -1192,27 +1196,65 @@ function shapeOf(node) {
     }
     if (chips.length) y += CHIP_H + 8
   }
-  const left = (w - (cols * JACK.dx - 3)) / 2
-  node.ports.forEach((p, i) => jacks.set(p.id, { x: left + (i % cols) * JACK.dx, y: y + 2 + Math.floor(i / cols) * JACK.dy }))
-  // The last row hangs over the bottom edge, where the cables come out.
-  return { w, h: y + (rows ? rows * JACK.dy - 8 : 4), jacks, chips }
+  const h = y + (rows ? rows * JACK.dy - 8 : 4)
+  const over = flipped.slice(0, Math.floor((w - 12) / JACK.dx))
+  const under = node.ports.filter((p) => !over.includes(p.id)).map((p) => p.id)
+  // The last row hangs over the bottom edge, where the cables come out, and
+  // the flipped ones stick out of the top far enough to miss the name.
+  placeRows(jacks, under, cols, w, h - 13 - (Math.ceil(under.length / cols) - 1) * JACK.dy)
+  placeRows(jacks, over, over.length, w, -14)
+  return { w, h, jacks, chips }
+}
+
+/** Ports in rows, each row in the middle of the card. */
+function placeRows(jacks, ids, cols, w, y) {
+  ids.forEach((id, i) => {
+    const row = Math.floor(i / cols)
+    const inRow = Math.min(cols, ids.length - row * cols)
+    jacks.set(id, { x: (w - (inRow * JACK.dx - 3)) / 2 + (i % cols) * JACK.dx, y: y + row * JACK.dy })
+  })
+}
+
+/** Whether one card is wholly above another, give or take a port. */
+const isAbove = (a, b) => a.y + shapeOf(a).h < b.y + 10
+
+/**
+ * Which ports belong on the other edge of their card, by node: on a device the
+ * ones whose cable goes to something above it, on a client the ones whose cable
+ * goes to something below. Left to right in the order of what they lead to, so
+ * that uplinks side by side do not cross. An internet line keeps its one port
+ * underneath, because nothing is meant to be above it.
+ */
+function flipsOf(plan) {
+  const nodes = new Map(plan.nodes.map((n) => [n.id, n]))
+  const found = new Map(plan.nodes.map((n) => [n.id, []]))
+  for (const l of plan.links) {
+    for (const [mine, theirs] of [[l.a, l.b], [l.b, l.a]]) {
+      const n = nodes.get(mine[0])
+      const other = nodes.get(theirs[0])
+      if (isLine(n) || !(isClient(n) ? isAbove(n, other) : isAbove(other, n))) continue
+      found.get(n.id).push({ port: mine[1], x: other.x + shapeOf(other).w / 2 })
+    }
+  }
+  return new Map([...found].map(([id, list]) => [id, list.sort((a, b) => a.x - b.x).map((f) => f.port)]))
 }
 
 /** Where a cable meets a port, and which way it leaves. */
-function jackPoint(node, portId) {
-  const j = shapeOf(node).jacks.get(portId)
-  const up = isClient(node)
+function jackPoint(node, portId, flipped) {
+  const shape = shapeOf(node, flipped)
+  const j = shape.jacks.get(portId)
+  const up = j.y < 0 || (isClient(node) && j.y < shape.h - 5)
   return { x: node.x + j.x + JACK.w / 2, y: node.y + j.y + (up ? 0 : JACK.h), dir: up ? -1 : 1 }
 }
 
-function chipPoint(node, networkId) {
+function chipPoint(node, networkId, up = false) {
   const c = shapeOf(node).chips.find((x) => x.id === networkId)
-  return { x: node.x + (c ? c.x + c.w / 2 : 20), y: node.y + (c ? c.y + CHIP_H : 20), dir: 1 }
+  return { x: node.x + (c ? c.x + c.w / 2 : 20), y: node.y + (c ? c.y + (up ? 0 : CHIP_H) : 20), dir: up ? -1 : 1 }
 }
 
-/** A Wi-Fi link reaches a client at the top of its card, clear of any ports. */
-function airPoint(node) {
-  return { x: node.x + (node.ports.length ? CLIENT_W - 12 : CLIENT_W / 2), y: node.y, dir: -1 }
+/** A Wi-Fi link reaches a client at the edge of its card, clear of any ports. */
+function airPoint(node, down = false) {
+  return { x: node.x + (node.ports.length ? CLIENT_W - 12 : CLIENT_W / 2), y: node.y + (down ? shapeOf(node).h : 0), dir: down ? 1 : -1 }
 }
 
 /** A cable hanging between two points: slack grows with the distance. */
@@ -1252,7 +1294,10 @@ function freeSpot(plan, size, x, y) {
   return { x, y }
 }
 
-/** Space the plan out as a tree, from the internet line down. */
+/**
+ * Space the plan out as a tree: internet lines along the top, the routers they
+ * feed under them, and everything else below those.
+ */
 function tidy(plan) {
   const next = clonePlan(plan)
   const g = compile(next)
@@ -1262,7 +1307,14 @@ function tidy(plan) {
   const owned = new Map(next.nodes.map((n) => [n.id, []]))
   for (const c of next.nodes.filter(isClient)) {
     const best = [...g.attach.get(c.id)].filter((l) => g.tree.has(l.to)).sort((x, y) => y.e.speed - x.e.speed)[0]
-    if (best) owned.get(best.to).push(c)
+    if (best) owned.get(best.to).push({ c, e: best.e })
+  }
+  // Left to right in the order of the ports they hang from, so that cables
+  // leaving the same switch do not cross.
+  const slot = (node, edge) => {
+    if (edge.type === 'air') return node.networks.findIndex((w) => w.id === next.airs.find((x) => x.id === edge.id).network)
+    const l = next.links.find((x) => x.id === edge.id)
+    return node.ports.findIndex((p) => p.id === (l.a[0] === node.id ? l.a : l.b)[1])
   }
 
   // Lays a device and everything below it out with its top left at 0,0.
@@ -1270,7 +1322,8 @@ function tidy(plan) {
     placed.add(node.id)
     const size = shapeOf(node)
     const below = []
-    const mine = owned.get(node.id)
+    const hung = owned.get(node.id).map(({ c, e }) => ({ c, at: slot(node, e) })).sort((a, b) => a.at - b.at)
+    const mine = hung.map((h) => h.c)
     if (mine.length) {
       mine.forEach((c) => placed.add(c.id))
       const cols = Math.min(6, mine.length)
@@ -1282,9 +1335,12 @@ function tidy(plan) {
         row.forEach((c, k) => items.push({ node: c, x: shift + k * (CLIENT_W + 18), y }))
         y += Math.max(...row.map((c) => shapeOf(c).h)) + 44
       }
-      below.push({ w: cols * (CLIENT_W + 18) - 18 + (mine.length > cols ? (CLIENT_W + 18) / 2 : 0), h: y - 44, items })
+      below.push({ w: cols * (CLIENT_W + 18) - 18 + (mine.length > cols ? (CLIENT_W + 18) / 2 : 0), h: y - 44, items, at: hung.reduce((sum, h) => sum + h.at, 0) / hung.length })
     }
-    for (const { to } of g.tree.get(node.id)) if (!placed.has(to)) below.push(block(nodeOf(next, to)))
+    for (const { e, to } of g.tree.get(node.id)) {
+      if (!placed.has(to) && !isLine(nodeOf(next, to))) below.push({ ...block(nodeOf(next, to)), at: slot(node, e) })
+    }
+    below.sort((a, b) => a.at - b.at)
     const span = below.reduce((s, b) => s + b.w + GAP_X, -GAP_X)
     const w = Math.max(size.w, span)
     const items = [{ node, x: (w - size.w) / 2, y: 0 }]
@@ -1296,17 +1352,35 @@ function tidy(plan) {
     return { w, h: size.h + (below.length ? GAP_Y + Math.max(...below.map((b) => b.h)) : 0), items }
   }
 
-  const devices = next.nodes.filter((n) => !isClient(n))
-  const roots = [...devices].sort((x, y) => (isLine(y) - isLine(x)) || (isRouter(y) - isRouter(x)) || (topSpeed(y) - topSpeed(x)))
+  const lines = next.nodes.filter(isLine)
+  const feeds = (n) => g.tree.get(n.id).some((t) => isLine(nodeOf(next, t.to)))
+  const roots = next.nodes.filter((n) => n.kind === 'device')
+  roots.sort((x, y) => (feeds(y) - feeds(x)) || (isRouter(y) - isRouter(x)) || (topSpeed(y) - topSpeed(x)))
+  const first = lines.length ? shapeOf(lines[0]).h + GAP_Y : 0
   let left = 0
   let bottom = 0
   for (const r of roots) {
     if (placed.has(r.id)) continue
     const b = block(r)
-    for (const it of b.items) { it.node.x = Math.round(left + it.x); it.node.y = Math.round(it.y) }
+    for (const it of b.items) { it.node.x = Math.round(left + it.x); it.node.y = Math.round(first + it.y) }
     left += b.w + 70
-    bottom = Math.max(bottom, b.h)
+    bottom = Math.max(bottom, first + b.h)
   }
+  // Each line over the middle of what it feeds, and the idle ones at the end.
+  const aims = lines.map((line) => {
+    const [fed] = g.tree.get(line.id)
+    const under = fed && nodeOf(next, fed.to)
+    return { line, x: under ? under.x + (shapeOf(under).w - shapeOf(line).w) / 2 : Infinity }
+  })
+  let edge = -Infinity
+  for (const { line, x } of aims.sort((a, b) => (a.x === b.x ? 0 : a.x - b.x))) {
+    placed.add(line.id)
+    const at = x === Infinity ? Math.max(edge, 0) : Math.max(edge, x)
+    line.x = Math.round(at)
+    line.y = 0
+    edge = line.x + shapeOf(line).w + GAP_X
+  }
+  bottom = Math.max(bottom, first)
   next.nodes.filter((n) => !placed.has(n.id)).forEach((n, i) => {
     n.x = (i % 8) * (CLIENT_W + 22)
     n.y = bottom + 70 + Math.floor(i / 8) * 150
@@ -1408,6 +1482,8 @@ let tips = []
 let sim = null
 let brewed = null
 let sel = null
+/** Ports on the other edge of their card, by node: `flipsOf` the plan as drawn. */
+let flips = new Map()
 let tab = 'tips'
 let flowMode = ''
 let pair = { a: null, b: null }
@@ -1497,14 +1573,14 @@ function paintView() {
 
 function jackSvg(node, port, j, link) {
   const speed = link ? info.g.byId.get(link.id).speed : 0
-  const label = `${node.name} port, ${speedName(port.speed)}${link ? ', in use' : ', free'}`
+  const label = `${node.name} port ${node.ports.indexOf(port) + 1}, ${speedName(port.speed)}${link ? ', in use' : ', free'}`
   return `<g class="jack" data-jack="${port.id}" transform="translate(${j.x} ${j.y})"><title>${esc(label)}</title>
     <rect width="${JACK.w}" height="${JACK.h}" rx="3" fill="${link ? colourOf(speed) : '#2d3238'}" stroke="${COLOURS[port.speed]}" stroke-width="2"/>
     <text x="${JACK.w / 2}" y="${JACK.h / 2 + 3}" fill="#fff">${speedName(port.speed)}</text></g>`
 }
 
 function nodeSvg(n, used, flags) {
-  const s = shapeOf(n)
+  const s = shapeOf(n, flips.get(n.id))
   const cls = ['node', sel && sel.type === 'node' && sel.id === n.id ? 'sel' : '', flags.has(n.id) || pair.a === n.id || pair.b === n.id ? 'flag' : ''].join(' ')
   const jacks = n.ports.map((p) => jackSvg(n, p, s.jacks.get(p.id), used.get(keyOf(n.id, p.id)))).join('')
   const open = `<g class="${cls}" data-node="${n.id}" tabindex="0" role="button" aria-label="${esc(n.name)}" transform="translate(${n.x} ${n.y})">`
@@ -1536,13 +1612,14 @@ function nodeSvg(n, used, flags) {
 }
 
 /** The two points an edge runs between. `at` overrides a node being dragged. */
-function endsOf(edge, at = (id) => nodeOf(plan, id)) {
+function endsOf(edge, at = (id) => nodeOf(plan, id), over = flips) {
   if (edge.type === 'wire') {
     const l = plan.links.find((x) => x.id === edge.id)
-    return [jackPoint(at(l.a[0]), l.a[1]), jackPoint(at(l.b[0]), l.b[1])]
+    return [l.a, l.b].map(([id, port]) => jackPoint(at(id), port, over.get(id)))
   }
   const w = plan.airs.find((x) => x.id === edge.id)
-  return [airPoint(at(w.client)), chipPoint(at(w.node), w.network)]
+  const high = isAbove(at(w.client), at(w.node))
+  return [airPoint(at(w.client), high), chipPoint(at(w.node), w.network, high)]
 }
 
 /** What the traffic does to each edge: the rate each way, and how full it is. */
@@ -1565,9 +1642,13 @@ function loads() {
   return out
 }
 
-const cardBoxes = (at = (id) => nodeOf(plan, id)) => plan.nodes.map((n) => ({ x: at(n.id).x, y: at(n.id).y - 10, w: shapeOf(n).w, h: shapeOf(n).h + 10 }))
+const cardBoxes = (at = (id) => nodeOf(plan, id)) => plan.nodes.map((n) => ({ x: at(n.id).x, y: at(n.id).y - 14, w: shapeOf(n).w, h: shapeOf(n).h + 20 }))
+
+/** How far under a client its rate goes: further when it has a port down there. */
+const rateDrop = (n, over) => (isClient(n) && over.get(n.id).length ? 25 : 11)
 
 function paintScene() {
+  flips = flipsOf(plan)
   const used = occupancy(plan)
   const flags = new Set()
   const slow = new Set(tips.filter((t) => t.edge && t.level !== 'info').map((t) => t.edge))
@@ -1607,7 +1688,7 @@ function paintScene() {
     const s = shapeOf(n)
     const text = sim.rate.get(f.id) ? rateName(sim.rate.get(f.id)) : 'Nothing'
     const w = textW(text, 6.2) + 14
-    return `<g class="rate" data-rate="${n.id}" transform="translate(${n.x + s.w / 2} ${n.y + s.h + 11})"><rect x="${-w / 2}" y="-8" width="${w}" height="17" rx="3"/><text y="4">${text}</text></g>`
+    return `<g class="rate" data-rate="${n.id}" transform="translate(${n.x + s.w / 2} ${n.y + s.h + rateDrop(n, flips)})"><rect x="${-w / 2}" y="-8" width="${w}" height="17" rx="3"/><text y="4">${text}</text></g>`
   }).join('')
   if (focusId) {
     const again = world.querySelector(`[data-node="${focusId}"]`)
@@ -2010,9 +2091,21 @@ function dragNode(g) {
   world.querySelector(`[data-node="${n.id}"]`).setAttribute('transform', `translate(${moved.x} ${moved.y})`)
   const at = (id) => (id === n.id ? moved : nodeOf(plan, id))
   const boxes = cardBoxes(at)
+  // Going past a neighbour can send a port to the other edge, here or on the
+  // neighbour, and that moves the ports beside it and their cables too.
+  const over = flipsOf({ ...plan, nodes: plan.nodes.map((x) => at(x.id)) })
+  const near = new Set([n.id])
+  for (const e of info.g.edges) if (e.u === n.id || e.v === n.id) near.add(e.u).add(e.v)
+  for (const id of near) {
+    const { jacks } = shapeOf(nodeOf(plan, id), over.get(id))
+    for (const el of world.querySelectorAll(`[data-node="${id}"] [data-jack]`)) {
+      const j = jacks.get(el.dataset.jack)
+      el.setAttribute('transform', `translate(${j.x} ${j.y})`)
+    }
+  }
   for (const e of info.g.edges) {
-    if (e.u !== n.id && e.v !== n.id) continue
-    const { d, along } = cablePath(...endsOf(e, at))
+    if (!near.has(e.u) && !near.has(e.v)) continue
+    const { d, along } = cablePath(...endsOf(e, at, over))
     world.querySelector(`[data-edge="${e.id}"]`).setAttribute('d', d)
     const el = world.querySelector(`[data-e="${e.id}"]`)
     for (const p of el.querySelectorAll(':scope > path')) p.setAttribute('d', d)
@@ -2022,7 +2115,7 @@ function dragNode(g) {
   }
   const rate = world.querySelector(`[data-rate="${n.id}"]`)
   const s = shapeOf(n)
-  if (rate) rate.setAttribute('transform', `translate(${moved.x + s.w / 2} ${moved.y + s.h + 11})`)
+  if (rate) rate.setAttribute('transform', `translate(${moved.x + s.w / 2} ${moved.y + s.h + rateDrop(n, over)})`)
 }
 
 /** Light up everywhere the cable or the Wi-Fi link could go. */
@@ -2080,7 +2173,11 @@ function targetAt(g, e) {
   const used = occupancy(plan)
   if (g.link) for (const [k, l] of used) if (l.id === g.link) used.delete(k)
   const from = portOf(nodeOf(plan, g.fixed[0]), g.fixed[1]).speed
-  const jack = el.closest('[data-jack]')
+  // An uplink in use sits in the middle of the top edge, right where a cable
+  // meant for the whole device gets dropped, so it counts as the card.
+  const hit = el.closest('[data-jack]')
+  const uplink = hit && !isClient(node) && flips.get(id).includes(hit.dataset.jack) && used.has(keyOf(id, hit.dataset.jack))
+  const jack = uplink ? null : hit
   const port = jack ? portOf(node, jack.dataset.jack) : pickPort(node, used, from)
   if (!port) return no(node.ports.length ? 'All full' : 'No ports')
   if (used.has(keyOf(id, port.id))) return no('Taken')
@@ -2101,10 +2198,11 @@ function pull(g, e) {
   g.over = target && target.el
   if (g.over) g.over.classList.add(g.over.matches('[data-node]') ? 'drop' : 'hover')
 
-  const from = g.kind === 'wire'
-    ? jackPoint(nodeOf(plan, g.fixed[0]), g.fixed[1])
-    : g.client ? airPoint(nodeOf(plan, g.client)) : chipPoint(nodeOf(plan, g.node), g.network)
   const p = toWorld(e)
+  const beyond = (n) => (g.client ? p.y > n.y + shapeOf(n).h : p.y < n.y)
+  const from = g.kind === 'wire'
+    ? jackPoint(nodeOf(plan, g.fixed[0]), g.fixed[1], flips.get(g.fixed[0]))
+    : g.client ? airPoint(nodeOf(plan, g.client), beyond(nodeOf(plan, g.client))) : chipPoint(nodeOf(plan, g.node), g.network, beyond(nodeOf(plan, g.node)))
   const base = g.kind === 'wire' ? portOf(nodeOf(plan, g.fixed[0]), g.fixed[1]).speed : 0
   const colour = target && target.speed ? colourOf(target.speed) : base ? COLOURS[base] : '#4a7fd4'
   const band = $('.band')
@@ -2205,8 +2303,10 @@ function fitView() {
   const y1 = Math.max(...boxes.map((b) => b[3]))
   const [w, h] = [scene.clientWidth, scene.clientHeight]
   if (!w || !h) return
-  const k = Math.max(0.2, Math.min(1.15, (w - 40) / (x1 - x0), (h - 50) / (y1 - y0)))
-  view = { k, x: (w - (x1 - x0) * k) / 2 - x0 * k, y: (h - (y1 - y0) * k) / 2 - y0 * k }
+  // Clear of the hint while there is one.
+  const top = $('.hint').hidden ? 0 : $('.hint').offsetHeight + 10
+  const k = Math.max(0.2, Math.min(1.15, (w - 40) / (x1 - x0), (h - top - 50) / (y1 - y0)))
+  view = { k, x: (w - (x1 - x0) * k) / 2 - x0 * k, y: top + (h - top - (y1 - y0) * k) / 2 - y0 * k }
   paintView()
 }
 
@@ -2263,7 +2363,16 @@ $('.gear').addEventListener('click', (e) => {
   const item = e.target.closest('[data-item]')
   if (!item || item.dataset.dragged) return
   const spec = SHELF[item.dataset.item]
-  const spot = freeSpot(plan, shapeOf(makeNode('x', spec)), (scene.clientWidth / 2 - view.x) / view.k, (scene.clientHeight / 2 - view.y) / view.k)
+  const size = shapeOf(makeNode('x', spec))
+  const mid = { x: (scene.clientWidth / 2 - view.x) / view.k, y: (scene.clientHeight / 2 - view.y) / view.k }
+  // The internet comes in at the top, above whatever is there already.
+  // A second line goes beside the first.
+  const last = plan.nodes.filter(isLine).sort((a, b) => b.x - a.x)[0]
+  const spot = !spec.wan || !plan.nodes.length
+    ? freeSpot(plan, size, mid.x, mid.y)
+    : last
+      ? freeSpot(plan, size, last.x + shapeOf(last).w + size.w / 2 + 34, last.y + size.h / 2)
+      : freeSpot(plan, size, mid.x, Math.min(...plan.nodes.map((n) => n.y)) - size.h / 2 - 80)
   tab = 'details'
   addNode(spec, spot.x, spot.y)
   if (follow) fitView()
@@ -2562,6 +2671,7 @@ async function start() {
   adopt(examplePlan(), { name: 'Example cafe' })
   $('.hint span').textContent = 'This cafe was wired in a hurry. Drag a plug to a faster port, or press Brew Better Wiring.'
   $('.hint').hidden = false
+  fitView()
 }
 
 void start()
