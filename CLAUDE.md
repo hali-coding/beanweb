@@ -19,7 +19,7 @@ npm run build:pro  # the Pro edition       -> dist-pro/
 npm run preview    # serve the production build
 npm run build:pkgs # pack pkgs/* into installable .pkg files
 npm run typecheck  # types only
-npm test           # vitest run  (854 tests)
+npm test           # vitest run  (855 tests)
 npm run test:watch # vitest, watch mode
 ```
 

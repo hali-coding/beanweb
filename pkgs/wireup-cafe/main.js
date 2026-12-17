@@ -21,11 +21,16 @@
 /*
  * The plan.
  *
- *   node    device: roles { switch, router, wifi, internet }, ports, gen,
- *                   networks, wan { down, up }
+ *   node    line:   the internet coming into the building: one port, and a
+ *                   plan, wan { down, up }
+ *           device: roles { switch, router, wifi }, ports, gen, networks
  *           client: type, ports, gen (null when it has no Wi-Fi)
  *   link    a cable, between two [nodeId, portId] ends
  *   air     a client joined to one Wi-Fi network of one device
+ *
+ * The internet is a thing of its own and never a role of a router: a router is
+ * plugged into a line like anything else, so the cable between the two is there
+ * to be seen, and to be too slow.
  *
  * Every speed is in Mbit/s. A plan is never changed in place: each operation
  * takes one and returns another, so undo is a list of plans and "unsaved" is
@@ -43,7 +48,7 @@ const MAX_PORTS = 64
 const MAX_NODES = 200
 const BAND_IDS = ['2.4', '5', '6']
 const GENS = ['4', '5', '6', '6E', '7']
-const ROLES = ['switch', 'router', 'wifi', 'internet']
+const ROLES = ['switch', 'router', 'wifi']
 const CLIENT_TYPES = ['nas', 'server', 'desktop', 'laptop', 'phone', 'tablet', 'tv', 'console', 'printer', 'camera', 'till', 'other']
 const STORAGE_TYPES = ['nas', 'server']
 
@@ -71,6 +76,8 @@ const clonePlan = (plan) => structuredClone(plan)
 const nodeOf = (plan, id) => plan.nodes.find((n) => n.id === id)
 const portOf = (node, id) => node.ports.find((p) => p.id === id)
 const isClient = (n) => n.kind === 'client'
+const isLine = (n) => n.kind === 'line'
+const isRouter = (n) => n.kind === 'device' && n.roles.router
 /** Only a switch or a router passes traffic from one of its cables to another. */
 const forwards = (n) => n.kind === 'device' && (n.roles.switch || n.roles.router)
 const topSpeed = (node) => node.ports.reduce((m, p) => Math.max(m, p.speed), 0)
@@ -110,13 +117,15 @@ function makeNode(id, spec, x = 0, y = 0) {
   if (spec.type) {
     return { id, kind: 'client', name: spec.name, x, y, ports, type: spec.type, gen: spec.gen || null }
   }
+  if (spec.wan) {
+    return { id, kind: 'line', name: spec.name, x, y, ports, wan: { down: spec.wan[0], up: spec.wan[1] } }
+  }
   const roles = {}
   for (const r of ROLES) roles[r] = (spec.roles || []).includes(r)
   return {
     id, kind: 'device', name: spec.name, x, y, ports, roles,
     gen: spec.gen || '6',
     networks: (spec.networks || []).map(([ssid, band], i) => ({ id: `w${i + 1}`, ssid, band })),
-    wan: { down: spec.wan ? spec.wan[0] : 1000, up: spec.wan ? spec.wan[1] : 1000 },
   }
 }
 
@@ -144,9 +153,9 @@ function compile(plan) {
     const pa = portOf(a, l.a[1])
     const pb = portOf(b, l.b[1])
     const e = { id: l.id, type: 'wire', u: a.id, v: b.id, speed: Math.min(pa.speed, pb.speed), state: 'active' }
-    // A modem or a plain access point has one cable to the rest of the world.
+    // A plain access point has one cable to the rest of the world.
     for (const n of [a, b]) {
-      if (n.kind !== 'device' || forwards(n)) continue
+      if (isClient(n) || forwards(n)) continue
       if (firstCable.has(n.id)) { e.state = 'nofwd'; e.at = n.id }
     }
     if (e.state === 'active') for (const n of [a, b]) if (!firstCable.has(n.id)) firstCable.set(n.id, l.id)
@@ -252,16 +261,16 @@ function internetPath(g, from) {
     const full = { ...p, speed: Math.min(p.speed, g.nodes.get(p.egress).wan.down) }
     if (!best || full.routed > best.routed || (full.routed === best.routed && full.speed > best.speed)) best = full
   }
-  const devices = [...g.nodes.values()].filter((n) => n.kind === 'device')
-  for (const line of devices.filter((n) => n.roles.internet)) {
+  const nodes = [...g.nodes.values()]
+  for (const line of nodes.filter(isLine)) {
     const straight = findPath(g, from, line.id)
     if (!straight) continue
-    if (straight.nodes.some((id) => g.nodes.get(id).kind === 'device' && g.nodes.get(id).roles.router)) {
+    if (straight.nodes.some((id) => isRouter(g.nodes.get(id)))) {
       offer({ ...straight, egress: line.id, routed: true, detour: null })
       continue
     }
     let viaRouter = false
-    for (const r of devices.filter((n) => n.roles.router)) {
+    for (const r of nodes.filter(isRouter)) {
       const there = findPath(g, from, r.id)
       const out = findPath(g, r.id, line.id)
       if (!there || !out) continue
@@ -340,7 +349,7 @@ function usesOf(path, reverse, caps) {
  *
  *   down / up   every client uses the internet at once
  *   files       every client reads from the storage it reaches fastest
- *   pair        one transfer, from `a` to `b`; `b` may be an internet device
+ *   pair        one transfer, from `a` to `b`; `b` may be an internet line
  */
 function simulate(g, mode, a, b) {
   const caps = new Map()
@@ -370,7 +379,7 @@ function simulate(g, mode, a, b) {
     }
   } else if (mode === 'pair' && a && b) {
     const target = g.nodes.get(b)
-    if (target.kind === 'device') flows.push(internet(g.nodes.get(a), false))
+    if (isLine(target)) flows.push(internet(g.nodes.get(a), false))
     else {
       const path = findPath(g, a, b)
       flows.push({ id: a, client: a, path, reverse: false, uses: path ? usesOf(path, false, caps) : [] })
@@ -466,7 +475,7 @@ function analyse(plan) {
     }
   }
 
-  const lines = plan.nodes.filter((n) => n.kind === 'device' && n.roles.internet)
+  const lines = plan.nodes.filter(isLine)
   const exits = new Map()
   if (lines.length) {
     const best = Math.max(...lines.map((n) => n.wan.down))
@@ -717,14 +726,13 @@ function plugInto(plan, client, hosts, reachOf = () => Infinity, keep = null, li
 
 /**
  * Wire the devices into a tree around `core`, then hang the clients off it.
- * A modem goes straight onto the router, so that everyone's way out passes it.
+ * The internet line goes straight onto the router, so that everyone's way out passes it.
  */
 function rebuildAround(plan, core) {
   const next = { nodes: plan.nodes, links: [], airs: plan.airs.map((w) => ({ ...w })) }
-  const devices = plan.nodes.filter((n) => n.kind === 'device')
+  const devices = plan.nodes.filter((n) => !isClient(n))
   const between = (a, b) => plan.links.find((l) => (l.a[0] === a && l.b[0] === b) || (l.b[0] === a && l.a[0] === b))
-  const lineOnly = (n) => n.roles.internet && !n.roles.router
-  const router = devices.find((n) => n.roles.router)
+  const router = devices.find(isRouter)
 
   const connect = (a, b, speed) => {
     const used = occupancy(next)
@@ -741,11 +749,11 @@ function rebuildAround(plan, core) {
   }
 
   if (router) {
-    for (const d of devices.filter(lineOnly)) connect(d, router, Math.min(topSpeed(d), fastest(router)))
+    for (const d of devices.filter(isLine)) connect(d, router, Math.min(topSpeed(d), fastest(router)))
   }
   const inTree = [core]
   const depth = new Map([[core.id, 0]])
-  const waiting = devices.filter((d) => d !== core && !(router && lineOnly(d)))
+  const waiting = devices.filter((d) => d !== core && !(router && isLine(d)))
   while (waiting.length) {
     let best = null
     for (const t of inTree) {
@@ -939,16 +947,19 @@ function advise(info) {
     if (devices.length < 2 || cabled.has(d.id)) continue
     add('warn', `${d.name} is not plugged into anything`, 'Drag a cable from one of its ports to another device.', { nodes: [d.id] })
   }
+  for (const line of info.lines) {
+    if (devices.length && !cabled.has(line.id)) add('warn', `${line.name} is not plugged into anything`, 'Drag a cable from its port to your router.', { nodes: [line.id] })
+  }
 
   if (info.clients.length && devices.length && !info.lines.length) {
-    add('warn', 'There is no internet here', 'Add an internet line, or tick Internet on the device that has one.')
+    add('warn', 'There is no internet here', 'Drag in an internet line and plug your router into it.')
   }
   const online = info.clients.filter((c) => g.attach.get(c.id).length)
   if (info.lines.length) {
     const noRouter = online.filter((c) => info.exits.get(c.id) && !info.exits.get(c.id).routed)
     if (noRouter.length) {
-      add('error', 'Nothing here is a router',
-        `${list(noRouter.map((c) => c.name))} can reach the internet line, but it takes a router to get out through it. Tick Router on a device between them.`,
+      add('error', 'There is no router on the way out',
+        `${list(noRouter.map((c) => c.name))} can reach the internet line, but it takes a router to get out through it. Put one between them.`,
         { nodes: info.lines.map((n) => n.id) })
     }
     const cutOff = online.filter((c) => !info.exits.get(c.id))
@@ -961,9 +972,9 @@ function advise(info) {
         'Internet traffic goes to the router and then back out over the same cables. Put the router between the internet line and everything else.',
         { nodes: [detour.detour] })
     }
-    const double = online.map((c) => info.exits.get(c.id)).find((p) => p && p.nodes.filter((id) => g.nodes.get(id).kind === 'device' && g.nodes.get(id).roles.router).length > 1)
+    const double = online.map((c) => info.exits.get(c.id)).find((p) => p && p.nodes.filter((id) => isRouter(g.nodes.get(id))).length > 1)
     if (double) {
-      const routers = [...new Set(double.nodes.filter((id) => g.nodes.get(id).kind === 'device' && g.nodes.get(id).roles.router))]
+      const routers = [...new Set(double.nodes.filter((id) => isRouter(g.nodes.get(id))))]
       if (routers.length > 1) {
         add('info', 'Two routers in a row', `Traffic passes ${list(routers.map(name))}, so addresses get translated twice. It works, but games and calls can suffer. Untick Router on one of them.`, { nodes: routers })
       }
@@ -987,7 +998,7 @@ function advise(info) {
     const victims = info.held.get(e.id)
     const fastest = victims.reduce((m, v) => Math.max(m, v.could), 0)
     const pairs = victims.filter((v) => v.could === fastest)
-    const toLine = pairs.length && g.nodes.get(pairs[0].b).kind === 'device'
+    const toLine = pairs.length && isLine(g.nodes.get(pairs[0].b))
     let why = !pairs.length
       ? `Everyone behind it could pull ${speedName(want)} from the internet together.`
       : toLine
@@ -1063,14 +1074,18 @@ function parsePlan(text) {
     const base = { id: nodeId, kind: n.kind, name: str(n.name, 'Unnamed'), x: num(n.x, 0, -1e5, 1e5), y: num(n.y, 0, -1e5, 1e5), ports }
     if (n.kind === 'client') {
       plan.nodes.push({ ...base, type: CLIENT_TYPES.includes(n.type) ? n.type : 'other', gen: GENS.includes(n.gen) ? n.gen : null })
+    } else if (n.kind === 'line') {
+      const wan = n.wan && typeof n.wan === 'object' ? n.wan : {}
+      plan.nodes.push({
+        ...base, ports: ports.length ? ports.slice(0, 1) : [{ id: 'p1', speed: 1000 }],
+        wan: { down: num(wan.down, 1000, 1, 1e6), up: num(wan.up, 1000, 1, 1e6) },
+      })
     } else if (n.kind === 'device') {
       const roles = {}
       for (const r of ROLES) roles[r] = Boolean(n.roles && n.roles[r])
-      const wan = n.wan && typeof n.wan === 'object' ? n.wan : {}
       plan.nodes.push({
         ...base, roles, gen: GENS.includes(n.gen) ? n.gen : '6',
         networks: unique(arr(n.networks)).slice(0, 16).map((w) => ({ id: w.id, ssid: str(w.ssid, 'Wi-Fi', 32), band: BAND_IDS.includes(w.band) ? w.band : '5' })),
-        wan: { down: num(wan.down, 1000, 1, 1e6), up: num(wan.up, 1000, 1, 1e6) },
       })
     }
   }
@@ -1102,7 +1117,7 @@ function parsePlan(text) {
 function examplePlan() {
   const plan = emptyPlan()
   const add = (id, spec, x, y) => plan.nodes.push(makeNode(id, spec, x, y))
-  add('modem', { name: 'Fibre box', roles: ['internet'], ports: [[1, 2500]], wan: [2500, 1000] }, 60, 40)
+  add('line', { name: 'Internet line', ports: [[1, 2500]], wan: [2500, 1000] }, 60, 40)
   add('router', { name: 'Counter router', roles: ['router', 'switch'], ports: [[4, 1000], [2, 2500]] }, 330, 60)
   add('studio', { name: 'Studio switch', roles: ['switch'], ports: [[4, 2500], [2, 10000]] }, 330, 260)
   add('office', { name: 'Back office switch', roles: ['switch'], ports: [[8, 1000], [2, 10000]] }, 20, 260)
@@ -1116,7 +1131,7 @@ function examplePlan() {
   add('phone', { name: 'Phone', type: 'phone', gen: '7' }, 790, 360)
   add('tablet', { name: 'Tablet', type: 'tablet', gen: '5' }, 920, 360)
   const wire = (id, a, pa, b, pb) => plan.links.push({ id, a: [a, `p${pa}`], b: [b, `p${pb}`] })
-  wire('l1', 'modem', 1, 'router', 1)
+  wire('l1', 'line', 1, 'router', 1)
   wire('l2', 'router', 2, 'studio', 1)
   wire('l3', 'studio', 2, 'office', 1)
   wire('l4', 'ap', 1, 'studio', 3)
@@ -1155,6 +1170,11 @@ function shapeOf(node) {
     const h = top + 38 + 18 + (node.gen ? 24 : 4)
     const badge = node.gen ? { x: 9, y: top + 56, w: CLIENT_W - 18, h: 18 } : null
     return { w: CLIENT_W, h, jacks, icon: { x: CLIENT_W / 2 - 17, y: top + 2, size: 34 }, label: top + 50, badge }
+  }
+  if (isLine(node)) {
+    const w = Math.max(184, textW(node.name, 7.2) + 70)
+    for (const p of node.ports) jacks.set(p.id, { x: (w - JACK.w) / 2, y: 73 })
+    return { w, h: 82, jacks, chips: [] }
   }
   const n = node.ports.length
   const cols = n <= 10 ? n : n <= 24 ? Math.ceil(n / 2) : 16
@@ -1276,8 +1296,8 @@ function tidy(plan) {
     return { w, h: size.h + (below.length ? GAP_Y + Math.max(...below.map((b) => b.h)) : 0), items }
   }
 
-  const devices = next.nodes.filter((n) => n.kind === 'device')
-  const roots = [...devices].sort((x, y) => (y.roles.internet - x.roles.internet) || (y.roles.router - x.roles.router) || (topSpeed(y) - topSpeed(x)))
+  const devices = next.nodes.filter((n) => !isClient(n))
+  const roots = [...devices].sort((x, y) => (isLine(y) - isLine(x)) || (isRouter(y) - isRouter(x)) || (topSpeed(y) - topSpeed(x)))
   let left = 0
   let bottom = 0
   for (const r of roots) {
@@ -1311,14 +1331,13 @@ const TYPE_NAMES = {
 }
 const ROLE_NAMES = {
   switch: ['Switch', 'Passes traffic between its ports'],
-  router: ['Router', 'The way out of the local network'],
+  router: ['Router', 'Gets everyone out through the internet line'],
   wifi: ['Wi-Fi', 'Clients can join it over the air'],
-  internet: ['Internet', 'Your provider’s line comes in here'],
 }
 
 const GEAR = [
-  { name: 'Internet line', note: '1G plan', roles: ['internet'], ports: [[1, 2500]], wan: [1000, 1000] },
-  { name: 'Home router', note: 'does it all', roles: ROLES, gen: '6', ports: [[4, 1000], [1, 2500]], networks: [['Home', '2.4'], ['Home', '5']], wan: [1000, 500] },
+  { name: 'Internet line', note: '1G plan', ports: [[1, 2500]], wan: [1000, 1000] },
+  { name: 'Home router', note: 'with Wi-Fi', roles: ROLES, gen: '6', ports: [[4, 1000], [1, 2500]], networks: [['Home', '2.4'], ['Home', '5']] },
   { name: 'Router', note: '4×1G 2×2.5G', roles: ['router', 'switch'], ports: [[4, 1000], [2, 2500]] },
   { name: 'Switch', note: '8×1G', roles: ['switch'], ports: [[8, 1000]] },
   { name: 'Fast switch', note: '4×2.5G 2×10G', roles: ['switch'], ports: [[4, 2500], [2, 10000]] },
@@ -1362,7 +1381,7 @@ const ART = {
 const FAN = 'M1 4.5a7 7 0 0 1 10 0M3.2 7a4 4 0 0 1 5.6 0'
 
 const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c])
-const roleOf = (n) => (n.roles.router ? 'router' : n.roles.switch ? 'switch' : n.roles.wifi ? 'wifi' : n.roles.internet ? 'internet' : 'other')
+const roleOf = (n) => (isLine(n) ? 'internet' : n.roles.router ? 'router' : n.roles.switch ? 'switch' : n.roles.wifi ? 'wifi' : 'other')
 const artOf = (n) => ART[isClient(n) ? n.type : roleOf(n)]
 const fit = (s, room, px) => (textW(s, px) <= room ? s : `${s.slice(0, Math.max(1, Math.floor(room / px) - 1))}…`)
 
@@ -1497,13 +1516,15 @@ function nodeSvg(n, used, flags) {
       ${s.badge ? `<g class="badge" data-badge transform="translate(${s.badge.x} ${s.badge.y})"><title>Drag onto a Wi-Fi network</title><rect width="${s.badge.w}" height="${s.badge.h}" rx="9"/><path d="${FAN}" transform="translate(7 4)" fill="none" stroke="#4a7fd4" stroke-width="1.7" stroke-linecap="round"/><text x="23" y="13">${esc(fit(air ? networkOf(plan, air).ssid : `Wi-Fi ${n.gen}`, s.badge.w - 27, 6.2))}</text></g>` : ''}
       ${jacks}</g>`
   }
+  if (isLine(n)) {
+    // The line is the cloud itself, so there is no box to mistake for a router.
+    return `${open}<path class="card cloud" transform="translate(${s.w / 2 + (4.5 * s.w) / 134} ${s.h + 36}) scale(${s.w / 134} 1.72)" d="M-58 -22a12 12 0 0 1 2-23 17 17 0 0 1 31-7 19 19 0 0 1 35-1 15 15 0 0 1 27 4 13 13 0 0 1 20 13 10 10 0 0 1-5 14z"/>
+      <svg x="${s.w / 2 - 10}" y="10" width="20" height="20" viewBox="0 0 24 24">${ART.internet}</svg>
+      <text class="nname" x="${s.w / 2}" y="45" text-anchor="middle">${esc(n.name)}</text>
+      <text x="${s.w / 2}" y="61" text-anchor="middle" font-size="11">${speedName(n.wan.down)} down, ${speedName(n.wan.up)} up</text>${jacks}</g>`
+  }
   const roles = ROLES.filter((r) => n.roles[r] && r !== roleOf(n))
-  const wan = n.roles.internet
-    ? `<g transform="translate(${s.w / 2} 0)"><path d="M0 -20V0" stroke="#1c6fc9" stroke-width="4"/>
-       <g transform="translate(0 2) scale(1.18 1.06)"><path d="M-58 -22a12 12 0 0 1 2-23 17 17 0 0 1 31-7 19 19 0 0 1 35-1 15 15 0 0 1 27 4 13 13 0 0 1 20 13 10 10 0 0 1-5 14z" fill="#dcebfa" stroke="#1c6fc9" stroke-width="1.3"/></g>
-       <text y="-30" text-anchor="middle" font-size="11" font-weight="600">${speedName(n.wan.down)} down, ${speedName(n.wan.up)} up</text></g>`
-    : ''
-  return `${open}${wan}<rect class="card" width="${s.w}" height="${s.h}" rx="5"/>
+  return `${open}<rect class="card" width="${s.w}" height="${s.h}" rx="5"/>
     <path d="M5 .8H${s.w - 5}A4.2 4.2 0 0 1 ${s.w - 0.8} 5V31H.8V5A4.2 4.2 0 0 1 5 .8z" fill="#cdd6df"/>
     <svg x="7" y="4" width="24" height="24" viewBox="0 0 24 24">${artOf(n)}</svg>
     <text class="nname" x="37" y="20">${esc(n.name)}</text>
@@ -1633,7 +1654,7 @@ function flowText() {
   if (flowMode === 'pair') {
     if (!pair.a) return 'Click the client to test from.'
     const a = nodeOf(plan, pair.a).name
-    if (!pair.b) return `From <b>${esc(a)}</b>. Now click another client, or the internet.`
+    if (!pair.b) return `From <b>${esc(a)}</b>. Now click another client, or the internet line.`
     const f = sim.flows[0]
     const b = nodeOf(plan, pair.b).name
     const rate = sim.rate.get(f.id)
@@ -1644,6 +1665,7 @@ function flowText() {
   const moving = sim.flows.filter((f) => sim.rate.get(f.id))
   if (!moving.length) return flowMode === 'files' ? 'Nobody can reach a NAS or a server.' : 'Nobody can get to the internet.'
   const slowest = moving.reduce((m, f) => (sim.rate.get(f.id) < sim.rate.get(m.id) ? f : m))
+  if (moving.length === 1) return `<b>${rateName(sim.total)}</b> for ${esc(nodeOf(plan, slowest.client).name)}, limited by ${esc(limitName(sim.limit.get(slowest.id)))}.`
   const counts = new Map()
   for (const f of moving) counts.set(sim.limit.get(f.id), (counts.get(sim.limit.get(f.id)) || 0) + 1)
   const [key] = [...counts].sort((x, y) => y[1] - x[1])[0]
@@ -1688,7 +1710,7 @@ function plugsHtml(n) {
   const free = (o) => o.ports.length > plan.links.filter((l) => l.a[0] === o.id || l.b[0] === o.id).length
   const cables = free(n) ? others.filter(free).map((o) => option(o.id, o.name)) : []
   const airs = isClient(n) && n.gen
-    ? others.flatMap((o) => (isClient(o) || !o.roles.wifi ? [] : o.networks.filter((w) => airRate(n.gen, o.gen, w.band)).map((w) => option(`${o.id}/${w.id}`, `${w.ssid} ${w.band} GHz on ${o.name}`))))
+    ? others.flatMap((o) => (o.kind !== 'device' || !o.roles.wifi ? [] : o.networks.filter((w) => airRate(n.gen, o.gen, w.band)).map((w) => option(`${o.id}/${w.id}`, `${w.ssid} ${w.band} GHz on ${o.name}`))))
     : []
   return `<h2>Plugged into</h2><ul class="plugs">${edges.map((e) => {
     const other = info.g.nodes.get(e.u === n.id ? e.v : e.u)
@@ -1704,7 +1726,7 @@ function routeHtml(n) {
     ? 'No way out.'
     : !p.routed
       ? 'There is no router on the way out.'
-      : `${p.nodes.map((id) => esc(info.g.nodes.get(id).name)).join(' → ')} → Internet<br><b>${speedName(p.speed)}</b>${p.detour ? ', with a detour to the router' : ''}`
+      : `${p.nodes.map((id) => esc(info.g.nodes.get(id).name)).join(' → ')}<br><b>${speedName(p.speed)}</b>${p.detour ? ', with a detour to the router' : ''}`
   return `<h2>Way to the internet</h2><div class="route">${body}</div>`
 }
 
@@ -1720,10 +1742,15 @@ function detailsHtml() {
       <div class="row"><label for="gen">Wi-Fi</label><select id="gen" data-f="gen">${option('', 'None', !n.gen)}${GENS.map((g) => option(g, `Wi-Fi ${g}`, g === n.gen)).join('')}</select></div>
       ${portsHtml(n)}${plugsHtml(n)}${routeHtml(n)}${foot}`
   }
-  const plans = [...new Set([50, 100, 250, 500, 1000, 2000, 2500, 5000, 8000, 10000, 25000, n.wan.down, n.wan.up])].sort((a, b) => a - b)
+  if (isLine(n)) {
+    const plans = [...new Set([50, 100, 250, 500, 1000, 2000, 2500, 5000, 8000, 10000, 25000, n.wan.down, n.wan.up])].sort((a, b) => a - b)
+    return `${head}
+      <h2>Internet plan</h2>${[['down', 'Download'], ['up', 'Upload']].map(([k, label]) => `<div class="row"><label for="wan-${k}">${label}</label><select id="wan-${k}" data-f="wan-${k}">${plans.map((s) => option(s, speedName(s), s === n.wan[k])).join('')}</select></div>`).join('')}
+      <div class="row"><label for="handoff">Port</label><select id="handoff" data-f="handoff">${SPEEDS.map((s) => option(s, speedName(s), s === n.ports[0].speed)).join('')}</select></div>
+      ${plugsHtml(n)}${foot}`
+  }
   return `${head}
     <h2>What it does</h2>${ROLES.map((r) => `<label class="role"><input type="checkbox" data-role="${r}" data-f="role-${r}"${n.roles[r] ? ' checked' : ''}><span>${ROLE_NAMES[r][0]}<small>${ROLE_NAMES[r][1]}</small></span></label>`).join('')}
-    ${n.roles.internet ? `<h2>Internet plan</h2>${[['down', 'Download'], ['up', 'Upload']].map(([k, label]) => `<div class="row"><label for="wan-${k}">${label}</label><select id="wan-${k}" data-f="wan-${k}">${plans.map((s) => option(s, speedName(s), s === n.wan[k])).join('')}</select></div>`).join('')}` : ''}
     ${n.roles.wifi ? `<h2>Wi-Fi networks</h2><div class="row"><label for="gen">Radio</label><select id="gen" data-f="gen">${GENS.map((g) => option(g, `Wi-Fi ${g}`, g === n.gen)).join('')}</select></div>
       ${n.networks.map((w) => `<div class="row"><input data-f="ssid-${w.id}" aria-label="Network name" maxlength="32" value="${esc(w.ssid)}"><select data-f="band-${w.id}" aria-label="Band">${BAND_IDS.map((b) => option(b, `${b} GHz${AIR_RATES[n.gen][b] ? '' : ' (none)'}`, b === w.band)).join('')}</select><button data-net="${w.id}" aria-label="Remove ${esc(w.ssid)}">✕</button></div>`).join('')}
       <button data-net="+"${n.networks.length < 16 ? '' : ' disabled'}>Add Network</button>` : ''}
@@ -1866,7 +1893,8 @@ function changeField(f, el) {
     else if (f === 'gen') {
       n.gen = el.value || null
       if (!n.gen) p.airs = p.airs.filter((w) => w.client !== id)
-    } else if (f.startsWith('wan-')) n.wan[f.slice(4)] = Number(el.value)
+    } else if (f === 'handoff') n.ports[0].speed = Number(el.value)
+    else if (f.startsWith('wan-')) n.wan[f.slice(4)] = Number(el.value)
     else if (f.startsWith('ssid-')) { const w = n.networks.find((x) => x.id === f.slice(5)); w.ssid = text || w.ssid }
     else if (f.startsWith('band-')) n.networks.find((x) => x.id === f.slice(5)).band = el.value
     else if (f.startsWith('role-')) {
@@ -1920,7 +1948,7 @@ function pickForTest(id) {
     if (!isClient(n)) { toast('Start from a client.'); return }
     pair = { a: id, b: null }
   } else if (id !== pair.a) {
-    if (!isClient(n) && !n.roles.internet) { toast('Pick another client, or the device with the internet line.'); return }
+    if (!isClient(n) && !isLine(n)) { toast('Pick another client, or the internet line.'); return }
     pair.b = id
   }
   runFlow()
@@ -2169,8 +2197,7 @@ function fitView() {
   if (!plan.nodes.length) { view = { x: 0, y: 0, k: 1 }; paintView(); return }
   const boxes = plan.nodes.map((n) => {
     const s = shapeOf(n)
-    const cloud = n.kind === 'device' && n.roles.internet ? 62 : 12
-    return [n.x, n.y - cloud, n.x + s.w, n.y + s.h + 26]
+    return [n.x, n.y - 12, n.x + s.w, n.y + s.h + 26]
   })
   const x0 = Math.min(...boxes.map((b) => b[0]))
   const y0 = Math.min(...boxes.map((b) => b[1]))
@@ -2190,7 +2217,7 @@ const SHELF = [...GEAR, ...CLIENTS]
 $('.gear').innerHTML = [['Network', GEAR, 0], ['Clients', CLIENTS, GEAR.length]].map(([title, list, base]) =>
   `<h2>${title}</h2>${list.map((s, i) => {
     const note = s.note || [...(s.ports || []).map(([, speed]) => speedName(speed)), ...(s.gen ? [`Wi-Fi ${s.gen}`] : [])].join(', ')
-    return `<button class="item" data-item="${base + i}" title="Drag onto the plan"><svg viewBox="0 0 24 24" aria-hidden="true">${s.type ? ART[s.type] : ART[s.roles === ROLES ? 'wifi' : s.roles[0]]}</svg><span>${s.name}<small>${note}</small></span></button>`
+    return `<button class="item" data-item="${base + i}" title="Drag onto the plan"><svg viewBox="0 0 24 24" aria-hidden="true">${ART[s.type || (s.wan ? 'internet' : s.gen ? 'wifi' : s.roles[0])]}</svg><span>${s.name}<small>${note}</small></span></button>`
   }).join('')}`).join('')
 
 let carry = null
@@ -2312,7 +2339,7 @@ const HELP = `<h1>How it works</h1>
   <p><b>Add</b> things by dragging them in from the left. <b>Wire</b> them by dragging from port to port, or onto a device to let it pick the port. Drag a plug out of its port to move it, or drop it on nothing to unplug it.</p>
   <p><b>Wi-Fi</b> works the same way: drag a client’s Wi-Fi badge onto a network name. A device can have several networks, but those on the same band share one radio.</p>
   <p><b>A cable</b> runs at the speed of its slower port. A path runs at the speed of its slowest cable. The cup shows how much of your gear’s speed gets through, between every pair of clients and out to the internet.</p>
-  <p><b>Everyone Downloads</b> shares the line fairly between clients, and shows who ends up with what. Going out needs a router on the way.</p>
+  <p><b>Everyone Downloads</b> shares the line fairly between clients, and shows who ends up with what. The internet comes in on its own line: plug a router into it, and everything else in behind the router.</p>
   <p>Wi-Fi speeds are rough real-world figures for a client near the access point. Fibre and copper ports are treated alike, and there are no VLANs or bonded cables yet.</p>
   <p>Delete removes what is selected. Alt+Z undoes, Alt+S saves. The wheel zooms.</p>
   <div class="buttons"><button class="primary" data-answer="">Close</button></div>`

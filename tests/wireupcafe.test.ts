@@ -76,7 +76,8 @@ const titles = (p: Plan) => E.advise(E.analyse(p)).map((t) => t.title)
 const nas = { type: 'nas', ports: [[1, 10 * G]] }
 const pc = { type: 'desktop', ports: [[1, 10 * G]] }
 const switchOf = (...ports: [number, number][]) => ({ roles: ['switch'], ports })
-const gateway = { roles: ['internet', 'router', 'switch'], ports: [[4, G]], wan: [G, 500] }
+const line = { ports: [[1, 10 * G]], wan: [G, 500] }
+const router = { roles: ['router', 'switch'], ports: [[4, G]] }
 
 describe('the package', () => {
   it('builds into something Coffee Shop accepts', () => {
@@ -118,20 +119,20 @@ describe('a path', () => {
     expect(titles(p)).toContain('s1 and s2 are joined twice')
   })
 
-  it('does not go through a client, or through a modem that is not a switch', () => {
+  it('does not go through a client, or through an access point that is not a switch', () => {
     const viaClient = net(
       { a: pc, mid: { type: 'server', ports: [[2, 10 * G]] }, b: pc },
       [['a', 1, 'mid', 1], ['mid', 2, 'b', 1]],
     )
     expect(speedBetween(viaClient, 'a', 'b')).toBe(0)
-    const viaModem = net({ a: pc, modem: { roles: ['internet'], ports: [[2, G]] }, b: pc }, [['a', 1, 'modem', 1], ['b', 1, 'modem', 2]])
-    expect(speedBetween(viaModem, 'a', 'b')).toBe(0)
-    expect(titles(viaModem)).toContain('modem can only use one cable')
+    const viaAp = net({ a: pc, ap: { roles: ['wifi'], ports: [[2, G]] }, b: pc }, [['a', 1, 'ap', 1], ['b', 1, 'ap', 2]])
+    expect(speedBetween(viaAp, 'a', 'b')).toBe(0)
+    expect(titles(viaAp)).toContain('ap can only use one cable')
   })
 
   it('needs a router to get out to the internet', () => {
-    const specs = { modem: { roles: ['internet'], ports: [[1, G]], wan: [G, G] }, pc, s: switchOf([3, G]) }
-    const wires: [string, number, string, number][] = [['modem', 1, 's', 1], ['pc', 1, 's', 2]]
+    const specs = { line, pc, s: switchOf([3, G]) }
+    const wires: [string, number, string, number][] = [['line', 1, 's', 1], ['pc', 1, 's', 2]]
     const without = E.analyse(net(specs, wires))
     expect(E.internetPath(without.g, 'pc')!.routed).toBe(false)
     expect(without.rush.total).toBe(0)
@@ -140,15 +141,24 @@ describe('a path', () => {
     const aside = E.analyse(net({ ...specs, r: { roles: ['router'], ports: [[1, G]] } }, [...wires, ['r', 1, 's', 3]]))
     const out = E.internetPath(aside.g, 'pc')!
     expect(out).toMatchObject({ routed: true, detour: 'r' })
-    expect(out.nodes).toEqual(['pc', 's', 'r', 's', 'modem'])
+    expect(out.nodes).toEqual(['pc', 's', 'r', 's', 'line'])
+  })
+
+  it('gets no internet from a router that is not plugged into a line', () => {
+    const specs = { router, pc, line }
+    const p = net(specs, [['pc', 1, 'router', 1]])
+    expect(E.internetPath(E.analyse(p).g, 'pc')).toBeNull()
+    expect(titles(p)).toContain('line is not plugged into anything')
+    const q = net(specs, [['pc', 1, 'router', 1], ['line', 1, 'router', 2]])
+    expect(E.internetPath(E.analyse(q).g, 'pc')).toMatchObject({ routed: true, speed: G, nodes: ['pc', 'router', 'line'] })
   })
 })
 
 describe('traffic', () => {
   it('shares the internet line fairly, and gives what one client cannot use to the rest', () => {
     const p = net(
-      { gw: gateway, a: pc, b: pc, old: { type: 'printer', ports: [[1, 100]] } },
-      [['a', 1, 'gw', 1], ['b', 1, 'gw', 2], ['old', 1, 'gw', 3]],
+      { line, gw: router, a: pc, b: pc, old: { type: 'printer', ports: [[1, 100]] } },
+      [['a', 1, 'gw', 1], ['b', 1, 'gw', 2], ['old', 1, 'gw', 3], ['line', 1, 'gw', 4]],
     )
     const { rate, total } = E.simulate(E.analyse(p).g, 'down')
     expect(rate.get('old')).toBeCloseTo(100)
@@ -160,19 +170,20 @@ describe('traffic', () => {
 
   it('shares one radio between networks on the same band, but not across bands', () => {
     const ap = (bands: string[]) => ({
-      roles: ['internet', 'router', 'wifi'], gen: '6', ports: [], wan: [10 * G, G], networks: bands.map((b, i) => [`net${i}`, b]),
+      roles: ['router', 'wifi'], gen: '6', ports: [[1, 10 * G]], networks: bands.map((b, i) => [`net${i}`, b]),
     })
+    const fast = { ports: [[1, 10 * G]], wan: [10 * G, G] }
     const phone = { type: 'phone', gen: '6' }
     const joined: [string, string, string][] = [['a', 'ap', 'w1'], ['b', 'ap', 'w2']]
-    const down = (bands: string[]) => E.simulate(E.analyse(net({ ap: ap(bands), a: phone, b: phone }, [], joined)).g, 'down').total
+    const down = (bands: string[]) => E.simulate(E.analyse(net({ line: fast, ap: ap(bands), a: phone, b: phone }, [['line', 1, 'ap', 1]], joined)).g, 'down').total
     expect(down(['5', '5'])).toBeCloseTo(800)
     expect(down(['2.4', '5'])).toBeCloseTo(1000)
   })
 
   it('lets a slow client use up airtime a fast one wanted', () => {
     const p = net(
-      { ap: { roles: ['internet', 'router', 'wifi'], gen: '7', ports: [], wan: [10 * G, G], networks: [['Home', '5']] }, fast: { type: 'phone', gen: '7' }, slow: { type: 'phone', gen: '4' } },
-      [], [['fast', 'ap', 'w1'], ['slow', 'ap', 'w1']],
+      { line: { ports: [[1, 10 * G]], wan: [10 * G, G] }, ap: { roles: ['router', 'wifi'], gen: '7', ports: [[1, 10 * G]], networks: [['Home', '5']] }, fast: { type: 'phone', gen: '7' }, slow: { type: 'phone', gen: '4' } },
+      [['line', 1, 'ap', 1]], [['fast', 'ap', 'w1'], ['slow', 'ap', 'w1']],
     )
     const { rate } = E.simulate(E.analyse(p).g, 'down')
     expect(rate.get('fast')).toBeCloseTo(rate.get('slow')!)
@@ -221,7 +232,7 @@ describe('better wiring', () => {
 
   it('wires a heap of unconnected gear, with the router in front', () => {
     const p = net({
-      modem: { roles: ['internet'], ports: [[1, 2500]], wan: [2 * G, G] },
+      line: { ports: [[1, 2500]], wan: [2 * G, G] },
       r: { roles: ['router', 'switch'], ports: [[4, G], [2, 2500]] },
       s: switchOf([4, 2500], [2, 10 * G]),
       ap: { roles: ['wifi'], gen: '6', ports: [[1, 2500]], networks: [['Home', '5']] },

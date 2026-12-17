@@ -129,7 +129,7 @@ What the numbers mean:
 | A path | runs at the speed of its slowest cable |
 | Devices joined in a ring | keep the fastest cables that make a tree; the rest are spare |
 | A device that is neither a switch nor a router | uses one cable |
-| The internet | is reached only by a path that passes a router |
+| An internet line | is a thing of its own with one port, never a role of a router. Clients reach it only by a path that passes a router |
 | Wi-Fi networks on one band of one device | share that radio's airtime |
 | The score | is what the wiring gives over what the hardware allows, between every pair of clients and out to the internet |
 
