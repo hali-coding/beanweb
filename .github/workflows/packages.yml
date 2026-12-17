@@ -69,6 +69,11 @@ jobs:
       images-ready: ${{ steps.digests.outputs.ready }}
 
     steps:
+      # After proapps.yml this is the newest main, not that run's head_sha, and
+      # that is wanted. An older commit's packages would replace newer ones in
+      # the catalogue, and a push held back while the image was building would
+      # never be published. If main has a newer proapps/ by now, its image is
+      # not up yet, so publish is held until that run of proapps.yml finishes.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7

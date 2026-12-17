@@ -71,7 +71,7 @@ the key lasts only that session.
 | `X.Y` | The newest patch of a minor release |
 
 Images are built for `linux/amd64` and `linux/arm64`. Releases up to `0.1.1`
-are `linux/amd64` only.
+were published for `linux/amd64` only.
 
 ## Details
 
