@@ -1290,6 +1290,15 @@ function sidesOf(plan) {
   return new Map([...found].map(([id, s]) => [id, { over: inOrder(s.over), left: inOrder(s.left), right: inOrder(s.right) }]))
 }
 
+/**
+ * Whether a port is drawn anywhere but on the usual edge of its card. Ask this
+ * and not `sides`, which also lists the ports an edge turned out to have no
+ * room for.
+ */
+function isMoved(node, portId, sides) {
+  return shapeOf(node, sides).jacks.get(portId).side !== (isClient(node) ? 'up' : 'down')
+}
+
 /** The way a cable leaves each edge. */
 const WAYS = { up: { dx: 0, dy: -1 }, down: { dx: 0, dy: 1 }, left: { dx: -1, dy: 0 }, right: { dx: 1, dy: 0 } }
 
@@ -2439,7 +2448,7 @@ function targetAt(g, e) {
   // A port in use on top or at a side sits right where a cable meant for the
   // whole device gets dropped, so it counts as the card.
   const hit = el.closest('[data-jack]')
-  const uplink = hit && !isClient(node) && Object.values(sides.get(id)).some((list) => list.includes(hit.dataset.jack)) && used.has(keyOf(id, hit.dataset.jack))
+  const uplink = hit && !isClient(node) && isMoved(node, hit.dataset.jack, sides.get(id)) && used.has(keyOf(id, hit.dataset.jack))
   const jack = uplink ? null : hit
   const port = jack ? portOf(node, jack.dataset.jack) : pickPort(node, used, from)
   if (!port) return no(node.ports.length ? 'All full' : 'No ports')

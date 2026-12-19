@@ -42,7 +42,7 @@ type Spec = Record<string, unknown>
 
 const E = new Function(
   `${engine}\nreturn { emptyPlan, makeNode, analyse, advise, percent, betterPorts, betterWiring, movesBetween,
-    findPath, internetPath, simulate, parsePlan, serialise, examplePlan, tidy, shapeOf, sidesOf, jackPoint, cablePath, routeSquare, squarePath, objective, share }`,
+    findPath, internetPath, simulate, parsePlan, serialise, examplePlan, tidy, shapeOf, sidesOf, isMoved, jackPoint, cablePath, routeSquare, squarePath, objective, share }`,
 )() as {
   emptyPlan(): Plan
   makeNode(id: string, spec: Spec): Node
@@ -61,6 +61,7 @@ const E = new Function(
   tidy(p: Plan): Plan
   shapeOf(n: Node, sides?: Sides): { w: number; h: number; jacks: Map<string, { x: number; y: number }> }
   sidesOf(p: Plan): Map<string, Sides>
+  isMoved(n: Node, port: string, sides?: Sides): boolean
   jackPoint(n: Node, port: string, sides?: Sides): End
   cablePath(a: End, b: End): Path
   routeSquare(wires: { id: string; a: End; b: End }[], boxes?: Box[], kept?: Point[][]): Map<string, Point[]>
@@ -395,6 +396,19 @@ describe('cards side by side', () => {
     expect(all.some((j) => j.x > w - 10)).toBe(true)
     expect(all.some((j) => j.x > 0 && j.x < w - 30)).toBe(true)
     all.forEach((a, i) => all.slice(i + 1).forEach((b) => expect(Math.abs(a.x - b.x) >= 26 || Math.abs(a.y - b.y) >= 19).toBe(true)))
+  })
+
+  it('counts a port as moved only when the side had room for it', () => {
+    const p = beside()
+    const [s, left] = p.nodes
+    const sides = E.sidesOf(p).get('s')!
+    const { w, jacks } = E.shapeOf(s, sides)
+    const onRight = sides.right.filter((id) => jacks.get(id)!.x > w - 10)
+    expect(onRight.length).toBeGreaterThan(0)
+    expect(onRight.length).toBeLessThan(sides.right.length)
+    expect(sides.right.filter((id) => E.isMoved(s, id, sides))).toEqual(onRight)
+    expect(E.isMoved(s, 'p1', sides)).toBe(true)
+    expect(E.isMoved(left, 'p1')).toBe(false)
   })
 
   it('does not squeeze a cable between two that nearly touch', () => {
