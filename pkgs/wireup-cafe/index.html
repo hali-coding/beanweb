@@ -21,6 +21,8 @@
   .app { display: grid; height: 100%; grid-template: "bar bar bar" auto "gear stage side" minmax(0, 1fr) / 132px minmax(0, 1fr) 268px; }
   .bar { grid-area: bar; display: flex; flex-wrap: wrap; align-items: center; gap: 4px; padding: 5px 6px; box-shadow: inset 0 -1px 0 var(--lo); }
   .bar .gap { flex: 1 1 auto; }
+  .choice { display: flex; }
+  .choice button + button { margin-left: -1px; }
   .bar .sep { width: 1px; height: 18px; background: var(--lo); margin: 0 3px; }
 
   .gear { grid-area: gear; overflow: auto; padding: 4px 6px 10px; box-shadow: inset -1px 0 0 var(--lo); }
@@ -136,6 +138,7 @@
   .under { fill: none; stroke: #fff; stroke-linecap: round; opacity: .65; pointer-events: none; }
   .edge.sel .under { stroke: var(--focus); opacity: 1; }
   .edge.idle .cable { opacity: .45; }
+  .cable, .under, .flow, .hit, .band { stroke-linejoin: round; }
   .pill { pointer-events: none; }
   .pill text { font-size: 10px; font-weight: 700; fill: #fff; text-anchor: middle; }
   .pill.slow rect { stroke: #c92a2a; stroke-width: 2.5; }
@@ -180,6 +183,7 @@
     <button data-act="redo">Redo</button>
     <span class="sep"></span>
     <button data-act="tidy" title="Space everything out">Tidy Up</button>
+    <span class="choice" role="group" aria-label="Cables"><button data-cables="curved" aria-pressed="true" title="Cables hang in curves">Curved</button><button data-cables="straight" aria-pressed="false" title="Cables run level and upright, with square corners">Straight</button></span>
     <button data-act="help">Help</button>
     <span class="gap"></span>
     <button class="primary" data-act="brew">Brew Better Wiring</button>
