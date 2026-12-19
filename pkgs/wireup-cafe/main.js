@@ -1156,29 +1156,51 @@ const CLIENT_W = 108
 const CHIP_H = 20
 const textW = (s, px = 6.6) => Math.ceil(String(s).length * px)
 
+/** How far a port on the left or right sticks out: nearly all of it, clear of what is on the card. */
+const SIDE_OUT = 21
+/** No port anywhere but on its usual edge. */
+const AT_HOME = { over: [], left: [], right: [] }
+
 /**
  * The size of a card, and where everything on it goes.
  *
- * A device has its ports along the bottom and a client along the top. `flipped`
- * lists the ports that go on the other edge, in order: see `flipsOf`. It moves
- * ports about but never changes the size, or a card would twitch as it is
- * dragged past its neighbours.
+ * A device has its ports along the bottom and a client along the top. `sides`
+ * lists the ports that go somewhere else, in order: `over` on the opposite
+ * edge, `left` and `right` down the sides. See `sidesOf`. It moves ports about
+ * but never changes the size, or a card would twitch as it is dragged past its
+ * neighbours. Ports an edge has no room for stay on the usual one.
  */
-function shapeOf(node, flipped = []) {
+function shapeOf(node, sides = AT_HOME) {
   const jacks = new Map()
+  const beside = (h, inset = 0) => {
+    const room = Math.max(1, Math.floor((h + 4) / JACK.dy))
+    const [left, right] = [sides.left.slice(0, room), sides.right.slice(0, room)]
+    return {
+      ids: [...left, ...right],
+      place: (w) => {
+        placeColumn(jacks, left, inset - SIDE_OUT, h, 'left')
+        placeColumn(jacks, right, w - inset + SIDE_OUT - JACK.w, h, 'right')
+      },
+    }
+  }
   if (isClient(node)) {
     const rows = Math.ceil(node.ports.length / 3)
     const top = rows ? 14 + (rows - 1) * JACK.dy : 6
     const h = top + 38 + 18 + (node.gen ? 24 : 4)
     const badge = node.gen ? { x: 9, y: top + 56, w: CLIENT_W - 18, h: 18 } : null
-    const over = flipped.slice(0, 3)
-    placeRows(jacks, node.ports.filter((p) => !over.includes(p.id)).map((p) => p.id), 3, CLIENT_W, -9)
-    placeRows(jacks, over, 3, CLIENT_W, h - 5)
+    const side = beside(h)
+    const over = sides.over.slice(0, 3)
+    placeRows(jacks, node.ports.map((p) => p.id).filter((id) => !over.includes(id) && !side.ids.includes(id)), 3, CLIENT_W, -9, 'up')
+    placeRows(jacks, over, 3, CLIENT_W, h - 5, 'down')
+    side.place(CLIENT_W)
     return { w: CLIENT_W, h, jacks, icon: { x: CLIENT_W / 2 - 17, y: top + 2, size: 34 }, label: top + 50, badge }
   }
   if (isLine(node)) {
     const w = Math.max(184, textW(node.name, 7.2) + 70)
-    for (const p of node.ports) jacks.set(p.id, { x: (w - JACK.w) / 2, y: 73 })
+    const side = beside(82 + 38, 4)
+    for (const p of node.ports) if (!side.ids.includes(p.id)) jacks.set(p.id, { x: (w - JACK.w) / 2, y: 73, side: 'down', deep: 0 })
+    // Level with the widest part of the cloud, which is below its middle.
+    side.place(w)
     return { w, h: 82, jacks, chips: [] }
   }
   const n = node.ports.length
@@ -1198,78 +1220,294 @@ function shapeOf(node, flipped = []) {
     if (chips.length) y += CHIP_H + 8
   }
   const h = y + (rows ? rows * JACK.dy - 8 : 4)
-  const over = flipped.slice(0, Math.floor((w - 12) / JACK.dx))
-  const under = node.ports.filter((p) => !over.includes(p.id)).map((p) => p.id)
+  const side = beside(h)
+  const over = sides.over.slice(0, Math.floor((w - 12) / JACK.dx))
+  const under = node.ports.map((p) => p.id).filter((id) => !over.includes(id) && !side.ids.includes(id))
   // The last row hangs over the bottom edge, where the cables come out, and
   // the flipped ones stick out of the top far enough to miss the name.
-  placeRows(jacks, under, cols, w, h - 13 - (Math.ceil(under.length / cols) - 1) * JACK.dy)
-  placeRows(jacks, over, over.length, w, -14)
+  placeRows(jacks, under, cols, w, h - 13 - (Math.ceil(under.length / cols) - 1) * JACK.dy, 'down')
+  placeRows(jacks, over, over.length, w, -14, 'up')
+  side.place(w)
   return { w, h, jacks, chips }
 }
 
-/** Ports in rows, each row in the middle of the card. */
-function placeRows(jacks, ids, cols, w, y) {
+/**
+ * Ports in rows, each row in the middle of the card. `side` is the way their
+ * cables leave, and `deep` how many rows of ports a cable passes on its way out.
+ */
+function placeRows(jacks, ids, cols, w, y, side) {
+  const last = Math.ceil(ids.length / cols) - 1
   ids.forEach((id, i) => {
     const row = Math.floor(i / cols)
     const inRow = Math.min(cols, ids.length - row * cols)
-    jacks.set(id, { x: (w - (inRow * JACK.dx - 3)) / 2 + (i % cols) * JACK.dx, y: y + row * JACK.dy })
+    jacks.set(id, { x: (w - (inRow * JACK.dx - 3)) / 2 + (i % cols) * JACK.dx, y: y + row * JACK.dy, side, deep: side === 'up' ? row : last - row })
   })
 }
 
-/** Whether one card is wholly above another, give or take a port. */
-const isAbove = (a, b) => a.y + shapeOf(a).h < b.y + 10
+/** Ports one under another, in the middle of a side. */
+function placeColumn(jacks, ids, x, h, side) {
+  ids.forEach((id, i) => jacks.set(id, { x, y: (h - ids.length * JACK.dy + JACK.dy - JACK.h) / 2 + i * JACK.dy, side, deep: 0 }))
+}
+
+const boxOf = (node) => { const { w, h } = shapeOf(node); return { x: node.x, y: node.y, w, h } }
+
+/** How far apart two cards side by side have to be for a cable to fit between their ports. */
+const SIDE_GAP = 2 * SIDE_OUT + 14
 
 /**
- * Which ports belong on the other edge of their card, by node: on a device the
- * ones whose cable goes to something above it, on a client the ones whose cable
- * goes to something below. Left to right in the order of what they lead to, so
- * that uplinks side by side do not cross. An internet line keeps its one port
- * underneath, because nothing is meant to be above it.
+ * Which way one box is from another: `up` or `down` when it is wholly above or
+ * below, give or take a port, `left` or `right` when it is beside, and null
+ * when the two are too close together to say.
  */
-function flipsOf(plan) {
-  const nodes = new Map(plan.nodes.map((n) => [n.id, n]))
-  const found = new Map(plan.nodes.map((n) => [n.id, []]))
+function sideToward(from, to) {
+  if (to.y + to.h < from.y + 10) return 'up'
+  if (from.y + from.h < to.y + 10) return 'down'
+  if (to.x + to.w + SIDE_GAP <= from.x) return 'left'
+  if (from.x + from.w + SIDE_GAP <= to.x) return 'right'
+  return null
+}
+
+/**
+ * Which ports are not on the usual edge of their card, by node. A port goes on
+ * the edge that faces what its cable leads to, and each edge is in the order of
+ * what it leads to, so that cables side by side do not cross. An internet line
+ * never has its port on top, because nothing is meant to be above it.
+ */
+function sidesOf(plan) {
+  const boxes = new Map(plan.nodes.map((n) => [n.id, boxOf(n)]))
+  const out = new Map()
+  const found = new Map(plan.nodes.map((n) => [n.id, { over: [], left: [], right: [] }]))
+  for (const n of plan.nodes) out.set(n.id, isLine(n) ? null : isClient(n) ? 'down' : 'up')
   for (const l of plan.links) {
     for (const [mine, theirs] of [[l.a, l.b], [l.b, l.a]]) {
-      const n = nodes.get(mine[0])
-      const other = nodes.get(theirs[0])
-      if (isLine(n) || !(isClient(n) ? isAbove(n, other) : isAbove(other, n))) continue
-      found.get(n.id).push({ port: mine[1], x: other.x + shapeOf(other).w / 2 })
+      const other = boxes.get(theirs[0])
+      const way = sideToward(boxes.get(mine[0]), other)
+      const edge = way && way === out.get(mine[0]) ? 'over' : way === 'left' || way === 'right' ? way : null
+      if (edge) found.get(mine[0])[edge].push({ port: mine[1], at: edge === 'over' ? other.x + other.w / 2 : other.y + other.h / 2 })
     }
   }
-  return new Map([...found].map(([id, list]) => [id, list.sort((a, b) => a.x - b.x).map((f) => f.port)]))
+  const inOrder = (list) => list.sort((a, b) => a.at - b.at).map((f) => f.port)
+  return new Map([...found].map(([id, s]) => [id, { over: inOrder(s.over), left: inOrder(s.left), right: inOrder(s.right) }]))
 }
 
-/** Where a cable meets a port, and which way it leaves. */
-function jackPoint(node, portId, flipped) {
-  const shape = shapeOf(node, flipped)
-  const j = shape.jacks.get(portId)
-  const up = j.y < 0 || (isClient(node) && j.y < shape.h - 5)
-  return { x: node.x + j.x + JACK.w / 2, y: node.y + j.y + (up ? 0 : JACK.h), dir: up ? -1 : 1 }
+/**
+ * Whether a port is drawn anywhere but on the usual edge of its card. Ask this
+ * and not `sides`, which also lists the ports an edge turned out to have no
+ * room for.
+ */
+function isMoved(node, portId, sides) {
+  return shapeOf(node, sides).jacks.get(portId).side !== (isClient(node) ? 'up' : 'down')
 }
 
-function chipPoint(node, networkId, up = false) {
-  const c = shapeOf(node).chips.find((x) => x.id === networkId)
-  return { x: node.x + (c ? c.x + c.w / 2 : 20), y: node.y + (c ? c.y + (up ? 0 : CHIP_H) : 20), dir: up ? -1 : 1 }
+/** The way a cable leaves each edge. */
+const WAYS = { up: { dx: 0, dy: -1 }, down: { dx: 0, dy: 1 }, left: { dx: -1, dy: 0 }, right: { dx: 1, dy: 0 } }
+
+/**
+ * Where a cable meets a port, and which way it leaves. `nudge` is for square
+ * cables: ports in rows above one another would otherwise share one line.
+ */
+function jackPoint(node, portId, sides) {
+  const j = shapeOf(node, sides).jacks.get(portId)
+  const { dx, dy } = WAYS[j.side]
+  return { x: node.x + j.x + (JACK.w * (1 + dx)) / 2, y: node.y + j.y + (JACK.h * (1 + dy)) / 2, dx, dy, nudge: [0, 9, -9, 4][j.deep % 4] }
+}
+
+/** Where a Wi-Fi link leaves a network: under its name, or out of the side of the card beside it. */
+function chipPoint(node, networkId, side) {
+  const { w, chips } = shapeOf(node)
+  const i = chips.findIndex((x) => x.id === networkId)
+  const c = chips[i] || { x: 0, y: 0, w: 40 }
+  if (side === 'left' || side === 'right') return { x: node.x + (side === 'left' ? 0 : w), y: node.y + c.y + CHIP_H / 2 + ((i % 3) - 1) * 6, ...WAYS[side] }
+  return { x: node.x + c.x + c.w / 2, y: node.y + c.y + (side === 'up' ? 0 : CHIP_H), ...WAYS[side === 'up' ? 'up' : 'down'] }
 }
 
 /** A Wi-Fi link reaches a client at the edge of its card, clear of any ports. */
-function airPoint(node, down = false) {
-  return { x: node.x + (node.ports.length ? CLIENT_W - 12 : CLIENT_W / 2), y: node.y + (down ? shapeOf(node).h : 0), dir: down ? 1 : -1 }
+function airPoint(node, side) {
+  const { h, badge } = shapeOf(node)
+  if (side === 'left' || side === 'right') return { x: node.x + (side === 'left' ? 0 : CLIENT_W), y: node.y + badge.y + badge.h / 2, ...WAYS[side] }
+  const down = side === 'down'
+  return { x: node.x + (node.ports.length ? CLIENT_W - 12 : CLIENT_W / 2), y: node.y + (down ? h : 0), ...WAYS[down ? 'down' : 'up'] }
 }
 
 /** A cable hanging between two points: slack grows with the distance. */
 function cablePath(a, b) {
   const sag = Math.max(26, Math.min(130, Math.hypot(b.x - a.x, b.y - a.y) * 0.38))
-  const [c1, c2] = [a.y + a.dir * sag, b.y + b.dir * sag]
+  const c = { x: a.x + a.dx * sag, y: a.y + a.dy * sag }
+  const d = { x: b.x + b.dx * sag, y: b.y + b.dy * sag }
   const along = (t) => {
     const u = 1 - t
-    return {
-      x: u * u * (u + 3 * t) * a.x + t * t * (t + 3 * u) * b.x,
-      y: u * u * u * a.y + 3 * u * u * t * c1 + 3 * u * t * t * c2 + t * t * t * b.y,
+    const at = (k) => u * u * u * a[k] + 3 * u * u * t * c[k] + 3 * u * t * t * d[k] + t * t * t * b[k]
+    return { x: at('x'), y: at('y') }
+  }
+  return { d: `M${a.x} ${a.y}C${c.x} ${c.y} ${d.x} ${d.y} ${b.x} ${b.y}`, along }
+}
+
+/* Square cables: how far one goes before it may turn, and how far apart two run. */
+const STUB = 14
+const LANE = 9
+
+/** The corners of a path, without the points it runs straight through. Null if it doubles back on itself. */
+function corners(pts) {
+  const out = []
+  for (const p of pts) {
+    const q = out.at(-1)
+    if (q && q.x === p.x && q.y === p.y) continue
+    const o = out.at(-2)
+    if (o && ((o.x === q.x && q.x === p.x) || (o.y === q.y && q.y === p.y))) {
+      if ((q.x - o.x) * (p.x - q.x) + (q.y - o.y) * (p.y - q.y) < 0) return null
+      out.pop()
+    }
+    out.push(p)
+  }
+  return out
+}
+
+/** Whether a level or upright stretch goes through a box. Along its edge does not count. */
+const cuts = (p, q, b) =>
+  Math.max(p.x, q.x) > b.x && Math.min(p.x, q.x) < b.x + b.w && Math.max(p.y, q.y) > b.y && Math.min(p.y, q.y) < b.y + b.h
+
+/** What it costs to have two stretches where they are: a lot on top of each other, a little to cross. */
+function clash(p, q, r, s) {
+  const x = Math.min(Math.max(p.x, q.x), Math.max(r.x, s.x)) - Math.max(Math.min(p.x, q.x), Math.min(r.x, s.x))
+  const y = Math.min(Math.max(p.y, q.y), Math.max(r.y, s.y)) - Math.max(Math.min(p.y, q.y), Math.min(r.y, s.y))
+  const level = p.y === q.y
+  if (level !== (r.y === s.y)) return x >= 0 && y >= 0 ? 25 : 0
+  // Side by side, the shorter way between them comes out as minus the distance.
+  const [run, gap] = level ? [x, -y] : [y, -x]
+  return run > 0 && gap < LANE - 2 ? 120 + 2 * run : 0
+}
+
+/**
+ * Square cables: level and upright stretches only, with 90 degree corners.
+ *
+ * `wires` are { id, a, b }, where each end is a point with the way it leaves
+ * and the `box` it is on. Every wire tries a number of routes and takes the one
+ * that is cheapest: short, few corners, around the cards in `boxes`, and not on
+ * top of a wire that is there already. `kept` are the corners of wires that
+ * stay put. The shortest go first, as they have the least choice. Returns the
+ * corners of each by id.
+ */
+function routeSquare(wires, boxes = [], kept = []) {
+  const laid = []
+  const lay = (pts) => { for (let i = 1; i < pts.length; i++) laid.push([pts[i - 1], pts[i]]) }
+  kept.forEach(lay)
+  const out = new Map()
+  const reach = ({ a, b }) => Math.abs(a.x - b.x) + Math.abs(a.y - b.y)
+  for (const wire of [...wires].sort((x, y) => reach(x) - reach(y))) {
+    const pts = routeOne(wire, boxes, laid)
+    out.set(wire.id, pts)
+    lay(pts)
+  }
+  return out
+}
+
+function routeOne(wire, boxes, laid) {
+  let [a, b] = [wire.a, wire.b].map((p) => ({ ...p, x: p.x + (p.nudge || 0) }))
+  // Two ports that nearly face each other get one straight cable, not a kink.
+  for (const [k, way] of [['x', 'dy'], ['y', 'dx']]) {
+    if (a[way] * b[way] < 0 && a[k] !== b[k] && Math.abs(a[k] - b[k]) <= 8) {
+      const mid = (a[k] + b[k]) / 2
+      a = { ...a, [k]: mid }
+      b = { ...b, [k]: mid }
     }
   }
-  return { d: `M${a.x} ${a.y}C${a.x} ${c1} ${b.x} ${c2} ${b.x} ${b.y}`, along }
+  /** The first place it may turn: clear of its own card, and further out for `k`. */
+  const exit = (p, k = 0) => {
+    const box = p.box || { x: p.x, y: p.y, w: 0, h: 0 }
+    const go = STUB + k * LANE
+    if (p.dy) return { x: p.x, y: p.dy > 0 ? Math.max(p.y, box.y + box.h) + go : Math.min(p.y, box.y) - go }
+    if (p.dx) return { x: p.dx > 0 ? Math.max(p.x, box.x + box.w) + go : Math.min(p.x, box.x) - go, y: p.y }
+    return { x: p.x, y: p.y }
+  }
+  const [a0, b0] = [exit(a), exit(b)]
+
+  let best = null
+  let least = Infinity
+  const routes = []
+  /** Routes over a channel at `c`: level (k is `y`) or upright (k is `x`). */
+  const through = (k, channels, depth) => {
+    const way = k === 'y' ? 'dx' : 'dy'
+    const mid = (a0[k] + b0[k]) / 2
+    // Only an end that sets off along the channel has a choice of how far out to turn.
+    const turns = (p) => Array.from({ length: p[way] ? depth : 1 }, (_, i) => exit(p, i))
+    for (const p of turns(a)) {
+      for (const q of turns(b)) {
+        for (const c of channels) {
+          const pts = corners([a, p, { ...p, [k]: c }, { ...q, [k]: c }, q, b].map(({ x, y }) => ({ x, y })))
+          if (!pts) continue
+          let cost = pts.length * 12 + Math.abs(c - mid) * 0.1
+          for (let i = 1; i < pts.length; i++) cost += Math.abs(pts[i].x - pts[i - 1].x) + Math.abs(pts[i].y - pts[i - 1].y)
+          if (cost < least) routes.push({ pts, cost })
+        }
+      }
+    }
+  }
+  const spread = (v, n) => Array.from({ length: 2 * n + 1 }, (_, i) => v + (i - n) * LANE)
+  const near = (k) => [...new Set([...spread((a0[k] + b0[k]) / 2, 4), a0[k], b0[k], a[k], b[k]])]
+  /** Through the gaps beside every card that could be in the way. */
+  const around = (k) => {
+    const size = k === 'x' ? 'w' : 'h'
+    const [x0, x1] = [Math.min(a0.x, b0.x) - 60, Math.max(a0.x, b0.x) + 60]
+    const [y0, y1] = [Math.min(a0.y, b0.y) - 60, Math.max(a0.y, b0.y) + 60]
+    const gaps = boxes.filter((o) => o.x < x1 && o.x + o.w > x0 && o.y < y1 && o.y + o.h > y0)
+      .flatMap((o) => [LANE, STUB, STUB + LANE].flatMap((gap) => [o[k] - gap, o[k] + o[size] + gap]))
+    return [...new Set([...spread((a0[k] + b0[k]) / 2, 8), ...gaps])]
+  }
+
+  const pick = () => {
+    routes.sort((x, y) => x.cost - y.cost)
+    // Only what is near any of these routes can be in their way.
+    const all = routes.flatMap((o) => o.pts)
+    const span = (k) => all.reduce(([lo, hi], p) => [Math.min(lo, p[k]), Math.max(hi, p[k])], [Infinity, -Infinity])
+    const [[x0, x1], [y0, y1]] = [span('x'), span('y')]
+    const cards = boxes.filter((o) => o.x < x1 && o.x + o.w > x0 && o.y < y1 && o.y + o.h > y0)
+    const others = laid.filter(([p, q]) => Math.min(p.x, q.x) < x1 + LANE && Math.max(p.x, q.x) > x0 - LANE && Math.min(p.y, q.y) < y1 + LANE && Math.max(p.y, q.y) > y0 - LANE)
+    for (const { pts, cost } of routes) {
+      if (cost >= least) break
+      let sum = cost
+      for (let i = 1; i < pts.length && sum < least; i++) {
+        const [p, q] = [pts[i - 1], pts[i]]
+        for (const o of cards) {
+          // The stretch that comes out from behind its own card is fine there.
+          if (cuts(p, q, o) && !((i === 1 && o === wire.a.box) || (i === pts.length - 1 && o === wire.b.box))) sum += 400
+        }
+        for (const [r, s] of others) {
+          sum += clash(p, q, r, s)
+          if (sum >= least) break
+        }
+      }
+      if (sum < least) { least = sum; best = { pts, clean: sum - cost < 100 } }
+    }
+    routes.length = 0
+  }
+  through('y', near('y'), 2)
+  through('x', near('x'), 2)
+  pick()
+  if (!best || !best.clean) {
+    through('y', around('y'), 3)
+    through('x', around('x'), 3)
+    pick()
+  }
+  // Two ends on top of each other leave nothing to route.
+  return best ? best.pts : [{ x: a.x, y: a.y }, { x: b.x, y: a.y }, { x: b.x, y: b.y }]
+}
+
+/** The same as `cablePath` gives, for a list of corners. */
+function squarePath(pts) {
+  const runs = pts.slice(1).map((p, i) => Math.abs(p.x - pts[i].x) + Math.abs(p.y - pts[i].y))
+  const total = runs.reduce((sum, n) => sum + n, 0)
+  const along = (t) => {
+    let left = t * total
+    for (let i = 0; i < runs.length; i++) {
+      if (left <= runs[i] && runs[i]) {
+        const f = left / runs[i]
+        return { x: pts[i].x + (pts[i + 1].x - pts[i].x) * f, y: pts[i].y + (pts[i + 1].y - pts[i].y) * f }
+      }
+      left -= runs[i]
+    }
+    return { ...pts.at(-1) }
+  }
+  return { d: `M${pts.map((p) => `${p.x} ${p.y}`).join('L')}`, along }
 }
 
 /** Where on a cable its label goes: near the middle, clear of cards and other labels. */
@@ -1283,7 +1521,7 @@ function labelSpot(along, w, boxes) {
 function freeSpot(plan, size, x, y) {
   const boxes = plan.nodes.map((n) => ({ x: n.x, y: n.y, ...shapeOf(n) }))
   const clear = (cx, cy) => boxes.every((b) =>
-    cx - size.w / 2 - 14 > b.x + b.w || cx + size.w / 2 + 14 < b.x || cy - size.h / 2 - 40 > b.y + b.h || cy + size.h / 2 + 40 < b.y)
+    cx - size.w / 2 - 26 > b.x + b.w || cx + size.w / 2 + 26 < b.x || cy - size.h / 2 - 40 > b.y + b.h || cy + size.h / 2 + 40 < b.y)
   for (let r = 0; r < 4000; r += 40) {
     const turns = r ? 16 : 1
     for (let i = 0; i < turns; i++) {
@@ -1483,8 +1721,12 @@ let tips = []
 let sim = null
 let brewed = null
 let sel = null
-/** Ports on the other edge of their card, by node: `flipsOf` the plan as drawn. */
-let flips = new Map()
+/** Ports that are not on the usual edge of their card, by node: `sidesOf` the plan as drawn. */
+let sides = new Map()
+/** The corners of each square cable as drawn, by edge. */
+let corner = new Map()
+/** How this person likes cables drawn. Not part of a plan, so it is kept beside them. */
+let square = false
 let tab = 'tips'
 let flowMode = ''
 let pair = { a: null, b: null }
@@ -1581,7 +1823,7 @@ function jackSvg(node, port, j, link) {
 }
 
 function nodeSvg(n, used, flags) {
-  const s = shapeOf(n, flips.get(n.id))
+  const s = shapeOf(n, sides.get(n.id))
   const cls = ['node', sel && sel.type === 'node' && sel.id === n.id ? 'sel' : '', flags.has(n.id) || pair.a === n.id || pair.b === n.id ? 'flag' : ''].join(' ')
   const jacks = n.ports.map((p) => jackSvg(n, p, s.jacks.get(p.id), used.get(keyOf(n.id, p.id)))).join('')
   const open = `<g class="${cls}" data-node="${n.id}" tabindex="0" role="button" aria-label="${esc(n.name)}" transform="translate(${n.x} ${n.y})">`
@@ -1613,14 +1855,35 @@ function nodeSvg(n, used, flags) {
 }
 
 /** The two points an edge runs between. `at` overrides a node being dragged. */
-function endsOf(edge, at = (id) => nodeOf(plan, id), over = flips) {
+function endsOf(edge, at = (id) => nodeOf(plan, id), over = sides) {
   if (edge.type === 'wire') {
     const l = plan.links.find((x) => x.id === edge.id)
     return [l.a, l.b].map(([id, port]) => jackPoint(at(id), port, over.get(id)))
   }
   const w = plan.airs.find((x) => x.id === edge.id)
-  const high = isAbove(at(w.client), at(w.node))
-  return [airPoint(at(w.client), high), chipPoint(at(w.node), w.network, high)]
+  const [client, host] = [at(w.client), at(w.node)]
+  return [airPoint(client, sideToward(boxOf(client), boxOf(host))), chipPoint(host, w.network, sideToward(boxOf(host), boxOf(client)))]
+}
+
+/**
+ * The line of each of these edges, by id. Square ones keep off each other and
+ * off the `boxes`, one per node in order, so any edge not asked for here is
+ * taken to stay as it was last drawn.
+ */
+function linesOf(edges, boxes, at, over) {
+  if (!square) return new Map(edges.map((e) => [e.id, cablePath(...endsOf(e, at, over))]))
+  const own = new Map(plan.nodes.map((n, i) => [n.id, boxes[i]]))
+  const wires = edges.map((e) => {
+    const l = plan.links.find((x) => x.id === e.id)
+    const w = l ? null : plan.airs.find((x) => x.id === e.id)
+    const ids = l ? [l.a[0], l.b[0]] : [w.client, w.node]
+    const [a, b] = endsOf(e, at, over).map((p, i) => ({ ...p, box: own.get(ids[i]) }))
+    return { id: e.id, a, b }
+  })
+  const moving = new Set(edges.map((e) => e.id))
+  const pts = routeSquare(wires, boxes, [...corner].filter(([id]) => !moving.has(id)).map(([, p]) => p))
+  for (const [id, p] of pts) corner.set(id, p)
+  return new Map([...pts].map(([id, p]) => [id, squarePath(p)]))
 }
 
 /** What the traffic does to each edge: the rate each way, and how full it is. */
@@ -1643,13 +1906,20 @@ function loads() {
   return out
 }
 
-const cardBoxes = (at = (id) => nodeOf(plan, id)) => plan.nodes.map((n) => ({ x: at(n.id).x, y: at(n.id).y - 14, w: shapeOf(n).w, h: shapeOf(n).h + 20 }))
+/** The room each card takes up, ports and all. */
+const cardBoxes = (at = (id) => nodeOf(plan, id), over = sides) => plan.nodes.map((n) => {
+  const { w, h } = shapeOf(n)
+  const { left, right } = over.get(n.id)
+  const out = [left, right].map((list) => (list.length ? SIDE_OUT : 0))
+  return { x: at(n.id).x - out[0], y: at(n.id).y - 14, w: w + out[0] + out[1], h: h + 20 }
+})
 
 /** How far under a client its rate goes: further when it has a port down there. */
-const rateDrop = (n, over) => (isClient(n) && over.get(n.id).length ? 25 : 11)
+const rateDrop = (n, over) => (isClient(n) && over.get(n.id).over.length ? 25 : 11)
 
 function paintScene() {
-  flips = flipsOf(plan)
+  sides = sidesOf(plan)
+  corner = new Map()
   const used = occupancy(plan)
   const flags = new Set()
   const slow = new Set(tips.filter((t) => t.edge && t.level !== 'info').map((t) => t.edge))
@@ -1661,8 +1931,9 @@ function paintScene() {
   let cables = ''
   let pills = ''
   const boxes = cardBoxes()
+  const lines = linesOf(info.g.edges, boxes)
   for (const e of info.g.edges) {
-    const { d, along } = cablePath(...endsOf(e))
+    const { d, along } = lines.get(e.id)
     const colour = e.speed ? colourOf(e.speed) : '#c92a2a'
     const width = e.type === 'air' ? 2.5 : 3 + Math.log10(e.speed / 100) * 1.3
     const load = traffic.get(e.id)
@@ -1689,7 +1960,7 @@ function paintScene() {
     const s = shapeOf(n)
     const text = sim.rate.get(f.id) ? rateName(sim.rate.get(f.id)) : 'Nothing'
     const w = textW(text, 6.2) + 14
-    return `<g class="rate" data-rate="${n.id}" transform="translate(${n.x + s.w / 2} ${n.y + s.h + rateDrop(n, flips)})"><rect x="${-w / 2}" y="-8" width="${w}" height="17" rx="3"/><text y="4">${text}</text></g>`
+    return `<g class="rate" data-rate="${n.id}" transform="translate(${n.x + s.w / 2} ${n.y + s.h + rateDrop(n, sides)})"><rect x="${-w / 2}" y="-8" width="${w}" height="17" rx="3"/><text y="4">${text}</text></g>`
   }).join('')
   if (focusId) {
     const again = world.querySelector(`[data-node="${focusId}"]`)
@@ -2091,10 +2362,10 @@ function dragNode(g) {
   const moved = { ...n, x: n.x + g.dx, y: n.y + g.dy }
   world.querySelector(`[data-node="${n.id}"]`).setAttribute('transform', `translate(${moved.x} ${moved.y})`)
   const at = (id) => (id === n.id ? moved : nodeOf(plan, id))
-  const boxes = cardBoxes(at)
-  // Going past a neighbour can send a port to the other edge, here or on the
+  // Going past a neighbour can send a port to another edge, here or on the
   // neighbour, and that moves the ports beside it and their cables too.
-  const over = flipsOf({ ...plan, nodes: plan.nodes.map((x) => at(x.id)) })
+  const over = sidesOf({ ...plan, nodes: plan.nodes.map((x) => at(x.id)) })
+  const boxes = cardBoxes(at, over)
   const near = new Set([n.id])
   for (const e of info.g.edges) if (e.u === n.id || e.v === n.id) near.add(e.u).add(e.v)
   for (const id of near) {
@@ -2104,13 +2375,13 @@ function dragNode(g) {
       el.setAttribute('transform', `translate(${j.x} ${j.y})`)
     }
   }
-  for (const e of info.g.edges) {
-    if (!near.has(e.u) && !near.has(e.v)) continue
-    const { d, along } = cablePath(...endsOf(e, at, over))
-    world.querySelector(`[data-edge="${e.id}"]`).setAttribute('d', d)
-    const el = world.querySelector(`[data-e="${e.id}"]`)
+  // The rest of the square cables stay where they are until the card is let
+  // go, when everything finds its way again.
+  for (const [id, { d, along }] of linesOf(info.g.edges.filter((e) => near.has(e.u) || near.has(e.v)), boxes, at, over)) {
+    world.querySelector(`[data-edge="${id}"]`).setAttribute('d', d)
+    const el = world.querySelector(`[data-e="${id}"]`)
     for (const p of el.querySelectorAll(':scope > path')) p.setAttribute('d', d)
-    const pill = world.querySelector(`[data-pill="${e.id}"]`)
+    const pill = world.querySelector(`[data-pill="${id}"]`)
     const spot = labelSpot(along, Number(pill.dataset.w), boxes)
     pill.setAttribute('transform', `translate(${spot.x} ${spot.y})`)
   }
@@ -2174,10 +2445,10 @@ function targetAt(g, e) {
   const used = occupancy(plan)
   if (g.link) for (const [k, l] of used) if (l.id === g.link) used.delete(k)
   const from = portOf(nodeOf(plan, g.fixed[0]), g.fixed[1]).speed
-  // An uplink in use sits in the middle of the top edge, right where a cable
-  // meant for the whole device gets dropped, so it counts as the card.
+  // A port in use on top or at a side sits right where a cable meant for the
+  // whole device gets dropped, so it counts as the card.
   const hit = el.closest('[data-jack]')
-  const uplink = hit && !isClient(node) && flips.get(id).includes(hit.dataset.jack) && used.has(keyOf(id, hit.dataset.jack))
+  const uplink = hit && !isClient(node) && isMoved(node, hit.dataset.jack, sides.get(id)) && used.has(keyOf(id, hit.dataset.jack))
   const jack = uplink ? null : hit
   const port = jack ? portOf(node, jack.dataset.jack) : pickPort(node, used, from)
   if (!port) return no(node.ports.length ? 'All full' : 'No ports')
@@ -2200,14 +2471,17 @@ function pull(g, e) {
   if (g.over) g.over.classList.add(g.over.matches('[data-node]') ? 'drop' : 'hover')
 
   const p = toWorld(e)
-  const beyond = (n) => (g.client ? p.y > n.y + shapeOf(n).h : p.y < n.y)
+  const toward = (n) => sideToward(boxOf(n), { ...p, w: 0, h: 0 })
   const from = g.kind === 'wire'
-    ? jackPoint(nodeOf(plan, g.fixed[0]), g.fixed[1], flips.get(g.fixed[0]))
-    : g.client ? airPoint(nodeOf(plan, g.client), beyond(nodeOf(plan, g.client))) : chipPoint(nodeOf(plan, g.node), g.network, beyond(nodeOf(plan, g.node)))
+    ? jackPoint(nodeOf(plan, g.fixed[0]), g.fixed[1], sides.get(g.fixed[0]))
+    : g.client ? airPoint(nodeOf(plan, g.client), toward(nodeOf(plan, g.client))) : chipPoint(nodeOf(plan, g.node), g.network, toward(nodeOf(plan, g.node)))
   const base = g.kind === 'wire' ? portOf(nodeOf(plan, g.fixed[0]), g.fixed[1]).speed : 0
   const colour = target && target.speed ? colourOf(target.speed) : base ? COLOURS[base] : '#4a7fd4'
   const band = $('.band')
-  band.setAttribute('d', cablePath(from, { ...p, dir: 0 }).d)
+  const loose = { ...p, dx: 0, dy: 0 }
+  // Around the card it comes from, and over anything else on the way.
+  const box = square && cardBoxes()[plan.nodes.findIndex((n) => n.id === (g.kind === 'wire' ? g.fixed[0] : g.client || g.node))]
+  band.setAttribute('d', (square ? squarePath(routeSquare([{ id: 'band', a: { ...from, box }, b: loose }], [box]).get('band')) : cablePath(from, loose)).d)
   band.setAttribute('stroke', colour)
   band.setAttribute('stroke-dasharray', g.kind === 'air' ? '1 9' : 'none')
   const label = $('.bandtag')
@@ -2294,10 +2568,7 @@ scene.addEventListener('wheel', (e) => {
 function fitView() {
   follow = true
   if (!plan.nodes.length) { view = { x: 0, y: 0, k: 1 }; paintView(); return }
-  const boxes = plan.nodes.map((n) => {
-    const s = shapeOf(n)
-    return [n.x, n.y - 12, n.x + s.w, n.y + s.h + 26]
-  })
+  const boxes = cardBoxes().map((b) => [b.x, b.y, b.x + b.w, b.y + b.h + 20])
   const x0 = Math.min(...boxes.map((b) => b[0]))
   const y0 = Math.min(...boxes.map((b) => b[1]))
   const x1 = Math.max(...boxes.map((b) => b[2]))
@@ -2450,6 +2721,7 @@ const HELP = `<h1>How it works</h1>
   <p><b>Wi-Fi</b> works the same way: drag a client’s Wi-Fi badge onto a network name. A device can have several networks, but those on the same band share one radio.</p>
   <p><b>A cable</b> runs at the speed of its slower port. A path runs at the speed of its slowest cable. The cup shows how much of your gear’s speed gets through, between every pair of clients and out to the internet.</p>
   <p><b>Everyone Downloads</b> shares the line fairly between clients, and shows who ends up with what. The internet comes in on its own line: plug a router into it, and everything else in behind the router.</p>
+  <p><b>A port</b> moves to the edge of the card that faces what it is plugged into: top, bottom, left or right. <b>Curved</b> and <b>Straight</b> choose how cables are drawn. Straight ones run level and upright, with square corners.</p>
   <p>Wi-Fi speeds are rough real-world figures for a client near the access point. Fibre and copper ports are treated alike, and there are no VLANs or bonded cables yet.</p>
   <p>Delete removes what is selected. Alt+Z undoes, Alt+S saves. The wheel zooms.</p>
   <div class="buttons"><button class="primary" data-answer="">Close</button></div>`
@@ -2559,6 +2831,18 @@ async function openFile() {
   }
 }
 
+const SETTINGS = 'settings.json'
+
+/** Draw cables square or curved. Nothing about the plan changes, so there is nothing to undo or save. */
+function drawSquare(on) {
+  square = on
+  for (const b of document.querySelectorAll('[data-cables]')) b.setAttribute('aria-pressed', String((b.dataset.cables === 'straight') === on))
+}
+
+async function readSettings() {
+  try { drawSquare(JSON.parse(await bw.fs.read(SETTINGS)).cables === 'straight') } catch { /* none yet: cables are curved */ }
+}
+
 const ACTS = {
   new: async () => { if (await settled()) adopt(emptyPlan(), {}) },
   open: openFile,
@@ -2583,7 +2867,11 @@ document.addEventListener('click', (e) => {
   const d = b.dataset
   if (d.act) void ACTS[d.act]()
   else if (d.tab) { tab = d.tab; paintPane() }
-  else if (d.flow !== undefined) {
+  else if (d.cables) {
+    drawSquare(d.cables === 'straight')
+    paintScene()
+    void bw.fs.write(SETTINGS, JSON.stringify({ cables: d.cables })).catch(() => {})
+  } else if (d.flow !== undefined) {
     flowMode = d.flow
     pair = { a: null, b: null }
     runFlow()
@@ -2644,6 +2932,7 @@ $('.legend').innerHTML = SPEEDS.map((s) => `<span><i style="background:${COLOURS
 
 async function start() {
   const { path: opened } = await bw.ready()
+  await readSettings()
   const draft = await readDraft(opened)
   if (opened) {
     const name = stemOf(opened)

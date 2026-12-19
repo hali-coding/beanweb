@@ -33,11 +33,16 @@ interface Plan {
   airs: { id: string; client: string; node: string; network: string }[]
 }
 interface Tip { level: string; title: string; text: string; fix?: Plan }
+interface Sides { over: string[]; left: string[]; right: string[] }
+interface Point { x: number; y: number }
+interface Box extends Point { w: number; h: number }
+interface End extends Point { dx: number; dy: number; box?: Box }
+interface Path { d: string; along(t: number): Point }
 type Spec = Record<string, unknown>
 
 const E = new Function(
   `${engine}\nreturn { emptyPlan, makeNode, analyse, advise, percent, betterPorts, betterWiring, movesBetween,
-    findPath, internetPath, simulate, parsePlan, serialise, examplePlan, tidy, shapeOf, flipsOf, jackPoint, objective, share }`,
+    findPath, internetPath, simulate, parsePlan, serialise, examplePlan, tidy, shapeOf, sidesOf, isMoved, jackPoint, cablePath, routeSquare, squarePath, objective, share }`,
 )() as {
   emptyPlan(): Plan
   makeNode(id: string, spec: Spec): Node
@@ -54,9 +59,13 @@ const E = new Function(
   serialise(p: Plan): string
   examplePlan(): Plan
   tidy(p: Plan): Plan
-  shapeOf(n: Node, flipped?: string[]): { w: number; h: number }
-  flipsOf(p: Plan): Map<string, string[]>
-  jackPoint(n: Node, port: string, flipped?: string[]): { x: number; y: number; dir: number }
+  shapeOf(n: Node, sides?: Sides): { w: number; h: number; jacks: Map<string, { x: number; y: number }> }
+  sidesOf(p: Plan): Map<string, Sides>
+  isMoved(n: Node, port: string, sides?: Sides): boolean
+  jackPoint(n: Node, port: string, sides?: Sides): End
+  cablePath(a: End, b: End): Path
+  routeSquare(wires: { id: string; a: End; b: End }[], boxes?: Box[], kept?: Point[][]): Map<string, Point[]>
+  squarePath(pts: Point[]): Path
   objective(info: unknown): number
 }
 
@@ -312,19 +321,20 @@ describe('where the ports go', () => {
     [['line', 1, 'router', 1], ['router', 2, 's', 1], ['s', 2, 'pc', 1]],
   )
   const at = (plan: Plan, id: string) => plan.nodes.find((n) => n.id === id)!
+  const home = { over: [], left: [], right: [] }
 
   it('puts the line at the top and each uplink on the upper edge of what is below it', () => {
     const q = E.tidy(p)
     const order = ['line', 'router', 's', 'pc'].map((id) => at(q, id).y)
     expect([...order].sort((a, b) => a - b)).toEqual(order)
-    const flips = E.flipsOf(q)
-    expect(flips.get('line')).toEqual([])
-    expect(flips.get('router')).toEqual(['p1'])
-    expect(flips.get('s')).toEqual(['p1'])
+    const sides = E.sidesOf(q)
+    expect(sides.get('line')).toEqual(home)
+    expect(sides.get('router')).toEqual({ ...home, over: ['p1'] })
+    expect(sides.get('s')).toEqual({ ...home, over: ['p1'] })
     // A client has its ports on top already.
-    expect(flips.get('pc')).toEqual([])
-    expect(E.jackPoint(at(q, 'router'), 'p1', flips.get('router')).dir).toBe(-1)
-    expect(E.jackPoint(at(q, 'router'), 'p2', flips.get('router')).dir).toBe(1)
+    expect(sides.get('pc')).toEqual(home)
+    expect(E.jackPoint(at(q, 'router'), 'p1', sides.get('router')).dy).toBe(-1)
+    expect(E.jackPoint(at(q, 'router'), 'p2', sides.get('router')).dy).toBe(1)
   })
 
   it('keeps every line on top when there are two', () => {
@@ -339,13 +349,126 @@ describe('where the ports go', () => {
   it('turns a client over when its switch is below it, and never resizes a card', () => {
     const q = E.tidy(p)
     at(q, 'pc').y = -500
-    const flips = E.flipsOf(q)
-    expect(flips.get('pc')).toEqual(['p1'])
-    expect([...flips.get('s')!].sort()).toEqual(['p1', 'p2'])
+    const sides = E.sidesOf(q)
+    expect(sides.get('pc')).toEqual({ ...home, over: ['p1'] })
+    expect([...sides.get('s')!.over].sort()).toEqual(['p1', 'p2'])
     for (const n of q.nodes) {
-      const { w, h } = E.shapeOf(n, flips.get(n.id))
+      const { w, h } = E.shapeOf(n, sides.get(n.id))
       expect({ w, h }).toEqual({ w: E.shapeOf(n).w, h: E.shapeOf(n).h })
     }
+  })
+})
+
+describe('cards side by side', () => {
+  const ports = 8
+  const names = Array.from({ length: ports }, (_, i) => `c${i}`)
+  const beside = () => {
+    const p = net(
+      { s: switchOf([ports, G]), ...Object.fromEntries(names.map((id) => [id, pc])) },
+      names.map((id, i) => ['s', i + 1, id, 1]),
+    )
+    // One on the left and the rest in a column on the right, all level with the switch.
+    p.nodes.forEach((n, i) => { n.x = i === 0 ? 0 : i === 1 ? -400 : 600; n.y = i * 2 })
+    return p
+  }
+
+  it('joins them by the edges that face each other', () => {
+    const p = beside()
+    const sides = E.sidesOf(p)
+    const [s, left, right] = p.nodes
+    expect(sides.get('s')!.left).toEqual(['p1'])
+    expect(sides.get('c0')!.right).toEqual(['p1'])
+    expect(sides.get('c1')!.left).toEqual(['p1'])
+    const ends = [E.jackPoint(s, 'p1', sides.get('s')), E.jackPoint(left, 'p1', sides.get('c0')), E.jackPoint(right, 'p1', sides.get('c1'))]
+    expect(ends.map((e) => [e.dx, e.dy])).toEqual([[-1, 0], [1, 0], [-1, 0]])
+    expect(ends[0].x).toBeLessThan(s.x)
+    expect(ends[1].x).toBeGreaterThan(left.x + E.shapeOf(left).w)
+  })
+
+  it('leaves ports on the usual edge when a side is full, with none on top of another', () => {
+    const p = beside()
+    const [s] = p.nodes
+    const usual = E.shapeOf(s)
+    const { w, h, jacks } = E.shapeOf(s, E.sidesOf(p).get('s'))
+    expect({ w, h }).toEqual({ w: usual.w, h: usual.h })
+    expect(jacks.size).toBe(ports)
+    const all = [...jacks.values()]
+    expect(all.some((j) => j.x > w - 10)).toBe(true)
+    expect(all.some((j) => j.x > 0 && j.x < w - 30)).toBe(true)
+    all.forEach((a, i) => all.slice(i + 1).forEach((b) => expect(Math.abs(a.x - b.x) >= 26 || Math.abs(a.y - b.y) >= 19).toBe(true)))
+  })
+
+  it('counts a port as moved only when the side had room for it', () => {
+    const p = beside()
+    const [s, left] = p.nodes
+    const sides = E.sidesOf(p).get('s')!
+    const { w, jacks } = E.shapeOf(s, sides)
+    const onRight = sides.right.filter((id) => jacks.get(id)!.x > w - 10)
+    expect(onRight.length).toBeGreaterThan(0)
+    expect(onRight.length).toBeLessThan(sides.right.length)
+    expect(sides.right.filter((id) => E.isMoved(s, id, sides))).toEqual(onRight)
+    expect(E.isMoved(s, 'p1', sides)).toBe(true)
+    expect(E.isMoved(left, 'p1')).toBe(false)
+  })
+
+  it('does not squeeze a cable between two that nearly touch', () => {
+    const p = beside()
+    p.nodes[1].x = -120
+    expect(E.sidesOf(p).get('s')!.left).toEqual([])
+  })
+})
+
+describe('the line of a cable', () => {
+  const end = (x: number, y: number, dx: number, dy: number): End => ({ x, y, dx, dy })
+  const square = (pts: Point[]) => pts.slice(1).every((p, i) => (p.x === pts[i].x) !== (p.y === pts[i].y))
+  const bends = (pts: Point[]) => pts.slice(1, -1).every((p, i) => (pts[i].x === p.x) !== (p.x === pts[i + 2].x))
+
+  it('curves out of the side of a card, with its label on the curve', () => {
+    const { d, along } = E.cablePath(end(0, 0, 1, 0), end(200, 100, -1, 0))
+    const [, c1x, c1y, c2x, c2y] = /C(\S+) (\S+) (\S+) (\S+) /.exec(d)!.map(Number)
+    expect([c1y, c2y]).toEqual([0, 100])
+    expect(c1x).toBeGreaterThan(0)
+    expect(c2x).toBeLessThan(200)
+    expect(along(0.25).x).toBeCloseTo((27 * 0 + 27 * c1x + 9 * c2x + 200) / 64)
+  })
+
+  it('has only right angles when square, whichever way its ends point', () => {
+    const ways = [[0, 1], [0, -1], [1, 0], [-1, 0], [0, 0]]
+    for (const [dx, dy] of ways) {
+      for (const [ex, ey] of ways) {
+        for (const [x, y] of [[300, 200], [-300, 200], [10, -250], [300, 0], [0, 300], [40, 5]]) {
+          const a = end(0, 0, dx, dy)
+          const pts = E.routeSquare([{ id: 'w', a, b: end(x, y, ex, ey) }]).get('w')!
+          expect(square(pts) && bends(pts)).toBe(true)
+          // It sets off the way its port points.
+          if (dx || dy) expect((pts[1].x - pts[0].x) * dx + (pts[1].y - pts[0].y) * dy).toBeGreaterThan(0)
+          if (ex || ey) expect((pts.at(-2)!.x - pts.at(-1)!.x) * ex + (pts.at(-2)!.y - pts.at(-1)!.y) * ey).toBeGreaterThan(0)
+          const { along } = E.squarePath(pts)
+          expect(along(0)).toEqual(pts[0])
+          expect(along(1).x).toBeCloseTo(pts.at(-1)!.x)
+          expect(along(1).y).toBeCloseTo(pts.at(-1)!.y)
+        }
+      }
+    }
+  })
+
+  it('goes around a card in the way, and beside a cable that is there already', () => {
+    const card = { x: -60, y: 100, w: 120, h: 80 }
+    const a = end(0, 0, 0, 1)
+    const b = end(0, 300, 0, -1)
+    const pts = E.routeSquare([{ id: 'w', a, b }], [card]).get('w')!
+    expect(pts.length).toBeGreaterThan(2)
+    pts.slice(1).forEach((p, i) => {
+      const q = pts[i]
+      const hit = Math.max(p.x, q.x) > card.x && Math.min(p.x, q.x) < card.x + card.w && Math.max(p.y, q.y) > card.y && Math.min(p.y, q.y) < card.y + card.h
+      expect(hit).toBe(false)
+    })
+    const two = E.routeSquare([
+      { id: 'one', a: end(0, 0, 0, 1), b: end(300, 200, 0, -1) },
+      { id: 'two', a: end(40, 0, 0, 1), b: end(340, 200, 0, -1) },
+    ])
+    const level = (id: string) => two.get(id)![1].y
+    expect(Math.abs(level('one') - level('two'))).toBeGreaterThanOrEqual(7)
   })
 })
 

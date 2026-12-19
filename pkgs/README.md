@@ -122,9 +122,18 @@ how to wire the same gear better.
   written to a draft in its own folder and picked up by the next window
 
 Which edge of a card a port is on is worked out from the plan and never saved:
-`flipsOf` puts a device's port on top when its cable goes to something above
-it, so uplinks point up and the rest hang below. *Tidy Up* lays a plan out the
-same way, with the internet lines along the top.
+`sidesOf` puts a port on the edge that faces what its cable goes to, so uplinks
+point up, the rest hang below, and two cards side by side are joined left to
+right. An edge with no room left hands its ports back to the usual one. *Tidy
+Up* lays a plan out the same way, with the internet lines along the top.
+
+Cables are *Curved* or *Straight*, a choice in the toolbar. It belongs to the
+person and not the plan, so it is in `settings.json` in the package's folder
+and never in a `.wireup` file. Straight ones come from `routeSquare`: level and
+upright stretches with 90 degree corners, around the cards where there is room
+and beside each other. In a crowded plan one can still pass behind a card.
+While a card is dragged only the cables near it are routed again, and the rest
+settle when it is let go.
 
 What the numbers mean:
 
