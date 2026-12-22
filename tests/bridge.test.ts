@@ -357,6 +357,26 @@ describe('files the user picks', () => {
     expect(cancelled.granted.size).toBe(0)
   })
 
+  it('can be narrowed to some of its types, and not widened', async () => {
+    const { host, ask } = picking(PICKED)
+    const seen: unknown[] = []
+    host.openPanel = async (types) => (seen.push([...types]), PICKED)
+    expect((await ask('documents.open', { types: ['.svg', '.txt'] })).ok).toBe(true)
+    expect(seen).toEqual([['.svg']])
+    // Picked something else all the same: held to what was asked for.
+    expect((await ask('documents.open', { types: ['.bicon'] })).ok).toBe(false)
+    expect((await ask('documents.open', { types: ['.txt'] })).error).toContain('not installed to open')
+    expect(seen).toHaveLength(2)
+  })
+
+  it('covers the document the window was opened on', async () => {
+    const opened = '/boot/home/documents/a.bicon'
+    const run = (permissions: Permission[]) =>
+      createBridge({ pkgId: PKG, permissions, openPath: opened, documents: ['.bicon'] }, fakeHost())({ id: 1, verb: 'fs.read', path: opened })
+    expect((await run(['documents'])).ok).toBe(true)
+    expect((await run([])).ok).toBe(false)
+  })
+
   it('opens one panel at a time', async () => {
     const { host, ask } = picking(PICKED)
     let answer: (p: string | null) => void = () => undefined

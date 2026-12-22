@@ -218,8 +218,11 @@
     },
     // The desktop's own file panel. What it resolves to -- { path, name }, or
     // null -- is the one file the user picked, which bw.fs can then reach.
-    openPanel: function () { return call('documents.open') },
-    savePanel: function (name) { return call('documents.save', { name: name }) },
+    // `types` narrows it to some of the package's own, as for an export.
+    openPanel: function (options) { return call('documents.open', { types: options && options.types }) },
+    savePanel: function (name, options) {
+      return call('documents.save', { name: name, types: options && options.types })
+    },
     fs: {
       read: function (path) { return call('fs.read', { path: path }) },
       write: function (path, content) { return call('fs.write', { path: path, content: content }) },

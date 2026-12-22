@@ -154,8 +154,11 @@ export function resolveForPackage(ctx: BridgeContext, path: unknown): string | n
  * panel came back with, so that it holds whatever the panel does. The types
  * only ever narrow the choice: nothing here grants a file nobody picked.
  */
-export function refuseDocument(ctx: BridgeContext, path: string): string | null {
-  const types = ctx.documents ?? []
+export function refuseDocument(
+  ctx: BridgeContext,
+  path: string,
+  types: readonly string[] = ctx.documents ?? [],
+): string | null {
   if (resolvePath('/', path) !== path || !hasType(basename(path), types)) {
     return `"${basename(path)}" is not a type of file this application can open.`
   }
@@ -215,12 +218,18 @@ export function createBridge(ctx: BridgeContext, host: BridgeHost) {
   let choosing = false
 
   /** One file panel, and the grant that comes of it. */
-  async function choose(ask: (refuse: (path: string) => string | null) => Promise<string | null>) {
+  async function choose(
+    wanted: unknown,
+    ask: (types: string[], refuse: (path: string) => string | null) => Promise<string | null>,
+  ) {
     if (choosing) throw new Error('A file panel is already open.')
+    // Some of the types it was installed with, never one it was not.
+    const types = (ctx.documents ?? []).filter((t) => !Array.isArray(wanted) || wanted.includes(t))
+    if (!types.length) throw new Error('This package was not installed to open files of that type.')
     choosing = true
     try {
-      const refuse = (path: string) => refuseDocument(ctx, path)
-      const path = await ask(refuse)
+      const refuse = (path: string) => refuseDocument(ctx, path, types)
+      const path = await ask(types, refuse)
       if (path === null) return null
       const refused = refuse(path)
       if (refused) throw new Error(refused)
@@ -234,13 +243,13 @@ export function createBridge(ctx: BridgeContext, host: BridgeHost) {
   return async function handle(message: GuestMessage): Promise<HostReply> {
     const { id, verb } = message
 
-    // A file the user picked can be read and written without the `fs`
-    // permission, which is about the package's own folder.
+    // A file the user picked, or opened the window on, can be read and
+    // written without `fs`, which is about the package's own folder.
     const picked =
       (verb === 'fs.read' || verb === 'fs.write') &&
       typeof message.path === 'string' &&
       ctx.permissions.includes('documents') &&
-      ctx.granted?.has(message.path)
+      (ctx.granted?.has(message.path) || message.path === ctx.openPath)
     if (verb.startsWith('documents.') && !ctx.permissions.includes('documents')) {
       return denied(id, 'This package did not ask to open documents.')
     }
@@ -325,7 +334,7 @@ export function createBridge(ctx: BridgeContext, host: BridgeHost) {
           return {
             id,
             ok: true,
-            value: await choose((refuse) => host.openPanel(ctx.documents ?? [], refuse)),
+            value: await choose(message.types, (types, refuse) => host.openPanel(types, refuse)),
           }
 
         case 'documents.save': {
@@ -334,7 +343,7 @@ export function createBridge(ctx: BridgeContext, host: BridgeHost) {
           return {
             id,
             ok: true,
-            value: await choose((refuse) => host.savePanel(ctx.documents ?? [], refuse, name)),
+            value: await choose(message.types, (types, refuse) => host.savePanel(types, refuse, name)),
           }
         }
 

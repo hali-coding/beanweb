@@ -189,7 +189,8 @@ and written with `bw.fs`, and that is the whole of it:
 Replacing a file that exists is asked about by the panel. A file on the shared
 drive is saved against the version that was picked, so somebody else's change is
 asked about rather than overwritten. `documents` does not include `fs`: a
-package that keeps nothing of its own needs only the first.
+package that keeps nothing of its own needs only the first, and can still read
+and write the document Tracker opened it on.
 
 ### What `backend` grants
 
@@ -331,6 +332,7 @@ With the `documents` permission:
 ```js
 const file = await bw.openPanel()              // { path, name }, or null
 const file = await bw.savePanel('Untitled')    // the same; the type is added
+await bw.savePanel('icon', { types: ['.svg'] }) // only some of its types, for an export
 await bw.fs.read(file.path)
 await bw.fs.write(file.path, text)             // rejects if it was not saved
 ```
