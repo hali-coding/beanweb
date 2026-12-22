@@ -40,6 +40,8 @@ curl -sf "$url/" | grep -q '<div id="root"' || fail "/ does not serve the app"
 ok "/ serves the app"
 curl -sf -o /dev/null "$url/boot" || fail "/boot does not fall back to index.html"
 ok "the SPA fallback works"
+curl -sfI "$url/" | grep -qi '^connection-allowlist: (response-origin' || fail "/ is served without its Connection-Allowlist"
+ok "/ says where it may connect"
 
 packages="$(curl -sf "$url/api/coffeeshop/packages")" || fail "the catalogue does not answer"
 printf "%s" "$packages" | jq -e 'length > 0' >/dev/null || fail "the catalogue is empty"

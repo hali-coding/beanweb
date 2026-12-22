@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
@@ -10,7 +11,7 @@ import {
   resolveInPackage,
   type BridgeHost,
 } from '@/lib/packages/bridge'
-import { buildDocument } from '@/lib/packages/document'
+import { buildDocument, GUARD } from '@/lib/packages/document'
 import { encodeText } from '@/lib/packages/archive'
 import { MAX_MENUS, MAX_MENU_ITEMS, readMenus } from '@/lib/packages/menus'
 import type { PackageManifest, Permission } from '@/lib/packages/types'
@@ -434,6 +435,57 @@ describe('the guest document', () => {
     const older = buildDocument(manifest, files, 'dark')
     expect(older).not.toContain('data-theme')
     expect(older).not.toContain('--panel:')
+  })
+
+  /** Every script in a document, and whether its policy lets it run. */
+  const scriptsOf = (html: string) => {
+    const page = new DOMParser().parseFromString(html, 'text/html')
+    const policy = page.querySelector('meta[http-equiv]')!.getAttribute('content')!
+    return [...page.querySelectorAll('script')].map((el) => ({
+      text: el.textContent!,
+      runs: policy.includes(`'sha256-${createHash('sha256').update(el.textContent!).digest('base64')}'`),
+    }))
+  }
+
+  it('lets only its own scripts run, and has each of them drop WebRTC first', () => {
+    // A frame inside the package's inherits the policy and has a constructor of
+    // its own, so one script without the guard would be a way out.
+    const files = {
+      'main.js': encodeText('one()\r\ntwo("</script>")\r\n// \u00e9\u{1f600}'),
+      'index.html': encodeText('<p>hi</p>\r\n<script>\r\nthree()\r\n</script><script type="text/javascript">"use strict";four()</script><script type="module">five()</script><script type="application/json">{"a":1}</script>'),
+    }
+    for (const format of [1, 2]) {
+      const html = buildDocument({ ...manifest, format }, files)
+      expect(html).not.toMatch(/script-src[^;]*unsafe/)
+      const scripts = scriptsOf(html)
+      expect(scripts).toHaveLength(6)
+      const data = scripts.filter((s) => !s.runs)
+      expect(data.map((s) => s.text)).toEqual(['five()', '{"a":1}'])
+      for (const s of scripts) if (s.runs) expect(s.text.replace(/^'use strict';/, '').startsWith(GUARD)).toBe(true)
+      expect(scripts.filter((s) => s.text.startsWith("'use strict';"))).toHaveLength(1)
+      expect(html.match(/'sha256-/g)).toHaveLength(4)
+    }
+  })
+
+  it('keeps a strict script strict, whatever comments come first', () => {
+    const entry = (source: string) => scriptsOf(buildDocument(manifest, { 'main.js': encodeText(source) })).at(-1)!
+    const slashes = '/'.repeat(5000)
+    const strict = [`${slashes}\n/* a *//* b */\n'use strict'\ngo()`, '"use strict";go()']
+    for (const source of strict) expect(entry(source).text.startsWith(`'use strict';${GUARD}`)).toBe(true)
+    for (const source of [`${slashes}\ngo()`, "/* 'use strict' */ go()", "go('use strict')"]) {
+      expect(entry(source).text.startsWith(GUARD)).toBe(true)
+      expect(entry(source).runs).toBe(true)
+    }
+  })
+
+  it('stops a script whose guard did not work', () => {
+    const w: Record<string, unknown> = { RTCPeerConnection: 1, webkitRTCPeerConnection: 1 }
+    new Function(GUARD).call(w)
+    expect(w).toEqual({})
+    const stuck = Object.defineProperty({}, 'RTCPeerConnection', { value: 1 })
+    expect(() => new Function(GUARD).call(stuck)).toThrow()
+    // Replayed as a module, where `this` is undefined and names can be shadowed.
+    expect(() => new Function(`'use strict';${GUARD};function window(){}`).call(undefined)).toThrow()
   })
 
   it('puts the shim in before the package script', () => {

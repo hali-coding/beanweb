@@ -13,8 +13,8 @@
   var listeners = {}
 
   /*
-   * The policy on this page has no say over WebRTC, which is a way out. This
-   * stops an accident only: a frame inside this one starts with its own.
+   * Gone already, by the guard every script here starts with (GUARD in
+   * lib/packages/document.ts). Said again for a shim run without one.
    */
   ;['RTCPeerConnection', 'webkitRTCPeerConnection'].forEach(function (name) {
     try { delete window[name] } catch (e) { /* not there */ }

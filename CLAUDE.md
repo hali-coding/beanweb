@@ -19,7 +19,7 @@ npm run build:pro  # the Pro edition       -> dist-pro/
 npm run preview    # serve the production build
 npm run build:pkgs # pack pkgs/* into installable .pkg files
 npm run typecheck  # types only
-npm test           # vitest run  (937 tests)
+npm test           # vitest run  (948 tests)
 npm run test:watch # vitest, watch mode
 ```
 
@@ -764,12 +764,22 @@ protocol inside the jsdom suite.
   taking data along in the URL -- after which the outside page *is* the frame's
   `contentWindow`, and `event.source` vouches for it. Packages are `srcdoc`,
   which `frame-src` does not cover.
-- **WebRTC is a hole that is still open.** No policy covers it. The shim deletes
-  the constructor, which stops an accident and not an attacker: a package can
-  put a `srcdoc` frame inside its own and find a fresh one there (confirmed in
-  Chrome). Closing it would take a `script-src` of hashes in place of
-  `'unsafe-inline'`, with shim and entry as one script. Until then, never write
-  that a package *cannot* send what it reads.
+- **WebRTC is closed by hashes in `script-src`, never `'unsafe-inline'`.** No
+  directive covers it, and a frame inside the package's own has a constructor of
+  its own. So `document.ts` lists the hash of every script, and `GUARD` starts
+  each one by deleting the constructor. **A script let in without `GUARD` is a
+  way out**, and so is `GUARD` saying `window` for `this`: the text can be
+  replayed as a module that declares `function window(){}` (confirmed in
+  Chrome). The hash is our own `sha256.ts`, as `crypto.subtle` is missing on
+  plain http.
+- **Host names are the last way out, and only a response header closes it.** A
+  browser looks a name up before `frame-src` refuses it, so `location =
+  'http://<data>.host'` leaks. `Connection-Allowlist` (`connections.ts`; Chrome
+  and Edge 152+) stops that, and covers *the whole page*: a new outside link or
+  API host has to be added there, in `docker/nginx.conf` and in every
+  `deploy/nginx/` site, which is installed by hand. Other browsers ignore it, so
+  never write that a package *cannot* send what it reads. Test one way out with
+  the others open: this header hides a broken `GUARD`.
 - **`setDirty` puts a close guard on the window, and *Don't save* never asks
   the package.** *Save* does, through `lib/packages/saveRequest.ts`, which
   gives up on silence but not while the user has a panel or an alert open. A

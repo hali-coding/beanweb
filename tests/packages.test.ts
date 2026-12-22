@@ -137,6 +137,16 @@ describe('validatePackage', () => {
     expect(problems[0].severity).toBe('warning')
   })
 
+  it('warns about inline event handlers, which the policy does not run', () => {
+    const page = (html: string) => {
+      const c = contents()
+      return validatePackage({ ...c, files: { ...c.files, 'index.html': new TextEncoder().encode(html) } })
+    }
+    expect(page('<p>one = two</p><button class="on">ok</button>')).toEqual([])
+    expect(page('<a '.repeat(200_000))).toEqual([])
+    expect(page('<button onclick="go()">ok</button>').map((p) => p.severity)).toEqual(['warning'])
+  })
+
   it('rejects a malformed extension', () => {
     expect(errs(contents({ extensions: ['bpaint'] }))).toContain('extensions')
   })
