@@ -47,7 +47,8 @@ export function PackageHelp({ windowId }: AppProps) {
         </p>
         <p className="pkghelp-p">
           The frame also carries <code>default-src 'none'; connect-src 'none'</code>, so it has no
-          network at all — nothing it is shown can be sent anywhere. There is no permission for
+          network at all — nothing it is shown can be sent anywhere, and it cannot leave this page
+          for another one. There is no permission for
           the network, and there is not going to be one.
         </p>
         <p className="pkghelp-p">
@@ -74,6 +75,12 @@ export function PackageHelp({ windowId }: AppProps) {
             Read, write, list and remove files in <code>/boot/home/packages/&lt;id&gt;</code> — its
             own folder, and nowhere else. The host resolves every path it names before acting on
             it, so there is no route out of that folder.
+          </dd>
+          <dt>With Documents</dt>
+          <dd>
+            Show you BeanWeb's own file panel, and read and write the one file you pick in it,
+            until its window closes. Only files of the types it named when you installed it, never
+            the folder around them, never another package's, and it cannot delete one.
           </dd>
           <dt>With Service</dt>
           <dd>

@@ -48,41 +48,6 @@
 
 /* --- tabs and search -------------------------------------------------- */
 
-.coffeeshop-tabs {
-  flex: none;
-  display: flex;
-  gap: 4px;
-  padding: 8px 10px 0;
-}
-.coffeeshop-tab {
-  flex: 1 1 0;
-  height: 22px;
-  border: none;
-  border-radius: 3px;
-  background: var(--panel);
-  color: var(--panel-text);
-  font-size: var(--fs-plain);
-  cursor: default;
-  box-shadow:
-    inset  var(--hairline)  var(--hairline) 0 0 var(--panel-lighten-max),
-    inset calc(-1 * var(--hairline)) calc(-1 * var(--hairline)) 0 0 var(--panel-darken-3),
-    inset  calc(2 * var(--hairline))  calc(2 * var(--hairline)) 0 0 var(--panel-lighten-1),
-    inset calc(-2 * var(--hairline)) calc(-2 * var(--hairline)) 0 0 var(--panel-darken-2);
-}
-.coffeeshop-tab[data-active='true'] {
-  background: var(--list-selected);
-  font-weight: 700;
-  box-shadow:
-    inset  var(--hairline)  var(--hairline) 0 0 var(--panel-darken-3),
-    inset calc(-1 * var(--hairline)) calc(-1 * var(--hairline)) 0 0 var(--panel-lighten-max),
-    inset  calc(2 * var(--hairline))  calc(2 * var(--hairline)) 0 0 var(--panel-darken-2),
-    inset calc(-2 * var(--hairline)) calc(-2 * var(--hairline)) 0 0 var(--panel-lighten-1);
-}
-.coffeeshop-tab:focus-visible {
-  outline: calc(2 * var(--hairline)) solid var(--navigation);
-  outline-offset: 1px;
-}
-
 .coffeeshop-search {
   flex: none;
   display: flex;

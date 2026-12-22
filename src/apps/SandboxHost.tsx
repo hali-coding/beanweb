@@ -1,12 +1,14 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
-import { buildDocument, buildErrorDocument } from '@/lib/packages/document'
+import { buildDocument, buildErrorDocument, usesKit } from '@/lib/packages/document'
 import { createBridge, isGuestMessage, packageRoot, type BridgeHost } from '@/lib/packages/bridge'
 import type { GuestMenu, GuestMenuItem } from '@/lib/packages/menus'
 import { createSaveRequests } from '@/lib/packages/saveRequest'
 import type { PackageManifest } from '@/lib/packages/types'
 import { getAppTransport } from '@/lib/packages/transport'
-import { useFs } from '@/store/fs'
+import { THEME_ATTR, type Theme } from '@/lib/theme'
+import { hasType } from '@/lib/fileTypes'
+import { dirname, useFs } from '@/store/fs'
 import { packagesReady, readPayload, usePackages } from '@/store/packages'
 import { useDesktop } from '@/store/desktop'
 import { useCloseGuard } from '@/lib/closeGuards'
@@ -15,6 +17,10 @@ import { desktopShortcut } from '@/shell/useShortcuts'
 import { MenuBar, MenuPanel, type MenuDef, type MenuItem } from '@/widgets/Menu'
 import type { AppProps } from './registry'
 import './sandboxhost.css'
+
+/** The theme on screen, which the curtain changes a beat after the setting. */
+const paintedTheme = (): Theme =>
+  document.documentElement.getAttribute(THEME_ATTR) === 'dark' ? 'dark' : 'light'
 
 /** A window title without the package's own mark for unsaved work. */
 const plainTitle = (title: string) => title.replace(/^\*\s*|\s*\*$/g, '')
@@ -66,6 +72,10 @@ export function SandboxHost({ windowId, args, pkgId }: AppProps & { pkgId: strin
   const [menus, setMenus] = useState<GuestMenu[]>([])
   const [popup, setPopup] = useState<Popup | null>(null)
   const work = useRef({ dirty: false, canSave: false, title: '' })
+  /** Files the user has picked for this window. Nothing else adds to it. */
+  const granted = useRef(new Set<string>())
+  /** Where the next file panel opens. */
+  const folder = useRef<string | null>(null)
 
   const pkg = usePackages((s) => s.installed.find((p) => p.manifest.id === pkgId))
   const manifest: PackageManifest | undefined = pkg?.manifest
@@ -84,9 +94,10 @@ export function SandboxHost({ windowId, args, pkgId }: AppProps & { pkgId: strin
       if (work.current.dirty) return
       setMenus([])
       work.current = { dirty: false, canSave: false, title: '' }
+      granted.current.clear()
       setDoc(
         files
-          ? buildDocument(manifest, files)
+          ? buildDocument(manifest, files, paintedTheme())
           : buildErrorDocument('This package’s files are missing. Reinstall it to run it again.'),
       )
     })()
@@ -110,6 +121,21 @@ export function SandboxHost({ windowId, args, pkgId }: AppProps & { pkgId: strin
   const post = useCallback((message: object) => {
     frame.current?.contentWindow?.postMessage(message, '*')
   }, [])
+
+  /*
+   * The theme, sent when the desktop repaints rather than when the setting
+   * changes: the curtain is down by then, and the frame changes under it.
+   */
+  const themed = manifest ? usesKit(manifest) : false
+  const sendTheme = useCallback(() => {
+    if (themed) post({ event: 'theme', theme: paintedTheme() })
+  }, [post, themed])
+  useEffect(() => {
+    if (!themed) return
+    const watch = new MutationObserver(sendTheme)
+    watch.observe(document.documentElement, { attributes: true, attributeFilter: [THEME_ATTR] })
+    return () => watch.disconnect()
+  }, [sendTheme, themed])
 
   const saves = useMemo(
     () =>
@@ -232,11 +258,41 @@ export function SandboxHost({ windowId, args, pkgId }: AppProps & { pkgId: strin
     // The opened document may be on the shared drive: its version is the one
     // the package last read or wrote, not the one there by now.
     // Writes go one after another, or the second would name it too early.
-    let version = args?.path ? versionOf(args.path) : 0
+    // One picked in a panel starts from what was there when it was picked,
+    // which is what the user agreed to open, or to replace.
+    const versions = new Map<string, number>()
+    if (args?.path) versions.set(args.path, versionOf(args.path))
+    const isDocument = (path: string) => path === args?.path || granted.current.has(path)
     let writing: Promise<unknown> = Promise.resolve()
 
     // A press still waiting for the focus: a menu it opens has to come after.
     let pressing: Promise<void> = Promise.resolve()
+
+    /*
+     * A file panel for the package, in the desktop's words. Only from the
+     * window the user is in: a panel that came up out of nowhere is one they
+     * might answer for the application they thought they were using.
+     */
+    const filePanel = async (types: readonly string[], show: (directory: string) => Promise<string | null>) => {
+      const s = useDesktop.getState()
+      if (s.activeId !== windowId || document.activeElement !== frame.current) {
+        throw new Error('A file panel can only be opened from the window in front.')
+      }
+      if (s.savePanels.length || s.alerts.length) throw new Error('The desktop is already asking something.')
+      const fs = useFs.getState()
+      const own = packageRoot(pkgId)
+      const start =
+        folder.current ??
+        (args?.path ? dirname(args.path) : null) ??
+        (fs.list(own).some((n) => hasType(n.name, types)) ? own : '/boot/home/documents')
+      const path = await show(fs.exists(start) ? start : '/boot/home')
+      claimFocus(true)
+      if (path) {
+        folder.current = dirname(path)
+        versions.set(path, versionOf(path))
+      }
+      return path
+    }
 
     const host: BridgeHost = {
       setTitle: (title) => {
@@ -249,6 +305,14 @@ export function SandboxHost({ windowId, args, pkgId }: AppProps & { pkgId: strin
         claimFocus(true)
         return answer
       },
+      openPanel: (types, refuse) =>
+        filePanel(types, (directory) =>
+          desktop.showOpenPanel(`${manifest.name}: open a file`, directory, { types, refuse }),
+        ),
+      savePanel: (types, refuse, name) =>
+        filePanel(types, (directory) =>
+          desktop.showSavePanel(`${manifest.name}: save a file`, directory, name, { types, refuse }),
+        ),
       setMenus,
       popupMenu: async (items, x, y) => {
         await pressing
@@ -292,14 +356,14 @@ export function SandboxHost({ windowId, args, pkgId }: AppProps & { pkgId: strin
       saving: saves.heard,
       saved: saves.finished,
       readFile: (path) => {
-        if (path === args?.path) version = versionOf(path)
+        if (isDocument(path)) versions.set(path, versionOf(path))
         return useFs.getState().read(path)
       },
       writeFile: (path, content) => {
         const run = writing.then(async () => {
-          const saved = await saveDocument(manifest.name, path, content, version, { copies: false })
+          const saved = await saveDocument(manifest.name, path, content, versions.get(path) ?? versionOf(path), { copies: false })
           if (!saved) throw new Error('The file was not saved.')
-          if (path === args?.path) version = saved.version
+          versions.set(path, saved.version)
         })
         writing = run.catch(() => undefined)
         return run
@@ -313,7 +377,7 @@ export function SandboxHost({ windowId, args, pkgId }: AppProps & { pkgId: strin
     if (transport) host.apiRequest = transport
 
     const handle = createBridge(
-      { pkgId, permissions: manifest.permissions, openPath: args?.path },
+      { pkgId, permissions: manifest.permissions, openPath: args?.path, documents: manifest.documents, granted: granted.current },
       host,
     )
 
@@ -372,7 +436,7 @@ export function SandboxHost({ windowId, args, pkgId }: AppProps & { pkgId: strin
       ) : (
         <iframe
           ref={frame}
-          className="sandbox-frame"
+          className={themed ? 'sandbox-frame sandbox-frame--themed' : 'sandbox-frame'}
           // NEVER add allow-same-origin: see the note above.
           sandbox="allow-scripts"
           srcDoc={doc}
@@ -380,6 +444,8 @@ export function SandboxHost({ windowId, args, pkgId }: AppProps & { pkgId: strin
             // Focus given to the empty page that was here first went with it.
             if (document.activeElement === frame.current) root.current?.focus()
             claimFocus()
+            // It may have changed since the page was put together.
+            sendTheme()
           }}
           title={manifest.name}
         />

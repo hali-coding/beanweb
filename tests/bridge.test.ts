@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 
 import {
@@ -37,6 +39,14 @@ function fakeHost(): BridgeHost & { calls: string[] } {
     removeFile: (p) => {
       calls.push(`remove:${p}`)
       return true
+    },
+    openPanel: async (types) => {
+      calls.push(`open:${types.join()}`)
+      return null
+    },
+    savePanel: async (types, _refuse, name) => {
+      calls.push(`save:${types.join()}:${name}`)
+      return null
     },
     setMenus: (menus) => void calls.push(`menus:${JSON.stringify(menus)}`),
     popupMenu: async (items, x, y) => {
@@ -273,6 +283,99 @@ describe('the bridge', () => {
   })
 })
 
+describe('files the user picks', () => {
+  const PICKED = '/boot/home/drawings/a.svg'
+  const picking = (path: string | null, permissions: Permission[] = ['documents']) => {
+    const host = fakeHost()
+    host.openPanel = async () => path
+    host.savePanel = async () => path
+    const granted = new Set<string>()
+    const ctx = { pkgId: PKG, permissions, documents: ['.svg', '.bicon'], granted }
+    const handle = createBridge(ctx, host)
+    let id = 0
+    return { host, granted, ask: (verb: string, args = {}) => handle({ id: ++id, verb, ...args }) }
+  }
+
+  it('can be read and written once picked, with no permission for a folder', async () => {
+    const { host, ask } = picking(PICKED)
+    expect((await ask('fs.read', { path: PICKED })).ok).toBe(false)
+    expect((await ask('documents.open')).value).toEqual({ path: PICKED, name: 'a.svg' })
+    expect((await ask('fs.read', { path: PICKED })).value).toBe('contents')
+    expect((await ask('fs.write', { path: PICKED, content: 'x' })).ok).toBe(true)
+    expect(host.calls).toEqual([`read:${PICKED}`, `write:${PICKED}:x`])
+  })
+
+  it('says nothing of the files beside it, by any route', async () => {
+    const { host, ask } = picking(PICKED, ['documents', 'fs'])
+    await ask('documents.open')
+    for (const path of [
+      '/boot/home/drawings/b.svg',
+      '/boot/home/drawings',
+      '/boot/home/drawings/../drawings/a.svg',
+      '/boot/home/drawings/./a.svg',
+      '/boot/home/drawings//a.svg',
+      'a.svg',
+    ]) {
+      const read = await ask('fs.read', { path })
+      if (read.ok) expect(host.calls.at(-1), path).toBe(`read:${packageRoot(PKG)}/a.svg`)
+    }
+    expect((await ask('fs.list', { path: '/boot/home/drawings' })).ok).toBe(false)
+    expect((await ask('fs.list', { path: PICKED })).ok).toBe(false)
+    expect((await ask('fs.remove', { path: PICKED })).ok).toBe(false)
+  })
+
+  it('must be of a type the user was told about, whatever the panel answers', async () => {
+    for (const path of [
+      '/boot/home/documents/secret.txt',
+      '/boot/home/documents/.svg',
+      '/boot/home/documents/a.svg.txt',
+      '/boot/home/documents/../a.svg',
+      'a.svg',
+    ]) {
+      const { granted, ask } = picking(path)
+      expect((await ask('documents.open')).ok, path).toBe(false)
+      expect((await ask('documents.save')).ok, path).toBe(false)
+      expect(granted.size).toBe(0)
+      expect((await ask('fs.read', { path })).ok).toBe(false)
+    }
+  })
+
+  it('cannot be in another package\'s folder, though its own is fine', async () => {
+    const theirs = picking('/boot/home/packages/com.example.other/a.svg')
+    expect((await theirs.ask('documents.open')).error).toContain('another application')
+    expect(theirs.granted.size).toBe(0)
+    const mine = picking(`${packageRoot(PKG)}/a.svg`)
+    expect((await mine.ask('documents.open')).ok).toBe(true)
+  })
+
+  it('needs the permission, and grants nothing when cancelled', async () => {
+    const without = picking(PICKED, ['fs'])
+    expect((await without.ask('documents.open')).ok).toBe(false)
+    expect((await without.ask('fs.read', { path: PICKED })).ok).toBe(false)
+    const cancelled = picking(null)
+    expect(await cancelled.ask('documents.open')).toMatchObject({ ok: true, value: null })
+    expect(cancelled.granted.size).toBe(0)
+  })
+
+  it('opens one panel at a time', async () => {
+    const { host, ask } = picking(PICKED)
+    let answer: (p: string | null) => void = () => undefined
+    host.openPanel = () => new Promise((r) => (answer = r))
+    const first = ask('documents.open')
+    expect((await ask('documents.save')).error).toContain('already open')
+    answer(null)
+    expect((await first).ok).toBe(true)
+    expect((await ask('documents.save')).ok).toBe(true)
+  })
+
+  it('takes a suggested name, never a path', async () => {
+    const host = fakeHost()
+    const handle = createBridge({ pkgId: PKG, permissions: ['documents'], documents: ['.svg'], granted: new Set() }, host)
+    await handle({ id: 1, verb: 'documents.save', name: '../../etc/x.svg' })
+    expect(host.calls).toEqual(['save:.svg:....etcx.svg'])
+  })
+})
+
 describe('the guest document', () => {
   const manifest: PackageManifest = {
     format: 1,
@@ -289,6 +392,27 @@ describe('the guest document', () => {
     const doc = buildDocument(manifest, { 'main.js': encodeText('1') })
     expect(doc).toContain("default-src 'none'")
     expect(doc).toContain("connect-src 'none'")
+  })
+
+  it('gives the desktop\'s own stylesheets and theme to a package written for them', () => {
+    const files = { 'main.js': encodeText('mine()') }
+    const doc = buildDocument({ ...manifest, format: 2 }, files, 'dark')
+    expect(doc).toContain('<html data-theme="dark">')
+    expect(doc).toContain('--panel:            #d8d8d8')
+    expect(doc).toContain('.b-button--default')
+    expect(doc.indexOf('bw.ui =')).toBeLessThan(doc.indexOf('mine()'))
+    // Exactly two scripts: nothing in the kit closes the element it is in.
+    expect(doc.match(/<\/script>/g)).toHaveLength(2)
+    expect(doc.match(/<\/style>/g)).toHaveLength(1)
+
+    // And the first of them runs: two files put end to end have to stay two.
+    const script = doc.slice(doc.indexOf('<script>') + 8, doc.indexOf('</script>'))
+    new Function('parent', script)({ postMessage: () => undefined })
+    expect((window as unknown as { bw: { ui: { button: unknown } } }).bw.ui.button).toBeTypeOf('function')
+
+    const older = buildDocument(manifest, files, 'dark')
+    expect(older).not.toContain('data-theme')
+    expect(older).not.toContain('--panel:')
   })
 
   it('puts the shim in before the package script', () => {
@@ -317,4 +441,11 @@ describe('the guest document', () => {
   it('reports a missing entry rather than building a broken page', () => {
     expect(buildDocument(manifest, {})).toContain('has no "main.js"')
   })
+})
+
+it('is on a page that lets no frame leave for an address', () => {
+  // A sandboxed frame may navigate itself, with what it has read in the URL.
+  // Only the page around it can say no; jsdom enforces none of this.
+  const page = readFileSync(join(__dirname, '..', 'index.html'), 'utf8')
+  expect(page).toContain(`http-equiv="Content-Security-Policy" content="frame-src 'none'"`)
 })

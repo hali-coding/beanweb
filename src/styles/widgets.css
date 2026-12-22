@@ -343,3 +343,178 @@ input:focus-visible + .b-radio-dot { outline: calc(2 * var(--hairline)) solid va
 .b-vgroup { display: flex; flex-direction: column; gap: 8px; }
 .b-spacer { flex: 1 1 auto; }
 .b-fixed { font-family: var(--font-fixed); }
+
+/* ------------------------------------------------------- toolbars and tabs
+   Everything from here down is also what a package builds its window from:
+   this file is injected into its frame as it is (lib/packages/document.ts). */
+.b-toolbar {
+  flex: none;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 6px;
+  background: var(--panel);
+  box-shadow: inset 0 calc(-1 * var(--hairline)) 0 0 var(--panel-darken-2);
+}
+.b-toolbar-separator {
+  align-self: stretch;
+  width: calc(2 * var(--hairline));
+  margin: 2px 3px;
+  background: linear-gradient(90deg, var(--panel-darken-2) 50%, var(--panel-lighten-max) 50%);
+}
+/* A tool, or a button of one glyph: no wider than what is on it. */
+.b-button--tool { min-width: 24px; padding: 0 5px; }
+.b-button[aria-pressed="true"] {
+  background: var(--list-selected);
+  color: var(--list-selected-text);
+  box-shadow:
+    inset  var(--hairline)  var(--hairline) 0 0 var(--panel-darken-3),
+    inset calc(-1 * var(--hairline)) calc(-1 * var(--hairline)) 0 0 var(--panel-lighten-max),
+    inset  calc(2 * var(--hairline))  calc(2 * var(--hairline)) 0 0 var(--panel-darken-2);
+}
+
+.b-tabs {
+  flex: none;
+  display: flex;
+  gap: 4px;
+  padding: 8px 10px 0;
+}
+.b-tab {
+  flex: 1 1 0;
+  height: 22px;
+  border: none;
+  border-radius: 3px;
+  background: var(--panel);
+  color: var(--panel-text);
+  font-size: var(--fs-plain);
+  white-space: nowrap;
+  cursor: default;
+  box-shadow:
+    inset  var(--hairline)  var(--hairline) 0 0 var(--panel-lighten-max),
+    inset calc(-1 * var(--hairline)) calc(-1 * var(--hairline)) 0 0 var(--panel-darken-3),
+    inset  calc(2 * var(--hairline))  calc(2 * var(--hairline)) 0 0 var(--panel-lighten-1),
+    inset calc(-2 * var(--hairline)) calc(-2 * var(--hairline)) 0 0 var(--panel-darken-2);
+}
+.b-tab[aria-selected="true"] {
+  background: var(--list-selected);
+  color: var(--list-selected-text);
+  font-weight: 700;
+  box-shadow:
+    inset  var(--hairline)  var(--hairline) 0 0 var(--panel-darken-3),
+    inset calc(-1 * var(--hairline)) calc(-1 * var(--hairline)) 0 0 var(--panel-lighten-max),
+    inset  calc(2 * var(--hairline))  calc(2 * var(--hairline)) 0 0 var(--panel-darken-2),
+    inset calc(-2 * var(--hairline)) calc(-2 * var(--hairline)) 0 0 var(--panel-lighten-1);
+}
+.b-tab:focus-visible {
+  outline: calc(2 * var(--hairline)) solid var(--navigation);
+  outline-offset: 1px;
+}
+
+/* ---------------------------------------------------------- BMenuField */
+.b-select {
+  appearance: none;
+  height: 20px;
+  padding: 0 20px 0 7px;
+  border: none;
+  border-radius: 0;
+  color: var(--panel-text);
+  cursor: default;
+  background-color: var(--panel);
+  /* The mark is two gradients rather than a data: URI, which cannot follow
+     the theme. */
+  background-image:
+    linear-gradient(45deg, transparent 50%, var(--panel-text) 50%),
+    linear-gradient(-45deg, transparent 50%, var(--panel-text) 50%);
+  background-size: 4px 4px;
+  background-position: right 10px center, right 6px center;
+  background-repeat: no-repeat;
+  box-shadow:
+    inset  var(--hairline)  var(--hairline) 0 0 var(--panel-lighten-max),
+    inset calc(-1 * var(--hairline)) calc(-1 * var(--hairline)) 0 0 var(--panel-darken-3),
+    inset  calc(2 * var(--hairline))  calc(2 * var(--hairline)) 0 0 var(--panel-lighten-1),
+    inset calc(-2 * var(--hairline)) calc(-2 * var(--hairline)) 0 0 var(--panel-darken-2);
+}
+.b-select:disabled { color: var(--panel-text-disabled); }
+.b-select:focus-visible {
+  outline: calc(2 * var(--hairline)) solid var(--navigation);
+  outline-offset: 1px;
+}
+.b-select option { background: var(--document); color: var(--document-text); }
+
+textarea.b-textcontrol { height: auto; min-height: 48px; padding: 4px; resize: none; }
+.b-textcontrol:disabled { background: var(--panel); color: var(--panel-text-disabled); }
+
+/* A caption over its control. */
+.b-field { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.b-field > span:first-child { color: var(--panel-text-dim); }
+
+/* ---------------------------------------------------- the foot of a window */
+.b-statusline {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 17px;
+  padding: 0 6px;
+  background: var(--panel);
+  color: var(--panel-text-dim);
+  font-size: var(--fs-small);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  box-shadow: inset 0 var(--hairline) 0 0 var(--panel-darken-2);
+}
+
+/* -------------------------------------------------------- BColumnListView */
+.b-table { width: 100%; border-collapse: collapse; background: var(--list-bg); color: var(--document-text); }
+.b-table th {
+  position: sticky;
+  top: 0;
+  height: 18px;
+  padding: 0 6px;
+  background: var(--panel);
+  color: var(--panel-text);
+  font-weight: 400;
+  text-align: left;
+  white-space: nowrap;
+  box-shadow:
+    inset var(--hairline) var(--hairline) 0 0 var(--panel-lighten-max),
+    inset calc(-1 * var(--hairline)) calc(-1 * var(--hairline)) 0 0 var(--panel-darken-3);
+}
+.b-table td { padding: 2px 6px; vertical-align: top; }
+.b-table tr[data-selected="true"] td { background: var(--list-selected); color: var(--list-selected-text); }
+
+/* ---------------------------------------------------------------- a sheet
+   A window's own modal, over that window alone. */
+.b-sheet-scrim {
+  position: fixed;
+  inset: 0;
+  z-index: 1000;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 10px;
+  background: var(--scrim);
+}
+.b-sheet {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  width: 340px;
+  max-width: 100%;
+  max-height: 100%;
+  padding: 12px;
+  overflow: auto;
+  background: var(--panel);
+  box-shadow:
+    inset var(--hairline) var(--hairline) 0 0 var(--panel-lighten-max),
+    inset calc(-1 * var(--hairline)) calc(-1 * var(--hairline)) 0 0 var(--panel-darken-3),
+    3px 3px 0 0 var(--shadow-cast);
+}
+.b-sheet-title { margin: 0; font-size: var(--fs-plain); line-height: var(--lh-plain); font-weight: 700; }
+.b-sheet-body { display: flex; flex-direction: column; gap: 8px; min-height: 0; }
+/* The panel's own text colour with a mark, not red: red on the dark panel
+   cannot be read. */
+.b-sheet-error { margin: 0; padding-left: 8px; border-left: 4px solid var(--alert-stop); }
+.b-sheet-buttons { display: flex; justify-content: flex-end; gap: 10px; padding: 3px; }

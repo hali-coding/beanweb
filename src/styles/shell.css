@@ -272,6 +272,7 @@
     4px 4px 0 0 var(--shadow-cast);
 }
 
+.savepanel-title { margin: 0 0 8px; font-weight: 700; }
 .savepanel-nav {
   display: flex;
   align-items: center;

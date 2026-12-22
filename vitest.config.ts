@@ -14,6 +14,9 @@ export default defineConfig((env) =>
         setupFiles: ['./tests/setup.ts'],
         include: ['tests/**/*.test.{ts,tsx}'],
         restoreMocks: true,
+        // Vitest empties every stylesheet, one imported as text included, and
+        // a package's page is made of those.
+        css: { include: [/\.css\?raw$/] },
       },
     }),
   ),

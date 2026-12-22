@@ -106,6 +106,11 @@ export function parseManifest(text: string): PackageManifest {
       .filter((e): e is string => typeof e === 'string')
       .map((e) => e.toLowerCase())
   }
+  if (Array.isArray(m.documents)) {
+    out.documents = m.documents
+      .filter((e): e is string => typeof e === 'string')
+      .map((e) => e.toLowerCase())
+  }
   if (Array.isArray(m.editions)) {
     // Unknown editions survive parsing so validate can name them.
     out.editions = m.editions.filter((e): e is string => typeof e === 'string') as PackageEdition[]
@@ -199,6 +204,9 @@ export function isSafeEntryPath(path: string): boolean {
   return !path.split('/').some((seg) => seg === '' || seg === '.' || seg === '..')
 }
 
+const MAX_DOCUMENT_TYPES = 8
+const DOCUMENT_TYPE_RE = /^\.[a-z0-9][a-z0-9_-]{0,15}$/
+
 export function validateManifest(m: PackageManifest): Problem[] {
   const problems: Problem[] = []
   const err = (message: string, field?: string) =>
@@ -256,6 +264,24 @@ export function validateManifest(m: PackageManifest): Problem[] {
    */
   for (const p of m.permissions) {
     if (!PERMISSIONS.includes(p)) warn(`"${p}" is not a permission this BeanWeb grants.`, 'permissions')
+  }
+
+  /*
+   * The types are what the user agrees to, so there is no wildcard and no
+   * leaving them out: "files that you choose" of every type is not something
+   * this can ask for.
+   */
+  const types = m.documents ?? []
+  if (m.permissions.includes('documents')) {
+    if (!types.length) err('The "documents" permission needs a "documents" list of file types.', 'documents')
+    if (types.length > MAX_DOCUMENT_TYPES) {
+      err(`A package can name at most ${MAX_DOCUMENT_TYPES} types of document.`, 'documents')
+    }
+  } else if (types.length) {
+    warn('The package lists document types but does not ask for the "documents" permission.', 'documents')
+  }
+  for (const type of types) {
+    if (!DOCUMENT_TYPE_RE.test(type)) err(`"${type}" is not a file type; write it as ".svg".`, 'documents')
   }
 
   if (m.editions !== undefined) {

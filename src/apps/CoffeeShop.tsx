@@ -482,12 +482,12 @@ export function CoffeeShop({ windowId }: AppProps) {
         </div>
       </header>
 
-      <div className="coffeeshop-tabs" role="tablist">
+      <div className="b-tabs" role="tablist">
         <button
           type="button"
           role="tab"
           aria-selected={view === 'installed'}
-          className="coffeeshop-tab"
+          className="b-tab coffeeshop-tab"
           data-active={view === 'installed'}
           onClick={() => setView('installed')}
         >
@@ -502,7 +502,7 @@ export function CoffeeShop({ windowId }: AppProps) {
           type="button"
           role="tab"
           aria-selected={view === 'browse'}
-          className="coffeeshop-tab"
+          className="b-tab coffeeshop-tab"
           data-active={view === 'browse'}
           onClick={() => setView('browse')}
         >
@@ -711,8 +711,8 @@ export function CoffeeShop({ windowId }: AppProps) {
                   ) : null}
                   <dt>Access</dt>
                   <dd>
-                    {permissionLines(currentInstalled.manifest.permissions).length
-                      ? permissionLines(currentInstalled.manifest.permissions).map((line) => (
+                    {permissionLines(currentInstalled.manifest).length
+                      ? permissionLines(currentInstalled.manifest).map((line) => (
                           <span key={line} className="coffeeshop-perm">
                             {line}
                           </span>

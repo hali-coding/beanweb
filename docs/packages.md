@@ -23,7 +23,7 @@ beanpaint.pkg
 
 ```jsonc
 {
-  "format": 1,                      // required; refuses to install if > 1
+  "format": 2,                      // required; 2 gets the widget library, below
   "id": "com.example.beanpaint",     // required; reverse-DNS, lower case
   "name": "Bean Paint",              // required; ≤ 48 characters
   "version": "1.0.0",                // required
@@ -37,7 +37,8 @@ beanpaint.pkg
   "window": { "defaultW": 480, "defaultH": 360, "minW": 240, "minH": 180 },
   "singleton": false,                // reuse one window instead of opening more
   "extensions": [".bpaint"],         // file types this app opens
-  "permissions": ["fs"],             // shown to the user before installing
+  "permissions": ["fs", "documents"], // shown to the user before installing
+  "documents": [".bpaint", ".svg"],  // what the `documents` permission is for
 
   "editions": ["pro"],               // BeanWeb Pro only; leave out to run everywhere
   "backend": {                       // Pro apps only -- see docs/pro-apps.md
@@ -49,6 +50,13 @@ beanpaint.pkg
   }
 }
 ```
+
+`format` is what the package is written for. **2** is a package that uses the
+desktop's own stylesheet and theme (**The widget library**, below). **1** is
+one from before there was any: it still installs and runs, gets a bare white
+page, and stays light when the desktop goes dark, because colours it did not
+choose under text it did would be worse. A BeanWeb older than format 2 refuses
+to install a package that asks for it, and says why.
 
 `editions` names the BeanWebs a package runs on. Absent, it runs on all of
 them. `["pro"]` makes it **Pro only**: Coffee Shop tags it, and the desktop
@@ -89,7 +97,10 @@ In an `<iframe sandbox="allow-scripts">` with **no** `allow-same-origin`, which
 puts it on an opaque origin: it cannot read BeanWeb's `localStorage` or
 IndexedDB, and `parent.localStorage` throws. The frame's document also carries
 `default-src 'none'; connect-src 'none'`, so a package cannot send anywhere what
-it is allowed to read.
+it is allowed to read. Two ways round that policy are shut separately: BeanWeb's
+own page says `frame-src 'none'`, so a package cannot navigate its frame to an
+address with data in it, and `RTCPeerConnection` is removed before the package
+runs, because no policy covers WebRTC.
 
 The entry script runs at the end of `<body>`, so `document.body` exists.
 
@@ -114,6 +125,7 @@ can be shown to the user *before* the package is on their disk.
 | Permission | What the user is told |
 |---|---|
 | `fs` | Read and write files in its own folder |
+| `documents` | Open and save *.bicon and .svg* files that you choose |
 | `backend` | Talk to its own service on your organisation's BeanWeb server, signed in as you |
 
 That is the entire list today.
@@ -156,6 +168,28 @@ Nothing widens that. A package that wants `/boot/home/documents` cannot ask for
 it: there is no wording for it in the manifest, and `resolveForPackage` would
 refuse the path even if there were. Which is why the table above says *its own
 folder* — the label is the promise, and the promise is the whole grant.
+
+### What `documents` grants
+
+`bw.openPanel()` and `bw.savePanel()`, which show the desktop's own file panel,
+titled with the package's name. The file the user picks there can then be read
+and written with `bw.fs`, and that is the whole of it:
+
+- **Picking the file is the consent.** Nothing is reachable because of its type;
+  the types in `documents` only narrow what may be picked. There is no wildcard,
+  at most eight types, and the install prompt names every one.
+- **One exact path, for one window.** It is forgotten when the window closes, so
+  a path kept in a settings file is no use next time: ask again.
+- **Never** the folder it is in, the files beside it, or deleting it. Nor any
+  file in another package's folder, which the panel refuses to give.
+- The type is checked on the path that comes back, not only in the panel's list,
+  so typing another name into the panel changes nothing.
+- One panel at a time, and only from the window in front.
+
+Replacing a file that exists is asked about by the panel. A file on the shared
+drive is saved against the version that was picked, so somebody else's change is
+asked about rather than overwritten. `documents` does not include `fs`: a
+package that keeps nothing of its own needs only the first.
 
 ### What `backend` grants
 
@@ -252,8 +286,8 @@ to a text field that is being typed in, `F` keys excepted. `Alt+W` and
 the package does, and the package never sees them.
 
 Labels are plain text, cut at 64 characters; a window has at most 8 menus of 40
-items. A package that may meet an older BeanWeb should check for
-`bw.setMenus` first.
+items. Declaring `"format": 2` is enough to know `setMenus` is there; a package of
+format 1 should check first.
 
 ### Unsaved work
 
@@ -292,9 +326,99 @@ The JSON helpers reject with the service's `{ "error": "…" }` message, and the
 error carries `status`. `request` resolves whatever the status, for a package
 that wants to look at it itself.
 
+With the `documents` permission:
+
+```js
+const file = await bw.openPanel()              // { path, name }, or null
+const file = await bw.savePanel('Untitled')    // the same; the type is added
+await bw.fs.read(file.path)
+await bw.fs.write(file.path, text)             // rejects if it was not saved
+```
+
 Paths are resolved inside the package folder and refused if they land anywhere
 else, so `../` buys nothing. The folder itself cannot be removed. A package's
 documents survive uninstalling it.
+
+### The widget library
+
+A package with `"format": 2` starts from a page that already holds the
+desktop's own `tokens.css` and `widgets.css`, the panel colour, the font, and
+`bw.ui`. These are the files the desktop is drawn with, so a button here is the
+button in Preferences, and stays so.
+
+```js
+const { ui } = bw
+document.body.append(
+  ui.toolbar(ui.button('Add', add), ui.separator(), ui.select(['All', 'Mine'], { label: 'Show', onChange: filter })),
+  ui.scroll(…),
+  status = ui.statusLine('Ready'),
+)
+```
+
+Every one returns a DOM element, and all text given to them is text, never
+markup. What an options object holds beyond the names below is set on the
+element (`disabled`, `title`, `id`, `class`, `onClick`, `aria-…`).
+
+| | |
+|---|---|
+| `el(tag, props, ...children)` | any element; `data`, `style`, `class`, `onClick` and properties |
+| `button(label, onClick, { isDefault, tool, pressed })` | `tool` is narrow, `pressed` makes it a toggle |
+| `checkbox(label, { checked, onChange })` | a label; its `.input` is the box |
+| `radios(label, choices, { value, onChange })` | has `.value` |
+| `textField({ value, label, multiline, onInput, onEnter })` | an `input`, or a `textarea` |
+| `select(choices, { value, label, onChange })` | has `.setOptions(choices, value)` |
+| `list(items, { selected, label, onSelect, onOpen })` | `{ id, label }` items, arrow keys; `.setItems`, `.select`, `.selected` |
+| `tabs(items, { selected, onSelect })` | `.select(id)`, `.setLabel(id, …)`, `.selected` |
+| `box(label, …)`, `row(…)`, `column(…)`, `scroll(…)`, `field(label, control)` | layout |
+| `toolbar(…)`, `separator()`, `spacer()` | |
+| `statusLine(…)` | the strip at the foot; `.set(…)` |
+| `progress(value, max)` | `.set(value, max)` |
+| `prompt(title, value, { label, ok, maxLength, check })` | one line of text, or `null` |
+| `sheet({ title, content, ok, cancel, width, submit })` | the window's own modal, below |
+
+`sheet` resolves to what `submit` returned (`true` without one), or to `null`
+when cancelled. It stays open while `submit` is pending, if it returns `false`,
+and if it throws, when the message is shown. Enter is OK and Esc is Cancel. The
+package's menus and shortcuts wait while one is open. For a plain question use
+`bw.alert`.
+
+Markup of your own can use the same classes: `b-button` (`b-button--default`,
+`b-button--tool`, `aria-pressed`), `b-textcontrol`, `b-select`, `b-toolbar`,
+`b-tabs`/`b-tab`, `b-list`/`b-list-item` (`data-selected`), `b-table`, `b-box`,
+`b-statusline`, `b-scroll`, `b-field`, `b-hgroup`, `b-vgroup`, `b-spacer`,
+`bevel-raised`, `bevel-sunken`.
+
+### Colours and the theme
+
+Write no colour for anything that is part of the window. Use the desktop's
+names, and dark mode follows live, without the page reloading:
+
+| | |
+|---|---|
+| `--panel`, `--panel-text`, `--panel-text-dim`, `--panel-text-faint` | the window and the words on it |
+| `--document`, `--document-text` | paper: text areas, canvases, cards |
+| `--list-bg`, `--list-selected`, `--list-selected-text` | lists |
+| `--panel-lighten-1/2/max`, `--panel-darken-1/2/3` | bevels only, never text |
+| `--navigation`, `--mark`, `--tab-active`, `--scrim`, `--shadow-cast` | focus, checks, the yellow, modals |
+| `--alert-stop`, `--alert-warn`, `--alert-info` | stripes and marks, not text |
+| `--hairline`, `--font-plain`, `--font-fixed`, `--fs-small` | |
+
+`styles/tokens.css` has them all. A colour of your own needs both versions:
+
+```css
+:root { --late: #a3261b; }
+:root[data-theme="dark"] { --late: #ffb3a8; }
+```
+
+For a canvas, which CSS cannot reach:
+
+```js
+bw.theme()                 // { name: 'light' | 'dark', colors: { panel: '#d8d8d8', … } }
+const stop = bw.onTheme((theme) => draw(theme))
+```
+
+Artwork, and the playing surface of a game, keep colours of their own whatever
+the theme, as Tetris and Terminal do.
 
 ### The opened document
 

@@ -12,6 +12,16 @@
   var pending = new Map()
   var listeners = {}
 
+  /* The policy on this page has no say over WebRTC, which would be a way out. */
+  ;['RTCPeerConnection', 'webkitRTCPeerConnection'].forEach(function (name) {
+    try { delete window[name] } catch (e) { /* not there */ }
+  })
+
+  /* The package has a sheet of its own up, which its menus must wait for. */
+  function modal() {
+    return !!document.querySelector('.b-sheet-scrim')
+  }
+
   window.addEventListener('message', function (e) {
     // Only the page around this frame speaks for the host.
     if (e.source !== parent) return
@@ -106,6 +116,7 @@
   }
 
   listeners.menu = function (m) {
+    if (modal()) return
     for (var i = sets.length - 1; i >= 0; i--) {
       if (sets[i].has(m.item)) return run(sets[i].get(m.item))
     }
@@ -163,7 +174,7 @@
       // Delete, or a bare letter, belongs to the field being typed in.
       if (!e.altKey && !/^f\d+$/.test(key) && typing(e.target)) return
       e.preventDefault()
-      if (!e.repeat) run(s.item)
+      if (!e.repeat && !modal()) run(s.item)
       return
     }
   })
@@ -205,6 +216,10 @@
       saver = typeof fn === 'function' ? fn : null
       if (dirty) tell('window.dirty', { dirty: true, canSave: !!saver })
     },
+    // The desktop's own file panel. What it resolves to -- { path, name }, or
+    // null -- is the one file the user picked, which bw.fs can then reach.
+    openPanel: function () { return call('documents.open') },
+    savePanel: function (name) { return call('documents.save', { name: name }) },
     fs: {
       read: function (path) { return call('fs.read', { path: path }) },
       write: function (path, content) { return call('fs.write', { path: path, content: content }) },
