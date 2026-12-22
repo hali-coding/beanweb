@@ -1,7 +1,7 @@
 {
   "name": "beanweb-app-crm",
   "private": true,
-  "version": "1.1.1",
+  "version": "1.2.0",
   "type": "module",
   "description": "Mini CRM: the sample BeanWeb Pro app's service. Deals, complaints, companies, contacts and notes, shared by an organisation.",
   "engines": {
