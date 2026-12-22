@@ -1,8 +1,8 @@
 {
-  "format": 1,
+  "format": 2,
   "id": "com.beanweb.wireupcafe",
   "name": "WireupCafe",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "kind": "sandboxed",
   "entry": "main.js",
   "publisher": "BeanWeb",
@@ -11,5 +11,6 @@
   "icon": "icon.svg",
   "window": { "defaultW": 1060, "defaultH": 660, "minW": 620, "minH": 420 },
   "extensions": [".wireup"],
-  "permissions": ["fs"]
+  "documents": [".wireup"],
+  "permissions": ["fs", "documents"]
 }

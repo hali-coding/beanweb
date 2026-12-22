@@ -1631,7 +1631,9 @@ function tidy(plan) {
 
 /* --- palette and artwork --------------------------------------------------- */
 
-const COLOURS = { 100: '#7b838a', 1000: '#2b8a3e', 2500: '#0b7f92', 5000: '#1c6fc9', 10000: '#7048e8', 25000: '#b8256a', 100000: '#c25e00' }
+/* By name, so that what is drawn follows the theme: index.html has both sets. */
+const COLOURS = Object.fromEntries(SPEEDS.map((s) => [s, `var(--w-${s})`]))
+const BAD = 'var(--w-bad)'
 /** Wi-Fi rates fall between the port speeds, so a colour is for "up to" one. */
 const colourOf = (mbps) => COLOURS[SPEEDS.find((s) => mbps <= s) || SPEEDS.at(-1)]
 
@@ -1672,7 +1674,7 @@ const CLIENTS = [
 ]
 
 /* Original artwork on a 24-unit grid, like the desktop's own icons. */
-const INK = 'stroke="#3a4049" stroke-width="1.3" stroke-linejoin="round"'
+const INK = 'stroke="var(--w-ink)" stroke-width="1.3" stroke-linejoin="round"'
 const ART = {
   nas: `<rect x="5" y="3" width="14" height="18" rx="1.5" fill="#b9c2cc" ${INK}/><path d="M7.5 6h9v3.4h-9zM7.5 11h9v3.4h-9z" fill="#4c5a68"/><circle cx="8.6" cy="18" r="1" fill="#37b24d"/><circle cx="11.6" cy="18" r="1" fill="#ffc900"/>`,
   server: `<path d="M3 4h18v5H3zM3 10h18v5H3zM3 16h18v5H3z" fill="#8f9aa6" ${INK}/><path d="M5.5 6.5h6M5.5 12.5h6M5.5 18.5h6" stroke="#2c333a" stroke-width="1.4"/><circle cx="18" cy="6.5" r="1" fill="#69db7c"/><circle cx="18" cy="12.5" r="1" fill="#69db7c"/><circle cx="18" cy="18.5" r="1" fill="#ffc900"/>`,
@@ -1680,7 +1682,7 @@ const ART = {
   laptop: `<path d="M5 5h14v10H5z" fill="#cfd6dd" ${INK}/><path d="M6.6 6.6h10.8v6.8H6.6z" fill="#4a7fd4"/><path d="M2 16h20l-1.5 3h-17z" fill="#aab4be" ${INK}/>`,
   phone: `<rect x="7" y="2.5" width="10" height="19" rx="2" fill="#3a4049" ${INK}/><path d="M8.6 5h6.8v12.6H8.6z" fill="#74c0fc"/><circle cx="12" cy="19.6" r=".9" fill="#dee2e6"/>`,
   tablet: `<rect x="4" y="3" width="16" height="18" rx="2" fill="#3a4049" ${INK}/><path d="M6 5.4h12v12.8H6z" fill="#96f2d7"/><circle cx="12" cy="19.7" r=".8" fill="#dee2e6"/>`,
-  tv: `<rect x="2" y="4" width="20" height="13" rx="1" fill="#2c333a" ${INK}/><path d="M4 6h16v9H4z" fill="#f08c00"/><path d="M4 15l5-5 4 3 3-2 4 4z" fill="#8a4b00"/><path d="M7 20.5h10M12 17v3.5" stroke="#3a4049" stroke-width="1.6"/>`,
+  tv: `<rect x="2" y="4" width="20" height="13" rx="1" fill="#2c333a" ${INK}/><path d="M4 6h16v9H4z" fill="#f08c00"/><path d="M4 15l5-5 4 3 3-2 4 4z" fill="#8a4b00"/><path d="M7 20.5h10M12 17v3.5" stroke="var(--w-ink)" stroke-width="1.6"/>`,
   console: `<path d="M7 8h10c3 0 4.5 8 3.5 10-.8 1.6-3 .8-4.5-2h-8c-1.5 2.8-3.7 3.6-4.5 2C2.5 16 4 8 7 8z" fill="#8f5fbf" ${INK}/><path d="M8 10.5v3.5M6.2 12.2h3.5" stroke="#fff" stroke-width="1.3"/><circle cx="15" cy="13.5" r="1" fill="#ffc900"/><circle cx="17" cy="11.3" r="1" fill="#ff8787"/>`,
   printer: `<path d="M7 3h10v6H7z" fill="#fff" ${INK}/><rect x="3" y="8.5" width="18" height="8.5" rx="1.2" fill="#aab4be" ${INK}/><path d="M7 14h10v7H7z" fill="#fff" ${INK}/><path d="M9 16.5h6M9 18.6h4" stroke="#7b838a" stroke-width="1"/><circle cx="18" cy="11" r=".9" fill="#37b24d"/>`,
   camera: `<circle cx="12" cy="10" r="7" fill="#e9ecef" ${INK}/><circle cx="12" cy="10" r="3.6" fill="#2c333a"/><circle cx="13" cy="9" r="1" fill="#74c0fc"/><path d="M8 20.5h8l-1.5-4h-5z" fill="#aab4be" ${INK}/>`,
@@ -1704,14 +1706,16 @@ const $ = (sel) => document.querySelector(sel)
 const scene = $('.scene')
 const world = $('.world')
 const pane = $('.pane')
-const modal = $('.modal')
-const sheet = $('.sheet')
+const { ui } = bw
 
 let plan = emptyPlan()
 let saved = plan
 let savedText = ''
-/** A bare name in our own folder, the absolute path Tracker opened, or null. */
+/** A name in our own folder, the absolute path of a file anywhere else, or null. */
 let path = null
+/** The file Tracker opened this window on, if it did, and our own folder. */
+let opened = null
+let root = ''
 let docName = 'Untitled'
 let undoStack = []
 let redoStack = []
@@ -1733,6 +1737,8 @@ let pair = { a: null, b: null }
 let view = { x: 0, y: 0, k: 1 }
 
 const isDirty = () => plan !== saved
+/** Whether throwing the plan away loses anything. An empty page does not, unless a file says otherwise. */
+const unsaved = () => isDirty() && (plan.nodes.length > 0 || path !== null)
 
 /** Adopt an edited plan. Returning the same plan means nothing happened. */
 function commit(next) {
@@ -1803,11 +1809,24 @@ function paint() {
   paintBar()
 }
 
+let shown = ''
+
+/** A name still being typed. Alt+W never reaches us, so it has to count before it lands. */
+function halfTyped() {
+  const field = document.activeElement
+  return Boolean(field && pane.contains(field) && field.matches('.b-textcontrol') && field.value !== field.defaultValue)
+}
+
+/** The window's title, and whether closing it has to ask. */
 function paintBar() {
-  $('[data-act="undo"]').disabled = !undoStack.length
-  $('[data-act="redo"]').disabled = !redoStack.length
   $('.empty').hidden = plan.nodes.length > 0
-  void bw.setTitle(`${isDirty() ? '*' : ''}${docName} – WireupCafe`).catch(() => {})
+  const title = path ? baseName(path) : docName
+  const dirty = unsaved() || halfTyped()
+  const now = `${dirty} ${title}`
+  if (now === shown) return
+  shown = now
+  void bw.setTitle(title).catch(() => {})
+  void bw.setDirty(dirty).catch(() => {})
 }
 
 function paintView() {
@@ -1817,9 +1836,9 @@ function paintView() {
 function jackSvg(node, port, j, link) {
   const speed = link ? info.g.byId.get(link.id).speed : 0
   const label = `${node.name} port ${node.ports.indexOf(port) + 1}, ${speedName(port.speed)}${link ? ', in use' : ', free'}`
-  return `<g class="jack" data-jack="${port.id}" transform="translate(${j.x} ${j.y})"><title>${esc(label)}</title>
-    <rect width="${JACK.w}" height="${JACK.h}" rx="3" fill="${link ? colourOf(speed) : '#2d3238'}" stroke="${COLOURS[port.speed]}" stroke-width="2"/>
-    <text x="${JACK.w / 2}" y="${JACK.h / 2 + 3}" fill="#fff">${speedName(port.speed)}</text></g>`
+  return `<g class="jack${link ? ' used' : ''}" data-jack="${port.id}" transform="translate(${j.x} ${j.y})"><title>${esc(label)}</title>
+    <rect width="${JACK.w}" height="${JACK.h}" rx="3" fill="${link ? colourOf(speed) : 'var(--w-jack)'}" stroke="${COLOURS[port.speed]}" stroke-width="2"/>
+    <text x="${JACK.w / 2}" y="${JACK.h / 2 + 3}">${speedName(port.speed)}</text></g>`
 }
 
 function nodeSvg(n, used, flags) {
@@ -1832,7 +1851,7 @@ function nodeSvg(n, used, flags) {
     return `${open}<rect class="card" width="${s.w}" height="${s.h}" rx="7"/>
       <svg x="${s.icon.x}" y="${s.icon.y}" width="34" height="34" viewBox="0 0 24 24">${artOf(n)}</svg>
       <text class="nname" x="${s.w / 2}" y="${s.label}" text-anchor="middle">${esc(fit(n.name, s.w - 10, 6.8))}</text>
-      ${s.badge ? `<g class="badge" data-badge transform="translate(${s.badge.x} ${s.badge.y})"><title>Drag onto a Wi-Fi network</title><rect width="${s.badge.w}" height="${s.badge.h}" rx="9"/><path d="${FAN}" transform="translate(7 4)" fill="none" stroke="#4a7fd4" stroke-width="1.7" stroke-linecap="round"/><text x="23" y="13">${esc(fit(air ? networkOf(plan, air).ssid : `Wi-Fi ${n.gen}`, s.badge.w - 27, 6.2))}</text></g>` : ''}
+      ${s.badge ? `<g class="badge" data-badge transform="translate(${s.badge.x} ${s.badge.y})"><title>Drag onto a Wi-Fi network</title><rect width="${s.badge.w}" height="${s.badge.h}" rx="9"/><path class="fan" d="${FAN}" transform="translate(7 4)"/><text x="23" y="13">${esc(fit(air ? networkOf(plan, air).ssid : `Wi-Fi ${n.gen}`, s.badge.w - 27, 6.2))}</text></g>` : ''}
       ${jacks}</g>`
   }
   if (isLine(n)) {
@@ -1844,13 +1863,13 @@ function nodeSvg(n, used, flags) {
   }
   const roles = ROLES.filter((r) => n.roles[r] && r !== roleOf(n))
   return `${open}<rect class="card" width="${s.w}" height="${s.h}" rx="5"/>
-    <path d="M5 .8H${s.w - 5}A4.2 4.2 0 0 1 ${s.w - 0.8} 5V31H.8V5A4.2 4.2 0 0 1 5 .8z" fill="#cdd6df"/>
+    <path class="cap" d="M5 .8H${s.w - 5}A4.2 4.2 0 0 1 ${s.w - 0.8} 5V31H.8V5A4.2 4.2 0 0 1 5 .8z"/>
     <svg x="7" y="4" width="24" height="24" viewBox="0 0 24 24">${artOf(n)}</svg>
     <text class="nname" x="37" y="20">${esc(n.name)}</text>
     ${roles.map((r, i) => `<svg x="${s.w - 23 - i * 21}" y="7" width="18" height="18" viewBox="0 0 24 24"><title>${ROLE_NAMES[r][0]}</title>${ART[r]}</svg>`).join('')}
     ${s.chips.map((c) => {
       const net = n.networks.find((x) => x.id === c.id)
-      return `<g class="chip" data-chip="${c.id}" transform="translate(${c.x} ${c.y})"><title>Drag onto a client with Wi-Fi</title><rect width="${c.w}" height="${CHIP_H}" rx="10"/><path d="${FAN}" transform="translate(8 5)" fill="none" stroke="#4a7fd4" stroke-width="1.7" stroke-linecap="round"/><text x="25" y="14">${esc(fit(`${net.ssid} ${net.band}G`, c.w - 28, 6.6))}</text></g>`
+      return `<g class="chip" data-chip="${c.id}" transform="translate(${c.x} ${c.y})"><title>Drag onto a client with Wi-Fi</title><rect width="${c.w}" height="${CHIP_H}" rx="10"/><path class="fan" d="${FAN}" transform="translate(8 5)"/><text x="25" y="14">${esc(fit(`${net.ssid} ${net.band}G`, c.w - 28, 6.6))}</text></g>`
     }).join('')}${jacks}</g>`
 }
 
@@ -1934,14 +1953,14 @@ function paintScene() {
   const lines = linesOf(info.g.edges, boxes)
   for (const e of info.g.edges) {
     const { d, along } = lines.get(e.id)
-    const colour = e.speed ? colourOf(e.speed) : '#c92a2a'
+    const colour = e.speed ? colourOf(e.speed) : BAD
     const width = e.type === 'air' ? 2.5 : 3 + Math.log10(e.speed / 100) * 1.3
     const load = traffic.get(e.id)
     const text = speedName(e.speed) + (load ? ` ${Math.round(load.full * 100)}%` : '')
     const w = textW(text, 6.2) + 12
     const mid = labelSpot(along, w, boxes)
     boxes.push({ x: mid.x - w / 2, y: mid.y - 8, w, h: 16 })
-    const cls = ['edge', sel && sel.type === 'edge' && sel.id === e.id ? 'sel' : '', e.state === 'active' ? '' : 'idle'].join(' ')
+    const cls = ['edge', e.type === 'air' ? 'air' : '', sel && sel.type === 'edge' && sel.id === e.id ? 'sel' : '', e.state === 'active' ? '' : 'idle'].join(' ')
     const busy = load && Math.max(load.uv, load.vu) > 0
     const pace = busy ? (1.5 - Math.min(1, load.full) * 1.1).toFixed(2) : 0
     hits += `<path class="hit" data-edge="${e.id}" d="${d}"><title>${esc(`${info.g.nodes.get(e.u).name} to ${info.g.nodes.get(e.v).name}, ${speedName(e.speed)}`)}</title></path>`
@@ -1966,6 +1985,8 @@ function paintScene() {
     const again = world.querySelector(`[data-node="${focusId}"]`)
     if (again) again.focus({ preventScroll: true })
   }
+  // Here because everything that changes what they offer is drawn here too.
+  paintMenus()
 }
 
 const VERDICTS = [[40, 'Cold dregs'], [70, 'Lukewarm'], [90, 'A decent brew'], [100, 'Strong stuff'], [101, 'The perfect roast']]
@@ -1987,7 +2008,7 @@ function paintCup() {
 
 function paintFlow() {
   for (const b of document.querySelectorAll('[data-flow]')) b.setAttribute('aria-pressed', String(b.dataset.flow === flowMode))
-  $('.flows output').innerHTML = flowText()
+  $('.sum output').innerHTML = flowText()
 }
 
 /** What stopped a flow going faster, in words. */
@@ -2032,12 +2053,21 @@ function runFlow() {
 /* --- the side panel --------------------------------------------------------- */
 
 const option = (value, label, on) => `<option value="${esc(value)}"${on ? ' selected' : ''}>${esc(label)}</option>`
-const tag = (speed) => `<i class="tag" style="background:${speed ? colourOf(speed) : '#c92a2a'}">${speedName(speed)}</i>`
+const tag = (speed) => `<i class="tag" style="background:${speed ? colourOf(speed) : BAD}">${speedName(speed)}</i>`
+
+/** A titled box, holding markup. */
+const box = (label, html) => `<div class="b-box"><span class="b-box-label">${label}</span>${html}</div>`
+const LEVELS = { error: 'Problem', warn: 'Warning', info: 'Suggestion' }
+
+const tabs = ui.tabs([{ id: 'tips', label: 'Tips' }, { id: 'details', label: 'Details' }], {
+  label: 'About the plan',
+  onSelect: (id) => { tab = id; paintPane() },
+})
+pane.before(tabs)
 
 function paintPane() {
-  for (const b of document.querySelectorAll('[data-tab]')) b.setAttribute('aria-selected', String(b.dataset.tab === tab))
-  const count = tips.length
-  $('[data-tab="tips"]').textContent = count ? `Tips (${count})` : 'Tips'
+  tabs.select(tab)
+  tabs.setLabel('tips', tips.length ? `Tips (${tips.length})` : 'Tips')
   const field = document.activeElement && pane.contains(document.activeElement) ? document.activeElement.dataset.f : null
   pane.innerHTML = tab === 'tips' ? tipsHtml() : detailsHtml()
   const again = field && pane.querySelector(`[data-f="${field}"]`)
@@ -2047,14 +2077,14 @@ function paintPane() {
 function tipsHtml() {
   if (!plan.nodes.length) return '<div class="done">Tips turn up here once there is something to look at.</div>'
   if (!tips.length) return '<div class="done"><b>Nothing to fix</b>Everything runs as fast as it can. Have a coffee.</div>'
-  return tips.map((t, i) => `<div class="tip ${t.level}" data-tip="${i}"><b>${esc(t.title)}</b><p>${esc(t.text)}</p>${t.fix ? `<button data-fix="${i}">${esc(t.fixLabel)}</button>` : ''}</div>`).join('')
+  return tips.map((t, i) => `<div class="tip ${t.level}" data-tip="${i}" title="Show it on the plan"><small>${LEVELS[t.level]}</small><b>${esc(t.title)}</b><p>${esc(t.text)}</p>${t.fix ? `<button class="b-button" data-fix="${i}">${esc(t.fixLabel)}</button>` : ''}</div>`).join('')
 }
 
 function portsHtml(n) {
-  return `<h2>Ports</h2><div class="ports">${SPEEDS.map((s) => {
+  return box('Ports', `<div class="ports">${SPEEDS.map((s) => {
     const count = n.ports.filter((p) => p.speed === s).length
-    return `<div class="step"><button data-port="-${s}" data-f="port-${s}" aria-label="One fewer ${speedName(s)} port"${count ? '' : ' disabled'}>−</button><output>${count}</output><button data-port="${s}" data-f="port${s}" aria-label="One more ${speedName(s)} port"${n.ports.length < MAX_PORTS ? '' : ' disabled'}>+</button><span style="color:${COLOURS[s]}">${speedName(s)}</span></div>`
-  }).join('')}</div>`
+    return `<div class="step"><button class="b-button" data-port="-${s}" data-f="port-${s}" aria-label="One fewer ${speedName(s)} port"${count ? '' : ' disabled'}>−</button><output>${count}</output><button class="b-button" data-port="${s}" data-f="port${s}" aria-label="One more ${speedName(s)} port"${n.ports.length < MAX_PORTS ? '' : ' disabled'}>+</button><i class="swatch" style="background:${COLOURS[s]}"></i><span>${speedName(s)}</span></div>`
+  }).join('')}</div>`)
 }
 
 function plugsHtml(n) {
@@ -2065,11 +2095,11 @@ function plugsHtml(n) {
   const airs = isClient(n) && n.gen
     ? others.flatMap((o) => (o.kind !== 'device' || !o.roles.wifi ? [] : o.networks.filter((w) => airRate(n.gen, o.gen, w.band)).map((w) => option(`${o.id}/${w.id}`, `${w.ssid} ${w.band} GHz on ${o.name}`))))
     : []
-  return `<h2>Plugged into</h2><ul class="plugs">${edges.map((e) => {
+  return box('Plugged into', `<ul class="plugs">${edges.map((e) => {
     const other = info.g.nodes.get(e.u === n.id ? e.v : e.u)
-    return `<li>${tag(e.speed)}<span>${esc(other.name)}${e.type === 'air' ? ' (Wi-Fi)' : ''}</span><button data-pick="${e.id}">Show</button><button data-cut="${e.id}">Unplug</button></li>`
+    return `<li>${tag(e.speed)}<span>${esc(other.name)}${e.type === 'air' ? ' (Wi-Fi)' : ''}</span><button class="b-button b-button--tool" data-pick="${e.id}">Show</button><button class="b-button b-button--tool" data-cut="${e.id}">Unplug</button></li>`
   }).join('') || '<li><span>Nothing yet</span></li>'}</ul>
-  ${cables.length || airs.length ? `<div class="row"><label for="join">Connect</label><select id="join" data-f="join"><option value="">Choose…</option>${cables.length ? `<optgroup label="By cable">${cables.join('')}</optgroup>` : ''}${airs.length ? `<optgroup label="By Wi-Fi">${airs.join('')}</optgroup>` : ''}</select></div>` : ''}`
+  ${cables.length || airs.length ? `<div class="row"><label for="join">Connect</label><select class="b-select" id="join" data-f="join"><option value="">Choose…</option>${cables.length ? `<optgroup label="By cable">${cables.join('')}</optgroup>` : ''}${airs.length ? `<optgroup label="By Wi-Fi">${airs.join('')}</optgroup>` : ''}</select></div>` : ''}`)
 }
 
 function routeHtml(n) {
@@ -2080,33 +2110,33 @@ function routeHtml(n) {
     : !p.routed
       ? 'There is no router on the way out.'
       : `${p.nodes.map((id) => esc(info.g.nodes.get(id).name)).join(' → ')}<br><b>${speedName(p.speed)}</b>${p.detour ? ', with a detour to the router' : ''}`
-  return `<h2>Way to the internet</h2><div class="route">${body}</div>`
+  return box('Way to the internet', `<div class="route">${body}</div>`)
 }
 
 function detailsHtml() {
   if (!sel) return '<div class="done">Click a device, a client or a cable to see its details.</div>'
   if (sel.type === 'edge') return edgeHtml()
   const n = nodeOf(plan, sel.id)
-  const head = `<div class="row"><label for="name">Name</label><input id="name" data-f="name" maxlength="40" value="${esc(n.name)}"></div>`
-  const foot = '<div class="actions"><button data-act="duplicate">Duplicate</button><button data-act="delete">Delete</button></div>'
+  const head = `<div class="row"><label for="name">Name</label><input class="b-textcontrol" id="name" autocomplete="off" spellcheck="false" data-f="name" maxlength="40" value="${esc(n.name)}"></div>`
+  const foot = '<div class="actions"><button class="b-button" data-act="duplicate">Duplicate</button><button class="b-button" data-act="delete">Delete</button></div>'
   if (isClient(n)) {
     return `${head}
-      <div class="row"><label for="type">Kind</label><select id="type" data-f="type">${CLIENT_TYPES.map((t) => option(t, TYPE_NAMES[t], t === n.type)).join('')}</select></div>
-      <div class="row"><label for="gen">Wi-Fi</label><select id="gen" data-f="gen">${option('', 'None', !n.gen)}${GENS.map((g) => option(g, `Wi-Fi ${g}`, g === n.gen)).join('')}</select></div>
+      <div class="row"><label for="type">Kind</label><select class="b-select" id="type" data-f="type">${CLIENT_TYPES.map((t) => option(t, TYPE_NAMES[t], t === n.type)).join('')}</select></div>
+      <div class="row"><label for="gen">Wi-Fi</label><select class="b-select" id="gen" data-f="gen">${option('', 'None', !n.gen)}${GENS.map((g) => option(g, `Wi-Fi ${g}`, g === n.gen)).join('')}</select></div>
       ${portsHtml(n)}${plugsHtml(n)}${routeHtml(n)}${foot}`
   }
   if (isLine(n)) {
     const plans = [...new Set([50, 100, 250, 500, 1000, 2000, 2500, 5000, 8000, 10000, 25000, n.wan.down, n.wan.up])].sort((a, b) => a - b)
     return `${head}
-      <h2>Internet plan</h2>${[['down', 'Download'], ['up', 'Upload']].map(([k, label]) => `<div class="row"><label for="wan-${k}">${label}</label><select id="wan-${k}" data-f="wan-${k}">${plans.map((s) => option(s, speedName(s), s === n.wan[k])).join('')}</select></div>`).join('')}
-      <div class="row"><label for="handoff">Port</label><select id="handoff" data-f="handoff">${SPEEDS.map((s) => option(s, speedName(s), s === n.ports[0].speed)).join('')}</select></div>
+      ${box('Internet plan', `${[['down', 'Download'], ['up', 'Upload']].map(([k, label]) => `<div class="row"><label for="wan-${k}">${label}</label><select class="b-select" id="wan-${k}" data-f="wan-${k}">${plans.map((s) => option(s, speedName(s), s === n.wan[k])).join('')}</select></div>`).join('')}
+      <div class="row"><label for="handoff">Port</label><select class="b-select" id="handoff" data-f="handoff">${SPEEDS.map((s) => option(s, speedName(s), s === n.ports[0].speed)).join('')}</select></div>`)}
       ${plugsHtml(n)}${foot}`
   }
   return `${head}
-    <h2>What it does</h2>${ROLES.map((r) => `<label class="role"><input type="checkbox" data-role="${r}" data-f="role-${r}"${n.roles[r] ? ' checked' : ''}><span>${ROLE_NAMES[r][0]}<small>${ROLE_NAMES[r][1]}</small></span></label>`).join('')}
-    ${n.roles.wifi ? `<h2>Wi-Fi networks</h2><div class="row"><label for="gen">Radio</label><select id="gen" data-f="gen">${GENS.map((g) => option(g, `Wi-Fi ${g}`, g === n.gen)).join('')}</select></div>
-      ${n.networks.map((w) => `<div class="row"><input data-f="ssid-${w.id}" aria-label="Network name" maxlength="32" value="${esc(w.ssid)}"><select data-f="band-${w.id}" aria-label="Band">${BAND_IDS.map((b) => option(b, `${b} GHz${AIR_RATES[n.gen][b] ? '' : ' (none)'}`, b === w.band)).join('')}</select><button data-net="${w.id}" aria-label="Remove ${esc(w.ssid)}">✕</button></div>`).join('')}
-      <button data-net="+"${n.networks.length < 16 ? '' : ' disabled'}>Add Network</button>` : ''}
+    ${box('What it does', ROLES.map((r) => `<label class="b-control-row role"><input type="checkbox" data-role="${r}" data-f="role-${r}"${n.roles[r] ? ' checked' : ''}><span class="b-checkbox-box" aria-hidden="true"></span><span>${ROLE_NAMES[r][0]}<small>${ROLE_NAMES[r][1]}</small></span></label>`).join(''))}
+    ${n.roles.wifi ? box('Wi-Fi networks', `<div class="row"><label for="gen">Radio</label><select class="b-select" id="gen" data-f="gen">${GENS.map((g) => option(g, `Wi-Fi ${g}`, g === n.gen)).join('')}</select></div>
+      ${n.networks.map((w) => `<div class="row"><input class="b-textcontrol" autocomplete="off" spellcheck="false" data-f="ssid-${w.id}" aria-label="Network name" maxlength="32" value="${esc(w.ssid)}"><select class="b-select" data-f="band-${w.id}" aria-label="Band">${BAND_IDS.map((b) => option(b, `${b} GHz${AIR_RATES[n.gen][b] ? '' : ' (none)'}`, b === w.band)).join('')}</select><button class="b-button b-button--tool" data-net="${w.id}" aria-label="Remove ${esc(w.ssid)}">✕</button></div>`).join('')}
+      <button class="b-button" data-net="+"${n.networks.length < 16 ? '' : ' disabled'}>Add Network</button>`) : ''}
     ${portsHtml(n)}${plugsHtml(n)}${foot}`
 }
 
@@ -2121,22 +2151,20 @@ function edgeHtml() {
     ends = ['a', 'b'].map((k) => {
       const n = nodeOf(plan, l[k][0])
       const ports = n.ports.map((p, i) => [p, i]).filter(([p]) => p.id === l[k][1] || !used.has(keyOf(n.id, p.id)))
-      return `<div class="row"><label for="end-${k}">${esc(fit(n.name, 60, 6.4))}</label><select id="end-${k}" data-f="end-${k}" aria-label="Port on ${esc(n.name)}">${ports.map(([p, i]) => option(p.id, `Port ${i + 1}, ${speedName(p.speed)}`, p.id === l[k][1])).join('')}</select></div>`
+      return `<div class="row"><label for="end-${k}">${esc(n.name)}</label><select class="b-select" id="end-${k}" data-f="end-${k}" aria-label="Port on ${esc(n.name)}">${ports.map(([p, i]) => option(p.id, `Port ${i + 1}, ${speedName(p.speed)}`, p.id === l[k][1])).join('')}</select></div>`
     }).join('')
   }
   const want = info.need.get(e.id)
   const note = state || (want > e.speed ? `It would need ${speedName(want)} to stop holding anyone back.` : 'It is not holding anyone back.')
-  return `<h2>${e.type === 'air' ? 'Wi-Fi link' : 'Cable'}</h2><div class="route">${name(e.u)} to ${name(e.v)}<br><b>${speedName(e.speed)}</b>. ${esc(note)}</div>
-    ${ends ? `<h2>Ports</h2>${ends}` : ''}<div class="actions"><button data-act="delete">Unplug</button></div>`
+  return `${box(e.type === 'air' ? 'Wi-Fi link' : 'Cable', `<div class="route">${name(e.u)} to ${name(e.v)}<br><b>${speedName(e.speed)}</b>. ${esc(note)}</div>`)}
+    ${ends ? box('Ports', ends) : ''}<div class="actions"><button class="b-button" data-act="delete">Unplug</button></div>`
 }
 
 /* --- edits ------------------------------------------------------------------ */
 
 const dropLinks = (p, test) => { p.links = p.links.filter((l) => !test(l)) }
 
-function removeSelected() {
-  if (!sel) return
-  const { type, id } = sel
+function remove({ type, id }) {
   edit((p) => {
     if (type === 'edge') {
       dropLinks(p, (l) => l.id === id)
@@ -2168,8 +2196,8 @@ function addNode(spec, x, y) {
   edit((p) => p.nodes.push(node))
 }
 
-function duplicate() {
-  const n = nodeOf(plan, sel.id)
+function duplicate(id) {
+  const n = nodeOf(plan, id)
   const copy = { ...structuredClone(n), id: newId(plan, 'n'), name: freshName(n.name), x: n.x + 30, y: n.y + shapeOf(n).h + 30 }
   sel = { type: 'node', id: copy.id }
   edit((p) => p.nodes.push(copy))
@@ -2283,6 +2311,11 @@ function changeNetworks(id, which) {
 let gesture = null
 const SLOP = 4
 
+/** Let a half-typed name land: it is an edit too, and has to come before the next one. */
+function land() {
+  if (document.activeElement && pane.contains(document.activeElement)) document.activeElement.blur()
+}
+
 const toWorld = (e) => {
   const r = scene.getBoundingClientRect()
   return { x: (e.clientX - r.left - view.x) / view.k, y: (e.clientY - r.top - view.y) / view.k }
@@ -2293,6 +2326,22 @@ function select(next) {
   if (next) tab = 'details'
   paintScene()
   paintPane()
+}
+
+/** Go to a thing's name, ready to be typed over. */
+function rename(id) {
+  select({ type: 'node', id })
+  const field = pane.querySelector('#name')
+  field.focus()
+  field.select()
+}
+
+function setFlow(mode, from = null) {
+  flowMode = mode
+  pair = { a: from, b: null }
+  runFlow()
+  paintScene()
+  paintFlow()
 }
 
 function pickForTest(id) {
@@ -2313,7 +2362,7 @@ scene.addEventListener('pointerdown', (e) => {
   if (gesture || e.button > 0) return
   // Commit whatever is being typed first: the edit it makes must not land in
   // the middle of a gesture.
-  if (document.activeElement && pane.contains(document.activeElement)) document.activeElement.blur()
+  land()
   const at = (s) => e.target.closest(s)
   const nodeEl = at('[data-node]')
   const id = nodeEl && nodeEl.dataset.node
@@ -2476,7 +2525,7 @@ function pull(g, e) {
     ? jackPoint(nodeOf(plan, g.fixed[0]), g.fixed[1], sides.get(g.fixed[0]))
     : g.client ? airPoint(nodeOf(plan, g.client), toward(nodeOf(plan, g.client))) : chipPoint(nodeOf(plan, g.node), g.network, toward(nodeOf(plan, g.node)))
   const base = g.kind === 'wire' ? portOf(nodeOf(plan, g.fixed[0]), g.fixed[1]).speed : 0
-  const colour = target && target.speed ? colourOf(target.speed) : base ? COLOURS[base] : '#4a7fd4'
+  const colour = target && target.speed ? colourOf(target.speed) : base ? COLOURS[base] : 'var(--w-air)'
   const band = $('.band')
   const loose = { ...p, dx: 0, dy: 0 }
   // Around the card it comes from, and over anything else on the way.
@@ -2488,7 +2537,7 @@ function pull(g, e) {
   const text = target ? target.text || speedName(target.speed) : ''
   label.toggleAttribute('hidden', !text)
   label.setAttribute('transform', `translate(${p.x} ${p.y - 24 / view.k}) scale(${1 / view.k})`)
-  label.querySelector('rect').setAttribute('fill', target && target.speed ? colour : '#8a1c1c')
+  label.querySelector('rect').setAttribute('fill', target && target.speed ? colour : BAD)
   label.querySelector('text').textContent = text
 }
 
@@ -2515,7 +2564,7 @@ scene.addEventListener('pointerup', (e) => {
     else if (g.node) {
       select({ type: 'node', id: g.node })
       // A second click on the same thing goes straight to its name.
-      if (lastClick.id === g.node && e.timeStamp - lastClick.at < 400) pane.querySelector('#name').select()
+      if (lastClick.id === g.node && e.timeStamp - lastClick.at < 400) rename(g.node)
       lastClick = { id: g.node, at: e.timeStamp }
     } else select(null)
     return
@@ -2531,7 +2580,7 @@ scene.addEventListener('pointerup', (e) => {
   const onNothing = !target && !(el && el.closest('[data-node]')) && el && el.closest('.scene')
   if (g.held && onNothing) {
     sel = { type: 'edge', id: g.held }
-    removeSelected()
+    remove(sel)
     toast('Unplugged.')
     return
   }
@@ -2542,6 +2591,40 @@ scene.addEventListener('pointercancel', (e) => {
   if (!gesture || e.pointerId !== gesture.pointer) return
   endGesture()
   paintScene()
+})
+
+/** What can be done to the thing under the pointer, whatever is selected. */
+scene.addEventListener('contextmenu', (e) => {
+  e.preventDefault()
+  // A held finger, or a Mac's Ctrl-click, has started a gesture as well.
+  if (gesture && gesture.moved) return
+  endGesture()
+  land()
+  const at = (s) => e.target.closest(s)
+  const id = at('[data-node]') && at('[data-node]').dataset.node
+  const link = at('[data-jack]') && occupancy(plan).get(keyOf(id, at('[data-jack]').dataset.jack))
+  const edge = link ? link.id : at('[data-edge]') && at('[data-edge]').dataset.edge
+  if (edge) {
+    const thing = { type: 'edge', id: edge }
+    select(thing)
+    void bw.popupMenu([{ label: 'Unplug', onSelect: () => remove(thing) }], e).catch(() => {})
+  } else if (id) {
+    select({ type: 'node', id })
+    void bw.popupMenu([
+      { label: 'Rename', onSelect: () => rename(id) },
+      { label: 'Duplicate', onSelect: () => duplicate(id) },
+      ...(isClient(nodeOf(plan, id)) ? [{ label: 'Speed Test from Here', onSelect: () => setFlow('pair', id) }] : []),
+      { separator: true },
+      { label: 'Delete', onSelect: () => remove({ type: 'node', id }) },
+    ], e).catch(() => {})
+  } else {
+    void bw.popupMenu([
+      { label: 'Tidy Up', disabled: !plan.nodes.length, onSelect: ACTS.tidy },
+      { label: 'Show Everything', onSelect: fitView },
+      { separator: true },
+      ...cableItems(),
+    ], e).catch(() => {})
+  }
 })
 
 /*
@@ -2634,7 +2717,16 @@ $('.gear').addEventListener('pointercancel', letGo)
 $('.gear').addEventListener('click', (e) => {
   const item = e.target.closest('[data-item]')
   if (!item || item.dataset.dragged) return
-  const spec = SHELF[item.dataset.item]
+  place(SHELF[item.dataset.item])
+})
+$('.gear').addEventListener('contextmenu', (e) => {
+  const item = e.target.closest('[data-item]')
+  e.preventDefault()
+  if (item && !carry) void bw.popupMenu([{ label: 'Add to the Plan', onSelect: () => place(SHELF[item.dataset.item]) }], e).catch(() => {})
+})
+
+/** Put one down where there is room for it. */
+function place(spec) {
   const size = shapeOf(makeNode('x', spec))
   const mid = { x: (scene.clientWidth / 2 - view.x) / view.k, y: (scene.clientHeight / 2 - view.y) / view.k }
   // The internet comes in at the top, above whatever is there already.
@@ -2648,7 +2740,7 @@ $('.gear').addEventListener('click', (e) => {
   tab = 'details'
   addNode(spec, spot.x, spot.y)
   if (follow) fitView()
-})
+}
 
 /* --- sheets, files, buttons --------------------------------------------------- */
 
@@ -2661,97 +2753,104 @@ function toast(text) {
   toastTimer = setTimeout(() => { el.hidden = true }, 2400)
 }
 
-let closeSheet = null
-
-/** Show a sheet and resolve with the `data-answer` of the button pressed, or null. */
-function ask(html) {
-  if (closeSheet) closeSheet(null)
-  const before = document.activeElement
-  sheet.innerHTML = html
-  modal.hidden = false
-  const first = sheet.querySelector('[data-first]') || sheet.querySelector('button')
-  if (first) first.focus()
-  if (first && first.select) first.select()
-  return new Promise((resolve) => {
-    closeSheet = (answer) => {
-      closeSheet = null
-      modal.hidden = true
-      if (before && before.isConnected) before.focus({ preventScroll: true })
-      resolve(answer)
-    }
-  })
-}
-sheet.addEventListener('click', (e) => {
-  const b = e.target.closest('[data-answer]')
-  if (b && closeSheet) closeSheet(b.dataset.answer || null)
-})
-modal.addEventListener('keydown', (e) => {
-  e.stopPropagation()
-  if (e.key === 'Escape') closeSheet(null)
-  else if (e.key === 'Enter' && e.target.matches('input')) sheet.querySelector('.primary').click()
-  else if (e.key === 'Tab') {
-    const all = [...sheet.querySelectorAll('button, input')]
-    const edge = e.shiftKey ? all[0] : all.at(-1)
-    if (document.activeElement === edge) { e.preventDefault(); (e.shiftKey ? all.at(-1) : all[0]).focus() }
-  }
-})
-
 async function askBrew() {
   const { options } = brew()
   if (!options.length) {
     const upgrade = tips.find((t) => t.edge && !t.fix && t.level === 'warn')
-    await ask(`<h1>Already the best brew</h1><p>${plan.nodes.length ? 'There is no better way to wire the gear you have, or none I can find.' : 'Add some gear first.'}</p>${upgrade ? `<p>To go faster, something needs replacing. ${esc(upgrade.title)}: ${esc(upgrade.text)}</p>` : ''}<div class="buttons"><button class="primary" data-answer="">OK</button></div>`)
+    await bw.alert(!plan.nodes.length
+      ? 'Add some gear first.'
+      : `This is already the best brew. There is no better way to wire the gear you have, or none I can find.${upgrade ? `\n\nTo go faster, something needs replacing. ${upgrade.title}: ${upgrade.text}` : ''}`, 'info')
     return
   }
   const from = percent(info.score)
-  const answer = await ask(`<h1>Better wiring for the same gear</h1>${options.map((o, i) => `
-    <div class="plan"><header><b>${o.title}</b><span class="from">${from === null ? '' : `${from}%`} →</span><span class="to">${percent(o.info.score)}%</span><button class="primary" data-answer="${i + 1}">Use This</button></header>
-    <ol>${o.moves.map((m) => `<li>${esc(m)}</li>`).join('')}</ol></div>`).join('')}
-    <div class="buttons"><button data-answer="">Cancel</button></div>`)
+  const labels = options.map((o) => `${o.title}: ${from === null ? '' : `${from}% → `}${percent(o.info.score)}%`)
+  const moves = ui.el('ol', { class: 'moves b-scroll bevel-thin-sunken' })
+  let chosen
+  const choose = (i) => {
+    chosen = options[i]
+    moves.replaceChildren(...chosen.moves.map((m) => ui.el('li', null, m)))
+  }
+  choose(0)
+  const answer = await ui.sheet({
+    title: 'Better wiring for the same gear',
+    width: 440,
+    ok: 'Use This',
+    content: [
+      options.length === 1
+        ? ui.el('div', null, labels[0])
+        : ui.radios('Wiring', labels.map((label, value) => ({ value, label })), { value: 0, onChange: (v) => choose(Number(v)) }),
+      moves,
+    ],
+    submit: () => chosen,
+  })
   if (!answer) return
-  const chosen = options[Number(answer) - 1]
   sel = null
   tab = 'tips'
-  commit(chosen.plan)
+  commit(answer.plan)
   toast(`Brewed. Up from ${from}% to ${percent(info.score)}%.`)
 }
 
-const HELP = `<h1>How it works</h1>
-  <p><b>Add</b> things by dragging them in from the left. <b>Wire</b> them by dragging from port to port, or onto a device to let it pick the port. Drag a plug out of its port to move it, or drop it on nothing to unplug it.</p>
+const HELP = `<p><b>Add</b> things by dragging them in from the left. <b>Wire</b> them by dragging from port to port, or onto a device to let it pick the port. Drag a plug out of its port to move it, or drop it on nothing to unplug it.</p>
   <p><b>Wi-Fi</b> works the same way: drag a client’s Wi-Fi badge onto a network name. A device can have several networks, but those on the same band share one radio.</p>
   <p><b>A cable</b> runs at the speed of its slower port. A path runs at the speed of its slowest cable. The cup shows how much of your gear’s speed gets through, between every pair of clients and out to the internet.</p>
   <p><b>Everyone Downloads</b> shares the line fairly between clients, and shows who ends up with what. The internet comes in on its own line: plug a router into it, and everything else in behind the router.</p>
-  <p><b>A port</b> moves to the edge of the card that faces what it is plugged into: top, bottom, left or right. <b>Curved</b> and <b>Straight</b> choose how cables are drawn. Straight ones run level and upright, with square corners.</p>
+  <p><b>A port</b> moves to the edge of the card that faces what it is plugged into: top, bottom, left or right. <b>Curved</b> and <b>Straight</b> in the View menu choose how cables are drawn. Straight ones run level and upright, with square corners.</p>
   <p>Wi-Fi speeds are rough real-world figures for a client near the access point. Fibre and copper ports are treated alike, and there are no VLANs or bonded cables yet.</p>
-  <p>Delete removes what is selected. Alt+Z undoes, Alt+S saves. The wheel zooms.</p>
-  <div class="buttons"><button class="primary" data-answer="">Close</button></div>`
+  <p>The wheel zooms, and dragging the background moves the plan. Right-click anything to see what you can do with it.</p>`
+
+/** Focused as a whole, or a small window would open it scrolled down to its button. */
+function help() {
+  const text = ui.el('div', { class: 'help', tabIndex: 0 })
+  text.innerHTML = HELP
+  return ui.sheet({ title: 'How it works', width: 460, ok: 'Close', cancel: null, content: text })
+}
 
 const baseName = (p) => p.split('/').pop()
 const stemOf = (p) => baseName(p).replace(/\.wireup$/i, '')
 
+/** A path from the file panel, as we keep it: just the name when it is in our own folder. */
+const keepPath = (p) => (p !== opened && p.startsWith(`${root}/`) ? p.slice(root.length + 1) : p)
+
 /*
- * A package cannot hold its window open to ask about unsaved work, so every
- * change is also written to a draft in its own folder, and the next window
- * picks it up. Writes go out in order, and one that fails costs only the
- * safety net, so it is not worth interrupting anybody over.
+ * Closing the window asks about unsaved work, but a tab that goes away does
+ * not. So every change is also written to a draft in our own folder, and the
+ * next window picks it up. Writes go out in order, and one that fails costs
+ * only the safety net, so it is not worth interrupting anybody over.
  */
+let usedDraft = false
+
 function saveDraft() {
   const file = draftOf(path)
   const draft = { path, name: docName, dirty: isDirty(), base: savedText, text: serialise(plan) }
+  if (file === DRAFT) {
+    // A window Tracker opened leaves the shared one alone until it has work
+    // of its own to keep there.
+    if (opened && !draft.dirty && !usedDraft) return
+    usedDraft = true
+  }
   const done = file === DRAFT || draft.dirty ? bw.fs.write(file, JSON.stringify(draft)) : bw.fs.remove(file)
   void done.catch(() => {})
 }
 
 /**
- * Which draft a plan has. One opened from Tracker gets its own, and only while
- * it has unsaved changes: looking at a file must not cost somebody the
- * untitled plan they left in the shared one.
+ * Which draft a plan has. The file Tracker opened this window on gets its own,
+ * and only while it has unsaved changes: looking at a file must not cost
+ * somebody the untitled plan they left in the shared one. A file picked in a
+ * panel is in the shared one, because the next window is not given that file
+ * again and has nowhere else to look.
  */
 function draftOf(where) {
-  if (!where || !where.includes('/')) return DRAFT
+  if (!where || where !== opened) return DRAFT
   let h = 0
   for (const c of where) h = (Math.imul(h, 31) + c.codePointAt(0)) >>> 0
   return `draft-${h.toString(36)}.json`
+}
+
+/** *Don't save*: the next window finds the plan as it was last saved, if it was. */
+async function dropDraft() {
+  const file = draftOf(path)
+  if (file !== DRAFT || !savedText) return bw.fs.remove(file)
+  await bw.fs.write(file, JSON.stringify({ path, name: docName, dirty: false, base: savedText, text: savedText }))
 }
 
 async function readDraft(where) {
@@ -2762,6 +2861,8 @@ async function readDraft(where) {
 }
 
 function adopt(next, { text = '', at = null, name = 'Untitled', clean = true }) {
+  // Whoever left the opened file for this has been asked about its changes.
+  if (draftOf(path) !== DRAFT && at !== path) void bw.fs.remove(draftOf(path)).catch(() => {})
   plan = next
   saved = clean ? next : null
   savedText = text
@@ -2776,27 +2877,36 @@ function adopt(next, { text = '', at = null, name = 'Untitled', clean = true }) 
   fitView()
 }
 
+/** Ask the desktop for a file. One is null when the user backs out. */
+async function pick(panel) {
+  try {
+    return await panel()
+  } catch (err) {
+    await bw.alert(err.message, 'stop')
+    return null
+  }
+}
+const ONLY_PLANS = { types: [EXT] }
+
+/** False when the plan was not saved, which also keeps a closing window open. */
 async function save(as) {
+  land()
   let to = path
   if (as || !to) {
-    const answer = ask(`<h1>Save as</h1><input data-first aria-label="File name" maxlength="60" value="${esc(docName)}"><div class="buttons"><button data-answer="">Cancel</button><button class="primary" data-answer="ok">Save</button></div>`)
-    const input = sheet.querySelector('input')
-    if (!(await answer)) return false
-    const name = input.value.trim().replace(/[/\\]/g, '-').replace(/\.wireup$/i, '').replace(/^\.+/, '')
-    if (!name) return false
-    to = name + EXT
-    const there = await bw.fs.list('.').catch(() => [])
-    if (to !== path && there.includes(to) && (await bw.alert(`Replace "${to}"?`, 'warn', ['Cancel', 'Replace'])) !== 1) return false
+    const file = await pick(() => bw.savePanel(docName, ONLY_PLANS))
+    if (!file) return false
+    to = keepPath(file.path)
   }
   const text = serialise(plan)
   const was = plan
   try {
     await bw.fs.write(to, text)
-  } catch (err) {
-    await bw.alert(`The plan was not saved. ${err.message}`, 'stop')
+  } catch {
+    // The desktop has said why.
+    toast('Not saved.')
     return false
   }
-  if (draftOf(path) !== DRAFT) void bw.fs.remove(draftOf(path)).catch(() => {})
+  if (to !== path && draftOf(path) !== DRAFT) void bw.fs.remove(draftOf(path)).catch(() => {})
   path = to
   docName = stemOf(to)
   saved = was
@@ -2809,56 +2919,118 @@ async function save(as) {
 
 /** True when it is fine to throw the current plan away. */
 async function settled() {
-  // Nothing on the page is nothing to lose, unless a file says otherwise.
-  if (!isDirty() || (!plan.nodes.length && !path)) return true
-  const answer = await bw.alert(`Save the changes to "${docName}"?`, 'warn', ['Cancel', 'Discard', 'Save'])
+  land()
+  if (!unsaved()) return true
+  const answer = await bw.alert(`Save changes to "${path ? baseName(path) : docName}"?`, 'warn', ['Cancel', "Don't save", 'Save'])
   return answer === 1 || (answer === 2 && (await save(false)))
 }
 
 async function openFile() {
   if (!(await settled())) return
-  const names = (await bw.fs.list('.').catch(() => [])).filter((n) => n.toLowerCase().endsWith(EXT)).sort()
-  const answer = await ask(`<h1>Open a plan</h1>${names.length ? `<ul class="files">${names.map((n, i) => `<li><button data-answer="f${i}">${esc(stemOf(n))}</button></li>`).join('')}</ul>` : '<p>You have not saved any plans yet.</p>'}
-    <div class="buttons"><button data-answer="example">Open the Example Cafe</button><button data-answer="">Cancel</button></div>`)
-  if (!answer) return
-  if (answer === 'example') { adopt(examplePlan(), { name: 'Example cafe' }); return }
-  const name = names[Number(answer.slice(1))]
+  const file = await pick(() => bw.openPanel(ONLY_PLANS))
+  if (!file) return
+  const at = keepPath(file.path)
   try {
-    const text = await bw.fs.read(name)
-    adopt(parsePlan(text), { text, at: name, name: stemOf(name) })
+    const text = (await bw.fs.read(at)) || ''
+    adopt(readPlan(text), { text, at, name: stemOf(at) })
   } catch (err) {
-    await bw.alert(err.message, 'stop')
+    await bw.alert(`${file.name} could not be opened. ${err.message}`, 'stop')
   }
 }
+
+/** An empty file is a new plan, not a broken one. */
+const readPlan = (text) => (text.trim() ? parsePlan(text) : emptyPlan())
 
 const SETTINGS = 'settings.json'
 
 /** Draw cables square or curved. Nothing about the plan changes, so there is nothing to undo or save. */
 function drawSquare(on) {
   square = on
-  for (const b of document.querySelectorAll('[data-cables]')) b.setAttribute('aria-pressed', String((b.dataset.cables === 'straight') === on))
+  paintScene()
+  void bw.fs.write(SETTINGS, JSON.stringify({ cables: on ? 'straight' : 'curved' })).catch(() => {})
 }
 
 async function readSettings() {
-  try { drawSquare(JSON.parse(await bw.fs.read(SETTINGS)).cables === 'straight') } catch { /* none yet: cables are curved */ }
+  try { square = JSON.parse(await bw.fs.read(SETTINGS)).cables === 'straight' } catch { /* none yet: cables are curved */ }
 }
 
 const ACTS = {
   new: async () => { if (await settled()) adopt(emptyPlan(), {}) },
+  example: async () => { if (await settled()) adopt(examplePlan(), { name: 'Example cafe' }) },
   open: openFile,
   save: () => save(false),
   saveas: () => save(true),
   undo: () => travel(undoStack, redoStack),
   redo: () => travel(redoStack, undoStack),
   tidy: () => { if (plan.nodes.length) { commit(tidy(plan)); fitView() } },
-  help: () => ask(HELP),
+  help,
   brew: askBrew,
   hint: () => { $('.hint').hidden = true },
   zoomin: () => zoomBy(1.25),
   zoomout: () => zoomBy(0.8),
   fit: fitView,
-  duplicate,
-  delete: removeSelected,
+  duplicate: () => duplicate(sel.id),
+  rename: () => rename(sel.id),
+  delete: () => { if (sel) remove(sel) },
+}
+
+const cableItems = () => [
+  { label: 'Curved Cables', checked: !square, onSelect: () => drawSquare(false) },
+  { label: 'Straight Cables', checked: square, onSelect: () => drawSquare(true) },
+]
+const FLOWS = [['', 'Quiet'], ['down', 'Everyone Downloads'], ['up', 'Everyone Uploads'], ['files', 'Read the NAS'], ['pair', 'Speed Test…']]
+
+let menusFor = ''
+
+/** The menu bar, sent again only when something in it is different. */
+function paintMenus() {
+  const has = plan.nodes.length > 0
+  const what = sel && sel.type
+  const now = [undoStack.length > 0, redoStack.length > 0, has, what, flowMode, square].join()
+  if (now === menusFor) return
+  menusFor = now
+  // Not in the middle of a drag, and never ahead of a name still being typed.
+  const act = (run) => () => { if (!gesture && !carry) { land(); void run() } }
+  const item = (label, run, more) => ({ label, onSelect: act(run), ...more })
+  const line = { separator: true }
+  void bw.setMenus([
+    { title: 'File', items: [
+      item('New', ACTS.new, { shortcut: 'Alt+N' }),
+      item('Open…', ACTS.open, { shortcut: 'Alt+O' }),
+      item('Open the Example Cafe', ACTS.example),
+      line,
+      item('Save', ACTS.save, { shortcut: 'Alt+S' }),
+      item('Save As…', ACTS.saveas, { shortcut: 'Alt+Shift+S' }),
+      line,
+      { label: 'Close', shortcut: 'Alt+W', onSelect: () => { land(); void bw.close() } },
+    ] },
+    { title: 'Edit', items: [
+      item('Undo', ACTS.undo, { shortcut: 'Alt+Z', disabled: !undoStack.length }),
+      item('Redo', ACTS.redo, { shortcut: 'Alt+Shift+Z', disabled: !redoStack.length }),
+      line,
+      item('Rename', ACTS.rename, { shortcut: 'F2', disabled: what !== 'node' }),
+      item('Duplicate', ACTS.duplicate, { shortcut: 'Alt+D', disabled: what !== 'node' }),
+      item(what === 'edge' ? 'Unplug' : 'Delete', ACTS.delete, { shortcut: 'Del', disabled: !what }),
+    ] },
+    { title: 'Add', items: [
+      ...GEAR.map((s) => item(s.name, () => place(s))),
+      line,
+      ...CLIENTS.map((s) => item(s.name, () => place(s))),
+    ] },
+    { title: 'Plan', items: [
+      item('Brew Better Wiring…', ACTS.brew, { shortcut: 'Alt+B' }),
+      item('Tidy Up', ACTS.tidy, { shortcut: 'Alt+T', disabled: !has }),
+    ] },
+    { title: 'Traffic', items: FLOWS.map(([mode, label]) => item(label, () => setFlow(mode), { checked: flowMode === mode })) },
+    { title: 'View', items: [
+      item('Zoom In', ACTS.zoomin, { shortcut: 'Alt+=' }),
+      item('Zoom Out', ACTS.zoomout, { shortcut: 'Alt+-' }),
+      item('Show Everything', ACTS.fit, { shortcut: 'Alt+0' }),
+      line,
+      ...cableItems().map((i) => ({ ...i, onSelect: act(i.onSelect) })),
+    ] },
+    { title: 'Help', items: [item('How It Works', ACTS.help, { shortcut: 'F1' })] },
+  ]).catch(() => {})
 }
 
 document.addEventListener('click', (e) => {
@@ -2866,18 +3038,8 @@ document.addEventListener('click', (e) => {
   if (!b || b.disabled) return
   const d = b.dataset
   if (d.act) void ACTS[d.act]()
-  else if (d.tab) { tab = d.tab; paintPane() }
-  else if (d.cables) {
-    drawSquare(d.cables === 'straight')
-    paintScene()
-    void bw.fs.write(SETTINGS, JSON.stringify({ cables: d.cables })).catch(() => {})
-  } else if (d.flow !== undefined) {
-    flowMode = d.flow
-    pair = { a: null, b: null }
-    runFlow()
-    paintScene()
-    paintFlow()
-  } else if (d.fix) { const t = tips[d.fix]; commit(t.fix); toast(`Now at ${percent(info.score)}%.`) }
+  else if (d.flow !== undefined) setFlow(d.flow)
+  else if (d.fix) { const t = tips[d.fix]; commit(t.fix); toast(`Now at ${percent(info.score)}%.`) }
   else if (d.tip) {
     // Point at what the tip is about, without leaving the list.
     const t = tips[d.tip]
@@ -2894,27 +3056,21 @@ document.addEventListener('click', (e) => {
 })
 
 pane.addEventListener('change', (e) => { if (e.target.dataset.f) changeField(e.target.dataset.f, e.target) })
+pane.addEventListener('input', paintBar)
+pane.addEventListener('focusout', paintBar)
 pane.addEventListener('keydown', (e) => { if (e.key === 'Enter' && e.target.matches('input:not([type="checkbox"])')) e.target.blur() })
 
+/* The keys that are not in the menus, which bind their own. */
 document.addEventListener('keydown', (e) => {
-  if (closeSheet) return
+  if (e.altKey || e.ctrlKey || e.metaKey || $('.b-sheet-scrim')) return
   const key = e.key.toLowerCase()
-  if (e.altKey && !e.ctrlKey && !e.metaKey) {
-    const act = { z: e.shiftKey ? 'redo' : 'undo', s: 'save', o: 'open' }[key]
-    if (!act) return
-    e.preventDefault()
-    // A half-typed name is an edit too: let it land before it is saved or undone.
-    if (document.activeElement && pane.contains(document.activeElement)) document.activeElement.blur()
-    void ACTS[act]()
-    return
-  }
   if (e.target.matches('input, select')) return
   const node = e.target.closest('[data-node]')
   if (key === 'escape') {
     if (gesture) { endGesture(); paintScene() } else select(null)
-  } else if ((key === 'delete' || key === 'backspace') && sel && !gesture) {
+  } else if (key === 'backspace' && sel && !gesture) {
     e.preventDefault()
-    removeSelected()
+    remove(sel)
   } else if (node && (key === 'enter' || key === ' ')) {
     e.preventDefault()
     if (flowMode === 'pair') pickForTest(node.dataset.node)
@@ -2931,7 +3087,9 @@ $('.legend').innerHTML = SPEEDS.map((s) => `<span><i style="background:${COLOURS
 /* --- opening ------------------------------------------------------------------ */
 
 async function start() {
-  const { path: opened } = await bw.ready()
+  ;({ path: opened, root } = await bw.ready())
+  bw.onSave(() => save(false))
+  bw.onDiscard(dropDraft)
   await readSettings()
   const draft = await readDraft(opened)
   if (opened) {
@@ -2939,8 +3097,7 @@ async function start() {
     let text = ''
     try {
       text = (await bw.fs.read(opened)) || ''
-      // An empty file is a new one, not a broken one.
-      const next = text.trim() ? parsePlan(text) : emptyPlan()
+      const next = readPlan(text)
       // Unsaved work on this very file, if the file is still what it was.
       if (draft && draft.dirty && draft.path === opened && draft.base === text) {
         adopt(draft.plan, { text, at: opened, name, clean: false })
@@ -2953,10 +3110,11 @@ async function start() {
     return
   }
   if (draft) {
-    // Only Tracker can hand over a file outside our folder, so a draft of one
-    // comes back as an unsaved copy.
-    const ours = typeof draft.path === 'string' && !draft.path.includes('/')
-    adopt(draft.plan, { text: draft.base || '', at: ours ? draft.path : null, name: typeof draft.name === 'string' ? draft.name : 'Untitled', clean: ours && !draft.dirty })
+    // A file outside our folder is only ours to read while the window it was
+    // picked in is open, so a draft of one comes back as a copy with no file.
+    // It asks to be saved only if it was not: the rest is safe where it was.
+    const ours = typeof draft.path === 'string' && !draft.path.startsWith('/')
+    adopt(draft.plan, { text: draft.base || '', at: ours ? draft.path : null, name: typeof draft.name === 'string' ? draft.name : 'Untitled', clean: !draft.dirty })
     return
   }
   adopt(examplePlan(), { name: 'Example cafe' })

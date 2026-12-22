@@ -1,201 +1,205 @@
 <style>
+  /*
+   * The window is the desktop's own widgets (docs/packages.md). What is styled
+   * here is the layout, and the cafe: the canvas and what is drawn on it keep
+   * colours of their own, a cream one and a dark roast. The drawing names them
+   * with var(), so it follows the theme without being drawn again.
+   */
   :root {
-    --panel: #d8d8d8; --hi: #fff; --lo: #a8a8a8; --edge: #6e6e6e; --dim: #4a4a4a; --focus: #0000e5;
-    --tab: #ffc900; --cream: #f4ecdd; --coffee: #5b3a22;
+    --w-cream: #f4ecdd; --w-dot: #dccfb6; --w-text: #1d140d; --w-soft: #6b563c;
+    --w-card: #ece8e1; --w-card-edge: #75695c; --w-cap: #d6cdbf; --w-ink: #3a4049;
+    --w-cloud: #dcebfa; --w-cloud-edge: #1c6fc9;
+    --w-chip: #ffffff; --w-chip-edge: #8a6d4b; --w-air: #3567bd;
+    --w-jack: #2d3238; --w-halo: #ffffff;
+    --w-note: #fffbe6; --w-note-edge: #b89b3a; --w-drop: #fff7d1; --w-drop-edge: #a87d00;
+    --w-tag: #2f2a25; --w-tag-text: #ffffff; --w-steam: #6d737c;
+    /* A speed's cable and port, what is written on them, and what runs along them. */
+    --w-100: #666e75; --w-1000: #26793a; --w-2500: #0a7486; --w-5000: #1c6fc9;
+    --w-10000: #7048e8; --w-25000: #b8256a; --w-100000: #b04f00;
+    --w-bad: #c02626; --w-on: #ffffff; --w-flow: #ffffff; --w-flow-full: #ffd43b;
   }
-  * { box-sizing: border-box; }
-  body { background: var(--panel); color: #000; overflow: hidden;
-         font: 12px/15px "Segoe UI", "DejaVu Sans", system-ui, sans-serif; user-select: none; -webkit-user-select: none; }
-  button, select, input { font: inherit; color: #000; }
-  button { padding: 3px 9px; background: var(--panel); border: 1px solid var(--edge); border-radius: 3px;
-           box-shadow: inset 1px 1px 0 var(--hi), inset -1px -1px 0 var(--lo); white-space: nowrap; }
-  button:active, button[aria-pressed="true"] { background: #c4c4c4; box-shadow: inset 1px 1px 0 var(--lo), inset -1px -1px 0 var(--hi); }
-  button:disabled { color: #8a8a8a; }
-  button.primary { background: var(--tab); font-weight: 600; box-shadow: inset 1px 1px 0 #ffe88a, inset -1px -1px 0 #c79c00; }
-  button.primary:active { background: #e6b500; }
-  input[type="text"], input:not([type]), select { background: #fff; border: 1px solid var(--edge); border-radius: 0;
-           box-shadow: inset 1px 1px 0 var(--lo); padding: 2px 4px; min-width: 0; }
-  :focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
-  [hidden] { display: none !important; }
+  :root[data-theme="dark"] {
+    --w-cream: #2b2019; --w-dot: #48382c; --w-text: #f3e9dc; --w-soft: #cdb798;
+    --w-card: #51443a; --w-card-edge: #a08d7b; --w-cap: #66564a; --w-ink: #c3c8ce;
+    --w-cloud: #2f4559; --w-cloud-edge: #86b8ee;
+    --w-chip: #33271f; --w-chip-edge: #b89a76; --w-air: #93b9ff;
+    --w-jack: #1b1511; --w-halo: #120b07;
+    --w-note: #54431f; --w-note-edge: #c9a545; --w-drop: #6d5719; --w-drop-edge: #f0c64a;
+    --w-tag: #efe3d1; --w-tag-text: #241a13; --w-steam: #dcdcdc;
+    --w-100: #b3bac1; --w-1000: #62cb77; --w-2500: #3fc6da; --w-5000: #74aefa;
+    --w-10000: #b39bff; --w-25000: #f57db3; --w-100000: #ff9f45;
+    --w-bad: #ff8b7d; --w-on: #17100b; --w-flow: #2b1a10; --w-flow-full: #96200f;
+  }
 
-  .app { display: grid; height: 100%; grid-template: "bar bar bar" auto "gear stage side" minmax(0, 1fr) / 132px minmax(0, 1fr) 268px; }
-  .bar { grid-area: bar; display: flex; flex-wrap: wrap; align-items: center; gap: 4px; padding: 5px 6px; box-shadow: inset 0 -1px 0 var(--lo); }
-  .bar .gap { flex: 1 1 auto; }
-  .choice { display: flex; }
-  .choice button + button { margin-left: -1px; }
-  .bar .sep { width: 1px; height: 18px; background: var(--lo); margin: 0 3px; }
+  .app { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; }
+  .body { flex: 1 1 auto; min-height: 0; display: grid; gap: 6px; padding: 6px;
+          grid-template: "gear stage side" minmax(0, 1fr) / 136px minmax(0, 1fr) 260px; }
 
-  .gear { grid-area: gear; overflow: auto; padding: 4px 6px 10px; box-shadow: inset -1px 0 0 var(--lo); }
-  .gear h2, .side h2 { margin: 8px 0 4px; font-size: 11px; line-height: 14px; font-weight: 700; color: var(--dim); }
-  .item { display: flex; align-items: center; gap: 6px; width: 100%; margin-bottom: 3px; padding: 3px 5px; text-align: left;
-          white-space: normal; line-height: 13px; cursor: grab; touch-action: pan-y; }
+  .gear { grid-area: gear; }
+  .gear h2 { margin: 6px 6px 2px; font-size: var(--fs-plain); line-height: var(--lh-plain); font-weight: 700; }
+  .item { display: flex; align-items: center; gap: 6px; width: 100%; padding: 2px 6px; border: 0; background: none; color: var(--document-text);
+          text-align: left; line-height: 13px; cursor: grab; touch-action: pan-y; }
+  .item:active { background: var(--list-selected); color: var(--list-selected-text); }
+  .item:focus-visible { outline: calc(2 * var(--hairline)) solid var(--navigation); outline-offset: -2px; }
   .item svg { flex: none; width: 24px; height: 24px; pointer-events: none; }
-  .item small { display: block; color: var(--dim); font-size: 10px; line-height: 11px; }
-  .ghost { position: fixed; z-index: 30; pointer-events: none; opacity: .9; transform: translate(-50%, -50%) rotate(-3deg);
-           width: 124px; box-shadow: 2px 4px 10px rgba(0,0,0,.35); }
+  .item small { display: block; color: var(--panel-text-dim); font-size: var(--fs-small); line-height: 11px; }
+  .item:active small { color: inherit; }
+  .ghost { position: fixed; z-index: 30; pointer-events: none; opacity: .9; transform: translate(-50%, -50%);
+           width: 124px; background: var(--document); outline: 1px solid var(--navigation); }
 
-  .stage { grid-area: stage; position: relative; min-width: 0; min-height: 0; overflow: hidden; background: var(--cream); }
+  .stage { grid-area: stage; position: relative; min-width: 0; min-height: 0; overflow: hidden; background: var(--w-cream); color: var(--w-text); }
+  /* The drawing covers the stage's own bevel, so it goes on top. */
+  .rim { position: absolute; inset: 0; pointer-events: none; }
   .stage > svg { position: absolute; inset: 0; width: 100%; height: 100%; touch-action: none; cursor: grab; }
   .stage > svg:focus { outline: none; }
   .stage > svg.panning { cursor: grabbing; }
   .hint { position: absolute; left: 50%; top: 10px; transform: translateX(-50%); z-index: 2; display: flex; gap: 10px; align-items: center;
-          width: max-content; max-width: calc(100% - 24px); padding: 6px 8px 6px 12px; background: #fffbe6; border: 1px solid #b89b3a; border-radius: 4px; box-shadow: 0 2px 6px rgba(0,0,0,.18); }
-  .empty { position: absolute; inset: 0; display: grid; place-content: center; text-align: center; color: #7a6448; font-size: 14px; line-height: 20px; pointer-events: none; }
+          width: max-content; max-width: calc(100% - 24px); padding: 6px 8px 6px 10px; background: var(--w-note); border: 1px solid var(--w-note-edge); }
+  .empty { position: absolute; inset: 0; display: grid; place-content: center; padding: 10px; text-align: center; color: var(--w-soft); font-size: 14px; line-height: 20px; pointer-events: none; }
   .zoom { position: absolute; right: 8px; bottom: 8px; display: flex; gap: 3px; }
-  .zoom button { width: 26px; padding: 3px 0; }
-  .legend { position: absolute; left: 8px; bottom: 8px; display: flex; flex-wrap: wrap; gap: 3px 8px; padding: 3px 7px; font-size: 10px; line-height: 13px;
-            background: rgba(255,255,255,.75); border-radius: 3px; pointer-events: none; }
-  .legend i { display: inline-block; width: 12px; height: 4px; margin-right: 3px; border-radius: 2px; vertical-align: 2px; }
-  .middle { grid-area: stage; display: flex; flex-direction: column; min-height: 0; min-width: 0; }
-  .middle .stage { flex: 1 1 auto; }
-  .flows { flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: 4px; padding: 5px 6px; box-shadow: inset 0 1px 0 var(--lo); }
-  .flows output { flex: 1 1 100%; padding: 1px 4px 0; min-height: 31px; }
-  .flows output b { font-variant-numeric: tabular-nums; }
-  .toast { position: absolute; left: 50%; bottom: 34px; transform: translateX(-50%); padding: 6px 12px; max-width: 90%; background: #2f2a25; color: #fff; border-radius: 4px; pointer-events: none; }
+  .legend { position: absolute; left: 8px; bottom: 8px; max-width: calc(100% - 110px); display: flex; flex-wrap: wrap; gap: 1px 8px; padding: 2px 6px;
+            font-size: var(--fs-small); line-height: 13px; background: var(--w-cream); pointer-events: none; }
+  .legend i, .swatch { display: inline-block; flex: none; width: 12px; height: 4px; margin-right: 3px; vertical-align: 2px; }
+  .toast { position: absolute; left: 50%; bottom: 34px; transform: translateX(-50%); padding: 5px 10px; max-width: 90%; background: var(--w-tag); color: var(--w-tag-text); pointer-events: none; }
 
-  .side { grid-area: side; display: flex; flex-direction: column; min-height: 0; box-shadow: inset 1px 0 0 var(--lo); }
-  .cup { flex: none; display: flex; align-items: center; gap: 10px; padding: 8px 10px; }
+  /* What the traffic comes to. It says why, so it wraps before it is cut off. */
+  .b-statusline.sum { height: auto; min-height: 17px; padding-block: 1px; white-space: normal; }
+  .sum b { color: var(--panel-text); font-variant-numeric: tabular-nums; }
+
+  .side { grid-area: side; display: flex; flex-direction: column; min-height: 0; min-width: 0; }
+  .cup { flex: none; display: flex; align-items: center; gap: 10px; padding: 0 4px 6px; }
   .cup svg { width: 74px; height: 66px; flex: none; }
   .cup strong { display: block; font-size: 22px; line-height: 25px; font-variant-numeric: tabular-nums; }
   .cup .coffee { transition: transform .6s cubic-bezier(.3, 1.2, .5, 1); }
-  .cup .steam { opacity: 0; }
+  .cup .steam { opacity: 0; stroke: var(--w-steam); }
   .cup.hot .steam { animation: steam 2.4s ease-in-out infinite; }
   @keyframes steam { 0%, 100% { opacity: 0; transform: translateY(3px); } 50% { opacity: .8; transform: translateY(-2px); } }
-  .tabs { flex: none; display: flex; gap: 2px; padding: 0 8px; box-shadow: inset 0 -1px 0 var(--lo); }
-  .tabs button { border-bottom: 0; border-radius: 3px 3px 0 0; box-shadow: inset 1px 1px 0 var(--hi); color: var(--dim); }
-  .tabs button[aria-selected="true"] { background: #eee; color: #000; font-weight: 600; }
-  .pane { flex: 1 1 auto; min-height: 0; overflow: auto; padding: 8px; background: #eee; user-select: text; -webkit-user-select: text; }
-  .tip { margin-bottom: 6px; padding: 7px 8px 7px 11px; background: #fff; border: 1px solid #c4c4c4; border-left: 4px solid #7a8ca8; cursor: default; }
-  .tip.warn { border-left-color: #e08a00; }
-  .tip.error { border-left-color: #c92a2a; }
+  .side > .b-button { flex: none; margin: 3px; }
+  .side .b-tabs { padding: 6px 3px; }
+  .pane { flex: 1 1 auto; min-height: 0; padding: 0 3px 3px; }
+  .pane p, .route { user-select: text; -webkit-user-select: text; }
+  .tip { margin-bottom: 6px; padding: 5px 8px 6px; background: var(--document); color: var(--document-text); border-left: 4px solid var(--alert-info); cursor: default; }
+  .tip.warn { border-left-color: var(--alert-warn); }
+  .tip.error { border-left-color: var(--alert-stop); }
+  .tip small { display: block; color: var(--panel-text-dim); font-size: var(--fs-small); line-height: 12px; }
   .tip b { display: block; margin-bottom: 2px; overflow-wrap: anywhere; }
-  .tip p { margin: 0; color: #333; overflow-wrap: anywhere; }
-  .tip button { margin-top: 6px; }
-  .tip:hover { background: #fffdf2; }
-  .done { padding: 18px 10px; text-align: center; color: #444; }
-  .done b { display: block; font-size: 14px; margin-bottom: 4px; color: #000; }
+  .tip p { margin: 0; overflow-wrap: anywhere; }
+  .tip .b-button { margin-top: 6px; }
+  .done { padding: 18px 10px; text-align: center; color: var(--panel-text-dim); }
+  .done b { display: block; margin-bottom: 4px; color: var(--panel-text); }
 
+  .pane .b-box { margin: 12px 0 0; }
   .row { display: flex; align-items: center; gap: 6px; margin-bottom: 5px; }
-  .row > label:first-child, .row > span:first-child { flex: 0 0 64px; color: var(--dim); }
-  .row > input, .row > select { flex: 1 1 0; }
-  .role { display: flex; gap: 6px; margin-bottom: 4px; }
-  .role small { display: block; color: var(--dim); line-height: 13px; }
-  .role input { margin: 1px 0 0; }
-  .ports { display: grid; grid-template-columns: 1fr 1fr; gap: 4px 10px; }
-  .step { display: flex; align-items: center; gap: 4px; }
-  .step button { width: 20px; padding: 0; }
-  .step output { width: 18px; text-align: center; font-variant-numeric: tabular-nums; }
-  .step span { font-weight: 600; }
-  .plugs { list-style: none; margin: 0; padding: 0; }
-  .plugs li { display: flex; align-items: center; gap: 6px; padding: 2px 0; }
+  .row:last-child { margin-bottom: 0; }
+  .row > label:first-child { flex: 0 0 60px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--panel-text-dim); }
+  .row > input, .row > select { flex: 1 1 0; min-width: 0; }
+  /* Two lines of label, which the desktop's own row has no room for. */
+  .b-control-row.role { display: flex; align-items: flex-start; height: auto; margin-bottom: 4px; }
+  .role .b-checkbox-box { margin-top: 1px; }
+  .role small { display: block; color: var(--panel-text-dim); font-size: var(--fs-small); line-height: 12px; }
+  .ports { display: grid; grid-template-columns: repeat(auto-fill, minmax(108px, 1fr)); gap: 4px 8px; }
+  .step { display: flex; align-items: center; gap: 3px; }
+  .step .b-button { min-width: 20px; height: 20px; padding: 0; }
+  .step output { width: 17px; text-align: center; font-variant-numeric: tabular-nums; }
+  .step .swatch { width: 5px; height: 12px; margin: 0 0 0 2px; }
+  .plugs { list-style: none; margin: 0 0 5px; padding: 0; }
+  .plugs li { display: flex; align-items: center; gap: 4px; padding: 1px 0; }
   .plugs li > span { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .plugs button { padding: 0 6px; }
-  .tag { flex: none; min-width: 30px; padding: 0 4px; border-radius: 3px; color: #fff; text-align: center; font-size: 10px; font-weight: 700; }
-  .route { padding: 6px 8px; background: #fff; border: 1px solid #c4c4c4; overflow-wrap: anywhere; }
-  .actions { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 12px; }
+  .plugs .b-button { flex: none; height: 20px; }
+  .tag { flex: none; min-width: 30px; padding: 0 4px; color: var(--w-on); text-align: center; font-size: var(--fs-small); font-weight: 700; font-style: normal; }
+  .route { overflow-wrap: anywhere; }
+  .actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
 
-  .modal { position: fixed; inset: 0; z-index: 40; display: grid; place-items: center; background: rgba(0,0,0,.35); }
-  .sheet { width: min(460px, 92%); max-height: 88%; overflow: auto; padding: 14px; background: var(--panel); border: 1px solid var(--edge);
-           box-shadow: inset 1px 1px 0 #fff, 2px 3px 10px rgba(0,0,0,.4); }
-  .sheet h1 { margin: 0 0 8px; font-size: 14px; line-height: 18px; }
-  .sheet p { margin: 0 0 8px; }
-  .sheet input { width: 100%; margin-bottom: 10px; }
-  .sheet ul.files { list-style: none; margin: 0 0 10px; padding: 0; max-height: 200px; overflow: auto; background: #fff; border: 1px solid var(--edge); }
-  .sheet ul.files button { display: block; width: 100%; text-align: left; border: 0; border-radius: 0; background: #fff; box-shadow: none; }
-  .sheet ul.files button:hover { background: #dfe6f5; }
-  .plan { margin-bottom: 8px; padding: 10px; background: #fff; border: 1px solid #b8b8b8; }
-  .plan header { display: flex; align-items: center; gap: 8px; }
-  .plan header b { flex: 1 1 auto; font-size: 13px; }
-  .plan .from { color: var(--dim); }
-  .plan .to { font-size: 16px; font-weight: 700; }
-  .plan ol { margin: 6px 0 0; padding-left: 20px; max-height: 130px; overflow: auto; }
-  .plan li { margin-bottom: 2px; }
-  .sheet .buttons { display: flex; justify-content: flex-end; gap: 6px; margin-top: 10px; }
+  /* What goes in the sheets. */
+  .moves { min-height: 40px; max-height: 170px; margin: 0; padding: 6px 6px 6px 28px; background: var(--document); color: var(--document-text); }
+  .moves li { margin-bottom: 2px; }
+  .help { outline: none; }
+  .help p { margin: 0 0 8px; }
 
   /* The drawing. */
   svg text { font-family: inherit; pointer-events: none; }
-  .card { fill: #e9e9e9; stroke: #6e6e6e; }
-  .card.cloud { fill: #dcebfa; stroke: #1c6fc9; vector-effect: non-scaling-stroke; }
+  .scene text { fill: var(--w-text); }
+  .card { fill: var(--w-card); stroke: var(--w-card-edge); }
+  .cap { fill: var(--w-cap); }
+  .card.cloud { fill: var(--w-cloud); stroke: var(--w-cloud-edge); vector-effect: non-scaling-stroke; }
   .node { cursor: move; }
   .node:focus { outline: none; }
-  .node:focus-visible .card, .node.sel .card { stroke: var(--focus); stroke-width: 2.5; }
-  .node.flag .card { stroke: #c92a2a; stroke-width: 2.5; }
-  .node.drop .card { fill: #fff7d1; stroke: #b88a00; stroke-width: 2.5; }
+  .node:focus-visible .card, .node.sel .card { stroke: var(--navigation); stroke-width: 2.5; }
+  .node.flag .card { stroke: var(--w-bad); stroke-width: 2.5; }
+  .node.drop .card { fill: var(--w-drop); stroke: var(--w-drop-edge); stroke-width: 2.5; }
   .nname { font-size: 12px; font-weight: 600; }
   .jack { cursor: crosshair; }
-  .jack text { font-size: 8.5px; font-weight: 700; text-anchor: middle; }
+  .jack text { font-size: 8.5px; font-weight: 700; text-anchor: middle; fill: #fff; }
+  .jack.used text { fill: var(--w-on); }
   .chip, .badge { cursor: crosshair; }
-  .chip rect, .badge rect { fill: #fff; stroke: #8a6d4b; }
+  .chip rect, .badge rect { fill: var(--w-chip); stroke: var(--w-chip-edge); }
   .chip text { font-size: 11px; }
   .badge text { font-size: 10px; }
+  .fan { fill: none; stroke: var(--w-air); stroke-width: 1.7; stroke-linecap: round; }
   .wiring .jack.can rect { stroke: #b88a00; stroke-width: 2.5; fill: #fff3b8; }
   .wiring .jack.can text { fill: #000; }
-  .wiring .jack.hover rect, .wiring .chip.hover rect { stroke: var(--focus); stroke-width: 3; }
+  .wiring .jack.hover rect, .wiring .chip.hover rect { stroke: var(--navigation); stroke-width: 3; }
   .wiring .jack.cannot { opacity: .35; }
-  .wiring.air .chip.can rect { fill: #fff3b8; stroke: #b88a00; stroke-width: 2; }
+  .wiring.air .chip.can rect { fill: var(--w-drop); stroke: var(--w-drop-edge); stroke-width: 2; }
   .cable { fill: none; stroke-linecap: round; pointer-events: none; }
   .hit { fill: none; stroke: transparent; stroke-width: 14; cursor: pointer; pointer-events: stroke; }
-  .under { fill: none; stroke: #fff; stroke-linecap: round; opacity: .65; pointer-events: none; }
-  .edge.sel .under { stroke: var(--focus); opacity: 1; }
+  .under { fill: none; stroke: var(--w-halo); stroke-linecap: round; opacity: .65; pointer-events: none; }
+  .edge.sel .under { stroke: var(--navigation); opacity: 1; }
   .edge.idle .cable { opacity: .45; }
   .cable, .under, .flow, .hit, .band { stroke-linejoin: round; }
   .pill { pointer-events: none; }
-  .pill text { font-size: 10px; font-weight: 700; fill: #fff; text-anchor: middle; }
-  .pill.slow rect { stroke: #c92a2a; stroke-width: 2.5; }
-  .flow { fill: none; stroke: #fff; stroke-linecap: round; stroke-dasharray: 2 14; pointer-events: none; animation: flow 1s linear infinite; }
+  .pill text { font-size: 10px; font-weight: 700; fill: var(--w-on); text-anchor: middle; }
+  .pill.slow rect { stroke: var(--w-bad); stroke-width: 2.5; }
+  .flow { fill: none; stroke: var(--w-flow); stroke-linecap: round; stroke-dasharray: 2 14; pointer-events: none; animation: flow 1s linear infinite; }
   .flow.back { animation-direction: reverse; }
-  .flow.full { stroke: #ffd43b; }
+  /* A Wi-Fi link is dots with the canvas between them, so it shows against that. */
+  .edge.air .flow { stroke: var(--w-tag); }
+  /* A full cable runs in longer dashes as well as another colour. */
+  .flow.full { stroke: var(--w-flow-full); stroke-dasharray: 7 9; }
   @keyframes flow { to { stroke-dashoffset: -16; } }
-  .rate rect { fill: #2f2a25; }
-  .rate text { fill: #fff; font-size: 10.5px; font-weight: 600; text-anchor: middle; }
+  .rate rect { fill: var(--w-tag); }
+  .rate text { fill: var(--w-tag-text); font-size: 10.5px; font-weight: 600; text-anchor: middle; }
   .band { fill: none; stroke-width: 5; stroke-linecap: round; pointer-events: none; }
   .bandtag { pointer-events: none; }
-  .bandtag text { font-size: 12px; font-weight: 700; fill: #fff; text-anchor: middle; }
+  .bandtag text { font-size: 12px; font-weight: 700; fill: var(--w-on); text-anchor: middle; }
 
   @media (max-width: 800px) {
-    .app { grid-template-columns: 112px minmax(0, 1fr) 220px; }
+    .body { grid-template-columns: 116px minmax(0, 1fr) 208px; }
+    .cup svg { width: 52px; height: 46px; }
+    .cup { gap: 6px; }
+    .item { gap: 4px; padding: 2px 4px; }
   }
-  @media (max-width: 640px) {
-    .app { grid-template: "bar" auto "gear" auto "stage" minmax(0, 1.3fr) "side" minmax(0, 1fr) / minmax(0, 1fr); }
-    .gear { display: flex; gap: 4px; overflow: auto hidden; padding: 4px; box-shadow: inset 0 -1px 0 var(--lo); }
+  @media (max-width: 560px) {
+    .body { grid-template: "gear" auto "stage" minmax(0, 1.3fr) "side" minmax(0, 1fr) / minmax(0, 1fr); }
+    .gear { display: flex; overflow: auto hidden; }
     .gear h2 { display: none; }
-    .item { width: auto; flex: none; margin: 0; touch-action: pan-x; }
+    .item { width: auto; flex: none; touch-action: pan-x; }
     .item small { display: none; }
-    .cup svg { width: 46px; height: 42px; }
-    .cup { padding: 4px 10px; }
     .legend { display: none; }
   }
   @media (prefers-reduced-motion: reduce) {
-    .flow { animation: none; stroke-dasharray: 2 8; }
+    .flow, .flow.full { animation: none; stroke-dasharray: 2 8; }
     .cup.hot .steam { animation: none; opacity: .6; }
     .cup .coffee { transition: none; }
   }
 </style>
 
 <div class="app">
-  <div class="bar" role="toolbar" aria-label="Plan">
-    <button data-act="new">New</button>
-    <button data-act="open">Open…</button>
-    <button data-act="save">Save</button>
-    <button data-act="saveas">Save As…</button>
-    <span class="sep"></span>
-    <button data-act="undo">Undo</button>
-    <button data-act="redo">Redo</button>
-    <span class="sep"></span>
-    <button data-act="tidy" title="Space everything out">Tidy Up</button>
-    <span class="choice" role="group" aria-label="Cables"><button data-cables="curved" aria-pressed="true" title="Cables hang in curves">Curved</button><button data-cables="straight" aria-pressed="false" title="Cables run level and upright, with square corners">Straight</button></span>
-    <button data-act="help">Help</button>
-    <span class="gap"></span>
-    <button class="primary" data-act="brew">Brew Better Wiring</button>
+  <div class="b-toolbar" role="toolbar" aria-label="Traffic">
+    <button class="b-button b-button--tool" data-flow="" aria-pressed="true">Quiet</button>
+    <button class="b-button b-button--tool" data-flow="down">Everyone Downloads</button>
+    <button class="b-button b-button--tool" data-flow="up">Everyone Uploads</button>
+    <button class="b-button b-button--tool" data-flow="files">Read the NAS</button>
+    <button class="b-button b-button--tool" data-flow="pair">Speed Test…</button>
   </div>
 
-  <div class="gear" aria-label="Things to add"></div>
+  <div class="body">
+    <div class="gear b-list b-scroll bevel-thin-sunken" aria-label="Things to add"></div>
 
-  <div class="middle">
     <div class="stage">
       <svg class="scene" tabindex="-1" aria-label="The network">
         <defs>
-          <pattern id="dots" width="24" height="24" patternUnits="userSpaceOnUse"><circle cx="2" cy="2" r="1.1" fill="#dccfb6"/></pattern>
+          <pattern id="dots" width="24" height="24" patternUnits="userSpaceOnUse"><circle cx="2" cy="2" r="1.1" fill="var(--w-dot)"/></pattern>
         </defs>
         <g class="world">
           <rect x="-20000" y="-20000" width="40000" height="40000" fill="url(#dots)" pointer-events="none"/>
@@ -207,43 +211,34 @@
         </g>
       </svg>
       <div class="empty" hidden>Drag a switch in from the left to start.<br>Then drag cables from port to port.</div>
-      <div class="hint" hidden><span></span><button data-act="hint">Got it</button></div>
-      <div class="zoom">
-        <button data-act="zoomin" aria-label="Zoom in">+</button>
-        <button data-act="zoomout" aria-label="Zoom out">−</button>
-        <button data-act="fit" aria-label="Show everything" title="Show everything">⤢</button>
-      </div>
       <div class="legend" aria-hidden="true"></div>
+      <div class="rim bevel-thin-sunken"></div>
+      <div class="hint" hidden><span></span><button class="b-button" data-act="hint">Got it</button></div>
+      <div class="zoom">
+        <button class="b-button b-button--tool" data-act="zoomin" aria-label="Zoom in">+</button>
+        <button class="b-button b-button--tool" data-act="zoomout" aria-label="Zoom out">−</button>
+        <button class="b-button b-button--tool" data-act="fit" aria-label="Show everything" title="Show everything">⤢</button>
+      </div>
       <div class="toast" role="status" hidden></div>
     </div>
-    <div class="flows" role="toolbar" aria-label="Traffic">
-      <button data-flow="" aria-pressed="true">Quiet</button>
-      <button data-flow="down">Everyone Downloads</button>
-      <button data-flow="up">Everyone Uploads</button>
-      <button data-flow="files">Read the NAS</button>
-      <button data-flow="pair">Speed Test…</button>
-      <output></output>
+
+    <div class="side">
+      <div class="cup">
+        <svg viewBox="0 0 74 66" aria-hidden="true">
+          <defs><clipPath id="mug"><path d="M9 20h42v22a16 16 0 0 1-16 16H25A16 16 0 0 1 9 42z"/></clipPath></defs>
+          <path class="steam" d="M22 15c-4-4 4-6 0-11M36 15c-4-4 4-6 0-11" fill="none" stroke-width="2.4" stroke-linecap="round"/>
+          <path d="M51 25h6a8 8 0 0 1 0 17h-7" fill="none" stroke="var(--w-ink)" stroke-width="4"/>
+          <path d="M9 20h42v22a16 16 0 0 1-16 16H25A16 16 0 0 1 9 42z" fill="#fffaf0"/>
+          <g clip-path="url(#mug)"><g class="coffee"><rect x="5" y="20" width="50" height="44" fill="#5b3a22"/><rect x="5" y="20" width="50" height="3.5" fill="#b98a5e"/></g></g>
+          <path d="M9 20h42v22a16 16 0 0 1-16 16H25A16 16 0 0 1 9 42z" fill="none" stroke="var(--w-ink)" stroke-width="2.4"/>
+          <path d="M3 63h54" stroke="var(--w-ink)" stroke-width="2.4" stroke-linecap="round"/>
+        </svg>
+        <div aria-live="polite"><strong></strong><span></span></div>
+      </div>
+      <button class="b-button b-button--default" data-act="brew">Brew Better Wiring…</button>
+      <div class="pane b-scroll"></div>
     </div>
   </div>
 
-  <div class="side">
-    <div class="cup">
-      <svg viewBox="0 0 74 66" aria-hidden="true">
-        <defs><clipPath id="mug"><path d="M9 20h42v22a16 16 0 0 1-16 16H25A16 16 0 0 1 9 42z"/></clipPath></defs>
-        <path class="steam" d="M22 15c-4-4 4-6 0-11M36 15c-4-4 4-6 0-11" fill="none" stroke="#8a8f98" stroke-width="2.4" stroke-linecap="round"/>
-        <path d="M51 25h6a8 8 0 0 1 0 17h-7" fill="none" stroke="#3a4049" stroke-width="4"/>
-        <path d="M9 20h42v22a16 16 0 0 1-16 16H25A16 16 0 0 1 9 42z" fill="#fffaf0"/>
-        <g clip-path="url(#mug)"><g class="coffee"><rect x="5" y="20" width="50" height="44" fill="#5b3a22"/><rect x="5" y="20" width="50" height="3.5" fill="#b98a5e"/></g></g>
-        <path d="M9 20h42v22a16 16 0 0 1-16 16H25A16 16 0 0 1 9 42z" fill="none" stroke="#3a4049" stroke-width="2.4"/>
-        <path d="M3 63h54" stroke="#3a4049" stroke-width="2.4" stroke-linecap="round"/>
-      </svg>
-      <div aria-live="polite"><strong></strong><span></span></div>
-    </div>
-    <div class="tabs" role="tablist">
-      <button role="tab" data-tab="tips">Tips</button>
-      <button role="tab" data-tab="details">Details</button>
-    </div>
-    <div class="pane"></div>
-  </div>
+  <div class="b-statusline sum" role="status"><output></output></div>
 </div>
-<div class="modal" hidden><div class="sheet" role="dialog" aria-modal="true"></div></div>
