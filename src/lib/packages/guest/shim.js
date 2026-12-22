@@ -12,6 +12,19 @@
   var pending = new Map()
   var listeners = {}
 
+  /*
+   * The policy on this page has no say over WebRTC, which is a way out. This
+   * stops an accident only: a frame inside this one starts with its own.
+   */
+  ;['RTCPeerConnection', 'webkitRTCPeerConnection'].forEach(function (name) {
+    try { delete window[name] } catch (e) { /* not there */ }
+  })
+
+  /* The package has a sheet of its own up, which its menus must wait for. */
+  function modal() {
+    return !!document.querySelector('.b-sheet-scrim')
+  }
+
   window.addEventListener('message', function (e) {
     // Only the page around this frame speaks for the host.
     if (e.source !== parent) return
@@ -53,6 +66,24 @@
     if (!document.hasFocus()) window.focus()
     tell('window.press')
   }, true)
+
+  /*
+   * The browser refuses `focus()` to a frame that has not got the keyboard,
+   * and a starting package has not: the desktop hands it over once the page
+   * has loaded. So the element waits for it, which also keeps a package in a
+   * window behind from taking the keyboard by accident.
+   */
+  var wanted = null
+  var focus = HTMLElement.prototype.focus
+  HTMLElement.prototype.focus = function (options) {
+    wanted = document.hasFocus() ? null : this
+    if (!wanted) focus.call(this, options)
+  }
+  window.addEventListener('focus', function () {
+    var el = wanted
+    wanted = null
+    if (el && el.isConnected) focus.call(el)
+  })
 
   window.addEventListener('keydown', function (e) {
     if (!e.altKey || e.ctrlKey || e.metaKey) return
@@ -107,6 +138,7 @@
   }
 
   listeners.menu = function (m) {
+    if (modal()) return
     for (var i = sets.length - 1; i >= 0; i--) {
       if (sets[i].has(m.item)) return run(sets[i].get(m.item))
     }
@@ -168,7 +200,7 @@
     if (!e.altKey && !/^f\d+$/.test(key) && typing(e.target)) return
     // Even when it is disabled: Alt+S with nothing to save is not the browser's.
     e.preventDefault()
-    if (e.repeat) return
+    if (e.repeat || modal()) return
     var ready = bound.find(function (s) { return !s.item.disabled })
     if (ready) run(ready.item)
   })
@@ -196,6 +228,14 @@
       )
   }
 
+  /* *Don't save*: a package that keeps a draft drops it, or it would be back. */
+  var discard = null
+
+  listeners.discard = function () {
+    var done = function () { tell('window.discarded') }
+    Promise.resolve().then(function () { return discard && discard() }).then(done, done)
+  }
+
   window.bw = {
     ready: function () { return call('ready') },
     setTitle: function (title) { return call('setTitle', { title: title }) },
@@ -209,6 +249,14 @@
     onSave: function (fn) {
       saver = typeof fn === 'function' ? fn : null
       if (dirty) tell('window.dirty', { dirty: true, canSave: !!saver })
+    },
+    onDiscard: function (fn) { discard = typeof fn === 'function' ? fn : null },
+    // The desktop's own file panel. What it resolves to -- { path, name }, or
+    // null -- is the one file the user picked, which bw.fs can then reach.
+    // `types` narrows it to some of the package's own, as for an export.
+    openPanel: function (options) { return call('documents.open', { types: options && options.types }) },
+    savePanel: function (name, options) {
+      return call('documents.save', { name: name, types: options && options.types })
     },
     fs: {
       read: function (path) { return call('fs.read', { path: path }) },

@@ -18,10 +18,11 @@
  *    site, so there is one place to read to know what a package can do.
  */
 
-import { resolvePath } from '@/store/fs'
+import { basename, resolvePath } from '@/store/fs'
+import { hasType } from '@/lib/fileTypes'
 import type { AlertKind } from '@/lib/types'
 import type { Permission } from './types'
-import { readMenuItems, readMenus, type GuestMenu, type GuestMenuItem } from './menus'
+import { plainLine, readMenuItems, readMenus, type GuestMenu, type GuestMenuItem } from './menus'
 import {
   API_METHODS,
   MAX_API_BODY,
@@ -48,6 +49,12 @@ export interface BridgeHost {
   writeFile(path: string, content: string): void | Promise<void>
   listDir(path: string): string[]
   removeFile(path: string): boolean
+  /**
+   * The desktop's file panel, holding only files `refuse` has nothing against.
+   * Rejects when the package is not in a position to ask.
+   */
+  openPanel(types: readonly string[], refuse: (path: string) => string | null): Promise<string | null>
+  savePanel(types: readonly string[], refuse: (path: string) => string | null, name: string): Promise<string | null>
   /** Draw these as the window's menu bar. */
   setMenus(menus: GuestMenu[]): void
   /** Open a menu at a point in the frame. Resolves to the id picked, or null. */
@@ -61,6 +68,8 @@ export interface BridgeHost {
   /** The package heard the close prompt's *Save*. */
   saving(token: unknown): void
   saved(token: unknown, ok: boolean): void
+  /** It has dropped what it kept of the work the user chose not to save. */
+  discarded(): void
   /**
    * Send a request to the package's own service. Absent in the desktop
    * edition, which has no server to send it to -- see `./transport.ts`.
@@ -81,6 +90,13 @@ export interface BridgeContext {
    * the same shape as picking a file from a panel.
    */
   openPath?: string
+  /** The types of file the `documents` permission is for. */
+  documents?: readonly string[]
+  /**
+   * The files the user has picked for this window in a file panel. Added to
+   * here and nowhere else, and gone with the window.
+   */
+  granted?: Set<string>
 }
 
 export interface GuestMessage {
@@ -121,14 +137,36 @@ export function resolveInPackage(pkgId: string, path: unknown): string | null {
 /**
  * A guest path, resolved to somewhere the package is allowed to touch.
  *
- * That is its own folder, plus the one document it was opened on. The document
- * has to be named exactly -- there is no relative route to it -- so a package
+ * That is its own folder, plus the one document it was opened on and any the
+ * user has picked for it in a file panel. A document has to be named exactly -- there is no relative route to it -- so a package
  * cannot go looking for its neighbours in the folder it happens to sit in.
  */
 export function resolveForPackage(ctx: BridgeContext, path: unknown): string | null {
   const inside = resolveInPackage(ctx.pkgId, path)
   if (inside) return inside
   if (ctx.openPath && path === ctx.openPath) return ctx.openPath
+  if (typeof path === 'string' && ctx.granted?.has(path)) return path
+  return null
+}
+
+/**
+ * Why a file may not be handed to a package, or null if it may.
+ *
+ * Asked by the panel, so that the user is told, and again of whatever the
+ * panel came back with, so that it holds whatever the panel does. The types
+ * only ever narrow the choice: nothing here grants a file nobody picked.
+ */
+export function refuseDocument(
+  ctx: BridgeContext,
+  path: string,
+  types: readonly string[] = ctx.documents ?? [],
+): string | null {
+  if (resolvePath('/', path) !== path || !hasType(basename(path), types)) {
+    return `"${basename(path)}" is not a type of file this application can open.`
+  }
+  if (path.startsWith(`${PACKAGES_DIR}/`) && !resolveInPackage(ctx.pkgId, path)) {
+    return `"${basename(path)}" is in another application's folder.`
+  }
   return null
 }
 
@@ -179,10 +217,45 @@ const num = (v: unknown): number => (typeof v === 'number' && Number.isFinite(v)
 export function createBridge(ctx: BridgeContext, host: BridgeHost) {
   const denied = (id: number, error: string): HostReply => ({ id, ok: false, error })
 
+  let choosing = false
+
+  /** One file panel, and the grant that comes of it. */
+  async function choose(
+    wanted: unknown,
+    ask: (types: string[], refuse: (path: string) => string | null) => Promise<string | null>,
+  ) {
+    if (choosing) throw new Error('A file panel is already open.')
+    // Some of the types it was installed with, never one it was not.
+    const types = (ctx.documents ?? []).filter((t) => !Array.isArray(wanted) || wanted.includes(t))
+    if (!types.length) throw new Error('This package was not installed to open files of that type.')
+    choosing = true
+    try {
+      const refuse = (path: string) => refuseDocument(ctx, path, types)
+      const path = await ask(types, refuse)
+      if (path === null) return null
+      const refused = refuse(path)
+      if (refused) throw new Error(refused)
+      ctx.granted?.add(path)
+      return { path, name: basename(path) }
+    } finally {
+      choosing = false
+    }
+  }
+
   return async function handle(message: GuestMessage): Promise<HostReply> {
     const { id, verb } = message
 
-    if (FS_VERBS.has(verb) && !ctx.permissions.includes('fs')) {
+    // A file the user picked, or opened the window on, can be read and
+    // written without `fs`, which is about the package's own folder.
+    const picked =
+      (verb === 'fs.read' || verb === 'fs.write') &&
+      typeof message.path === 'string' &&
+      ctx.permissions.includes('documents') &&
+      (ctx.granted?.has(message.path) || message.path === ctx.openPath)
+    if (verb.startsWith('documents.') && !ctx.permissions.includes('documents')) {
+      return denied(id, 'This package did not ask to open documents.')
+    }
+    if (FS_VERBS.has(verb) && !picked && !ctx.permissions.includes('fs')) {
       return denied(id, 'This package did not ask for filesystem access.')
     }
     if (verb === 'api.request' && !ctx.permissions.includes('backend')) {
@@ -236,6 +309,10 @@ export function createBridge(ctx: BridgeContext, host: BridgeHost) {
           host.saved(message.token, message.ok === true)
           return { id, ok: true }
 
+        case 'window.discarded':
+          host.discarded()
+          return { id, ok: true }
+
         case 'menu.set':
           if (!Array.isArray(message.menus)) return denied(id, 'setMenus needs a list of menus.')
           host.setMenus(readMenus(message.menus))
@@ -259,6 +336,23 @@ export function createBridge(ctx: BridgeContext, host: BridgeHost) {
           return { id, ok: true, value: await host.alert(kind, text.slice(0, 2000), buttons) }
         }
 
+        case 'documents.open':
+          return {
+            id,
+            ok: true,
+            value: await choose(message.types, (types, refuse) => host.openPanel(types, refuse)),
+          }
+
+        case 'documents.save': {
+          // A suggestion for the field, so a name and never a path.
+          const name = (plainLine(message.name, 100) ?? '').replace(/[\/\\]/g, '')
+          return {
+            id,
+            ok: true,
+            value: await choose(message.types, (types, refuse) => host.savePanel(types, refuse, name)),
+          }
+        }
+
         case 'fs.read': {
           const path = resolveForPackage(ctx, message.path)
           if (!path) return denied(id, 'That path is outside the package folder.')
@@ -275,19 +369,20 @@ export function createBridge(ctx: BridgeContext, host: BridgeHost) {
         }
 
         case 'fs.list': {
-          const path = resolveForPackage(ctx, message.path ?? '.')
+          // Its own folder only: one document says nothing of the ones beside it.
+          const path = resolveInPackage(ctx.pkgId, message.path ?? '.')
           if (!path) return denied(id, 'That path is outside the package folder.')
           return { id, ok: true, value: host.listDir(path) }
         }
 
         case 'fs.remove': {
-          const path = resolveForPackage(ctx, message.path)
+          // Neither the document it was opened on nor one the user picked is
+          // the guest's to delete: opening a file in an editor grants editing
+          // it, which is not the same as throwing it away.
+          if (message.path && message.path === ctx.openPath) return denied(id, 'Cannot remove the opened document.')
+          const path = resolveInPackage(ctx.pkgId, message.path)
           if (!path) return denied(id, 'That path is outside the package folder.')
-          // The folder itself is not the guest's to delete, and neither is the
-          // document it was opened on: opening a file in an editor grants
-          // editing it, which is not the same as throwing it away.
           if (path === packageRoot(ctx.pkgId)) return denied(id, 'Cannot remove the package folder.')
-          if (path === ctx.openPath) return denied(id, 'Cannot remove the opened document.')
           return { id, ok: true, value: host.removeFile(path) }
         }
 

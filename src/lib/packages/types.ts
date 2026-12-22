@@ -12,7 +12,7 @@
  */
 
 /** Bumped only for a change that an older BeanWeb could not read. */
-export const FORMAT = 1
+export const FORMAT = 2
 
 /**
  * Cap on the archive as it arrives. `lib/transfer.ts` caps a text import at
@@ -42,13 +42,15 @@ export type PackageKind = 'sandboxed'
  * the install confirmation can name it, which is also the field a future
  * store's review would read.
  */
-export type Permission = 'fs' | 'backend'
+export type Permission = 'fs' | 'documents' | 'backend'
 
-export const PERMISSIONS: readonly Permission[] = ['fs', 'backend']
+export const PERMISSIONS: readonly Permission[] = ['fs', 'documents', 'backend']
 
 /** Human wording for the install confirmation, so a user can weigh the ask. */
 export const PERMISSION_LABELS: Record<Permission, string> = {
   fs: 'Read and write files in its own folder',
+  // Installing names the types: see permissionLines in install.ts.
+  documents: 'Open and save files that you choose',
   backend: "Talk to its own service on your organisation's BeanWeb server, signed in as you",
 }
 
@@ -109,6 +111,8 @@ export interface PackageManifest {
   /** File types this app claims, e.g. ['.bpaint']. Lower case, with the dot. */
   extensions?: string[]
   permissions: Permission[]
+  /** The file types the `documents` permission is for, e.g. ['.bicon', '.svg']. */
+  documents?: string[]
   /** Which editions it runs on; absent means all of them. `['pro']` is "Pro only". */
   editions?: PackageEdition[]
   /** A Pro app's service. Requires `editions` to name `'pro'`. */

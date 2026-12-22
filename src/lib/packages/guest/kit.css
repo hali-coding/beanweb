@@ -1,0 +1,26 @@
+/*
+ * What a package's page gets besides the desktop's own tokens.css and
+ * widgets.css: the page itself, and how a sheet sits over it. Nothing here
+ * restates a widget -- those two files are injected as they are, so a package
+ * cannot drift from the desktop.
+ */
+*, *::before, *::after { box-sizing: border-box; }
+html, body { height: 100%; margin: 0; overflow: hidden; }
+body {
+  display: flex;
+  flex-direction: column;
+  background: var(--panel);
+  color: var(--panel-text);
+  font-family: var(--font-plain);
+  font-size: var(--fs-plain);
+  line-height: var(--lh-plain);
+  -webkit-font-smoothing: antialiased;
+  user-select: none;
+}
+button, input, textarea, select { font: inherit; color: inherit; }
+input, textarea, .selectable { user-select: text; }
+[hidden] { display: none !important; }
+::selection { background: var(--text-selection); color: var(--document-text); }
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration: .01ms !important; transition-duration: .01ms !important; }
+}

@@ -13,6 +13,13 @@
       name="description"
       content="BeanWeb - a BeOS R5 tribute desktop that runs entirely in the browser."
     />
+    <!--
+      Packages run in frames filled in place (`srcdoc`), so nothing here is ever
+      framed from an address. Without this a package could send its own frame to
+      one, taking along whatever it had read: neither its sandbox nor its own
+      policy stops a page from leaving. See apps/SandboxHost.tsx.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="frame-src 'none'" />
     <title>BeanWeb</title>
     <!--
       Stamp the theme before the first paint. React would apply it a frame or

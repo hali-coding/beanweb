@@ -7,6 +7,7 @@ import type {
   BWindowState,
   Rect,
   KeyPromptState,
+  FilePanelLimits,
   SavePanelState,
   ShutdownMode,
   ShutdownState,
@@ -76,9 +77,9 @@ interface DesktopStore {
   dismissAlert: (id: string, index: number) => void
 
   /** Open a save panel; resolves with the chosen path, or null on cancel. */
-  showSavePanel: (title: string, directory: string, name: string) => Promise<string | null>
+  showSavePanel: (title: string, directory: string, name: string, limits?: FilePanelLimits) => Promise<string | null>
   /** Open an open panel; resolves with an existing file's path, or null on cancel. */
-  showOpenPanel: (title: string, directory: string) => Promise<string | null>
+  showOpenPanel: (title: string, directory: string, limits?: FilePanelLimits) => Promise<string | null>
   dismissSavePanel: (id: string, path: string | null) => void
 
   /**
@@ -264,21 +265,21 @@ export const useDesktop = create<DesktopStore>((set, get) => ({
     alert?.resolve(index)
   },
 
-  showSavePanel: (title, directory, name) =>
+  showSavePanel: (title, directory, name, limits) =>
     new Promise<string | null>((resolve) => {
       const id = uid('save')
       set((s) => ({
-        savePanels: [...s.savePanels, { id, mode: 'save', title, directory, name, resolve }],
+        savePanels: [...s.savePanels, { ...limits, id, mode: 'save', title, directory, name, resolve }],
       }))
     }),
 
   // Shares the queue -- and the panel -- with save. Only the confirm rule and
   // the button labels differ, and a file browser is a file browser.
-  showOpenPanel: (title, directory) =>
+  showOpenPanel: (title, directory, limits) =>
     new Promise<string | null>((resolve) => {
       const id = uid('open')
       set((s) => ({
-        savePanels: [...s.savePanels, { id, mode: 'open', title, directory, name: '', resolve }],
+        savePanels: [...s.savePanels, { ...limits, id, mode: 'open', title, directory, name: '', resolve }],
       }))
     }),
 

@@ -19,7 +19,7 @@ npm run build:pro  # the Pro edition       -> dist-pro/
 npm run preview    # serve the production build
 npm run build:pkgs # pack pkgs/* into installable .pkg files
 npm run typecheck  # types only
-npm test           # vitest run  (859 tests)
+npm test           # vitest run  (917 tests)
 npm run test:watch # vitest, watch mode
 ```
 
@@ -719,8 +719,9 @@ protocol inside the jsdom suite.
 - **The guest carries its own CSP** (`default-src 'none'; connect-src 'none'`).
   The sandbox stops a package *reading* BeanWeb's data; the CSP stops it
   *sending* what the `fs` permission lets it read. Isolation without it buys
-  nothing against exfiltration. There is still no CSP on the top-level page —
-  that is nginx config in `deploy/nginx/`, and `index.html`'s pre-paint theme
+  nothing against exfiltration. The top-level page has one directive,
+  `frame-src` (below); the rest of a CSP for it
+  is nginx config in `deploy/nginx/`, and `index.html`'s pre-paint theme
   script would need a nonce first.
 - **Validate by `event.source`, never by origin.** An opaque origin posts
   `origin === "null"`, so every sandboxed frame looks alike and checking it
@@ -743,6 +744,32 @@ protocol inside the jsdom suite.
 - **A package's menus are data, drawn by our `MenuBar`.** `lib/packages/menus.ts`
   caps and strips what arrives. `onSelect` stays in the guest, which binds the
   shortcuts too; the host only ever sends back an id.
+- **Format 2 is a package that wears the desktop's clothes.** `document.ts`
+  injects `tokens.css` and `widgets.css` themselves (`?raw`), then
+  `guest/kit.css` and `guest/kit.js`, which is `bw.ui`. So **`widgets.css` is
+  now also an interface**: renaming a `.b-*` class or a token breaks packages
+  that are not in this repository. Format 1 gets none of it and stays light.
+  Vitest empties stylesheets, `?raw` ones included, unless `css.include` in
+  `vitest.config.ts` says otherwise.
+- **A theme change is posted, never rendered.** Rebuilding `srcDoc` would
+  reload the package and lose its work. `SandboxHost` watches the root's
+  `data-theme` attribute rather than the setting, so frames change under the
+  curtain with everything else.
+- **`documents` grants a file by its being picked, never by its type.**
+  `refuseDocument` in the bridge is asked by the panel and again of the path it
+  returns; the grant is one exact path in a set that lives and dies with the
+  window. The panel opens only for the front, focused window.
+- **`frame-src 'none'` in `index.html` is part of the sandbox.** A frame may
+  always navigate itself, and neither its `sandbox` nor its own CSP stops it
+  taking data along in the URL -- after which the outside page *is* the frame's
+  `contentWindow`, and `event.source` vouches for it. Packages are `srcdoc`,
+  which `frame-src` does not cover.
+- **WebRTC is a hole that is still open.** No policy covers it. The shim deletes
+  the constructor, which stops an accident and not an attacker: a package can
+  put a `srcdoc` frame inside its own and find a fresh one there (confirmed in
+  Chrome). Closing it would take a `script-src` of hashes in place of
+  `'unsafe-inline'`, with shim and entry as one script. Until then, never write
+  that a package *cannot* send what it reads.
 - **`setDirty` puts a close guard on the window, and *Don't save* never asks
   the package.** *Save* does, through `lib/packages/saveRequest.ts`, which
   gives up on silence but not while the user has a panel or an alert open. A

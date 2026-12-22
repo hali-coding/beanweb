@@ -171,6 +171,55 @@ describe('menus', () => {
   })
 })
 
+describe('the theme and the file panel', () => {
+  const v2 = { ...pkg, manifest: { ...pkg.manifest, format: 2, permissions: ['documents' as const], documents: ['.svg'] } }
+  beforeEach(async () => {
+    act(() => usePackages.setState({ installed: [v2] }))
+    await waitFor(() => expect(frame().srcdoc).toContain('data-theme'))
+    frame().focus()
+  })
+
+  it('reach the frame when the desktop repaints', async () => {
+    const before = frame().srcdoc
+    document.documentElement.setAttribute('data-theme', 'dark')
+    await waitFor(() => expect(posted).toContainEqual({ event: 'theme', theme: 'dark' }))
+    // Rebuilding the page would take the work in it along.
+    expect(frame().srcdoc).toBe(before)
+    document.documentElement.setAttribute('data-theme', 'light')
+  })
+
+  it('opens the panel for the window in front, and for nobody else', async () => {
+    const mine = windowOf(PKG)!.id
+    act(() => useDesktop.getState().focusWindow(windowOf('tracker')!.id))
+    const n = await say('documents.open')
+    await waitFor(() => expect(reply(n)).toMatchObject({ ok: false }))
+    expect($('.savepanel')).toBeNull()
+
+    act(() => useDesktop.getState().focusWindow(mine))
+    frame().focus()
+    const m = await say('documents.open')
+    const [panel] = useDesktop.getState().savePanels
+    expect(panel.title).toBe('Bean Paint: open a file')
+    act(() => useDesktop.getState().dismissSavePanel(panel.id, '/boot/home/documents/x.svg'))
+    await waitFor(() => expect(reply(m)).toMatchObject({ value: { name: 'x.svg' } }))
+  })
+
+  it('forgets what was picked when the window closes', async () => {
+    const m = await say('documents.save', { name: 'x.svg' })
+    act(() => useDesktop.getState().dismissSavePanel(useDesktop.getState().savePanels[0].id, '/boot/home/documents/x.svg'))
+    await waitFor(() => expect(reply(m)).toMatchObject({ ok: true }))
+    const w = await say('fs.write', { path: '/boot/home/documents/x.svg', content: 'hi' })
+    await waitFor(() => expect(reply(w)).toMatchObject({ ok: true }))
+
+    act(() => useDesktop.getState().closeWindow(windowOf(PKG)!.id))
+    act(() => void launchApp(PKG))
+    await waitFor(() => expect(frame()).toBeTruthy())
+    frame().contentWindow!.postMessage = ((d: Record<string, any>) => void posted.push(d)) as Window['postMessage']
+    const r = await say('fs.read', { path: '/boot/home/documents/x.svg' })
+    await waitFor(() => expect(reply(r)).toMatchObject({ ok: false }))
+  })
+})
+
 describe('unsaved work', () => {
   const close = () => act(() => void useDesktop.getState().requestClose(windowOf(PKG)!.id))
 
@@ -192,7 +241,19 @@ describe('unsaved work', () => {
     close()
     await waitFor(() => expect(button("Don't save")).toBeTruthy())
     fireEvent.click(button("Don't save"))
-    await waitFor(() => expect(windowOf(PKG)).toBeUndefined())
+    // The package drops its draft first, while its window can still reach it.
+    await waitFor(() => expect(posted.some((m) => m.event === 'discard')).toBe(true))
+    expect(windowOf(PKG)).toBeTruthy()
+    await say('window.discarded')
+    await waitFor(() => expect(windowOf(PKG)).toBeUndefined(), { timeout: 200 })
+  })
+
+  it('goes without its draft being dropped, if the package has hung', async () => {
+    await say('window.dirty', { dirty: true, canSave: true })
+    close()
+    await waitFor(() => expect(button("Don't save")).toBeTruthy())
+    fireEvent.click(button("Don't save"))
+    await waitFor(() => expect(windowOf(PKG)).toBeUndefined(), { timeout: 900 })
   })
 
   it.each([[true, false], [false, true]])('saves through the package: ok %s', async (ok, stays) => {

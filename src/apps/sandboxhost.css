@@ -19,6 +19,8 @@
   min-height: 0;
   background: #fff;
 }
+/* On the desktop's palette, so what shows before its first paint is too. */
+.sandbox-frame--themed { background: var(--panel); }
 /* See wm/dragging.ts: a frame would swallow a drag that crosses it. */
 .b-dragging .sandbox-frame { pointer-events: none; }
 .sandbox--empty {

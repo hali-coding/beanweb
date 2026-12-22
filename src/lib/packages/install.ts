@@ -3,6 +3,7 @@ import { getApp } from '@/apps/registry'
 import { useDesktop } from '@/store/desktop'
 import { getPolicy } from '@/lib/policy'
 import { isPro } from '@/lib/edition'
+import { typeList } from '@/lib/fileTypes'
 import { joinPath, useFs } from '@/store/fs'
 import { deletePayload, usePackages, writePayload } from '@/store/packages'
 import { decodeText, readPackage } from './archive'
@@ -14,6 +15,7 @@ import {
   PackageError,
   type InstalledPackage,
   type PackageContents,
+  type PackageManifest,
   type Permission,
 } from './types'
 
@@ -34,8 +36,12 @@ export const APPS_DIR = '/boot/apps'
 const known = (p: Permission): boolean => p in PERMISSION_LABELS
 
 /** The permission lines shown in the install confirmation, in the manifest's order. */
-export function permissionLines(permissions: readonly Permission[]): string[] {
-  return permissions.filter(known).map((p) => `• ${PERMISSION_LABELS[p]}`)
+export function permissionLines(manifest: Pick<PackageManifest, 'permissions' | 'documents'>): string[] {
+  return manifest.permissions.filter(known).map((p) =>
+    p === 'documents' && manifest.documents?.length
+      ? `• Open and save ${typeList(manifest.documents, 'and')} files that you choose`
+      : `• ${PERMISSION_LABELS[p]}`,
+  )
 }
 
 function problemText(problems: Problem[]): string {
@@ -133,7 +139,7 @@ export async function installPackage(
     manifest.publisher ? `From ${manifest.publisher}.` : '',
     '',
     manifest.permissions.filter(known).length
-      ? `It will be able to:\n${permissionLines(manifest.permissions).join('\n')}`
+      ? `It will be able to:\n${permissionLines(manifest).join('\n')}`
       : 'It has asked for no special access.',
     warnings.length ? `\nNote:\n${problemText(warnings)}` : '',
     existing ? `\nThis replaces the installed version ${existing.manifest.version}.` : '',

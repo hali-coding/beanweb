@@ -41,6 +41,9 @@ export interface AlertState {
 /** Save names a file that need not exist yet; open picks one that does. */
 export type FilePanelMode = 'save' | 'open'
 
+/** What narrows a file panel down, for a caller that may not have any file. */
+export type FilePanelLimits = Pick<SavePanelState, 'types' | 'refuse'>
+
 export interface SavePanelState {
   id: string
   mode: FilePanelMode
@@ -49,6 +52,10 @@ export interface SavePanelState {
   directory: string
   /** Pre-filled file name. Empty in open mode until a row is picked. */
   name: string
+  /** Only these file types are listed, and only these can be picked. */
+  types?: readonly string[]
+  /** Why a path may not be picked, or null if it may. */
+  refuse?: (path: string) => string | null
   /** Resolves with the chosen path, or null if the user cancelled. */
   resolve: (path: string | null) => void
 }

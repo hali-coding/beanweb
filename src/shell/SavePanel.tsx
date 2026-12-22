@@ -3,6 +3,7 @@ import { Button, ScrollView, TextControl } from '@/widgets/controls'
 import { FolderIcon, TextFileIcon } from '@/lib/icons'
 import { dirname, joinPath, useFs } from '@/store/fs'
 import { selectSavePanels, useDesktop } from '@/store/desktop'
+import { hasType, typeList } from '@/lib/fileTypes'
 import type { SavePanelState } from '@/lib/types'
 
 /**
@@ -46,8 +47,10 @@ function SavePanelBody({ panel }: { panel: SavePanelState }) {
 
   const entries = useMemo(() => {
     void nodes
-    return listOf(dir)
-  }, [nodes, listOf, dir])
+    const all = listOf(dir)
+    const { types } = panel
+    return types ? all.filter((n) => n.kind === 'dir' || (n.kind === 'text' && hasType(n.name, types))) : all
+  }, [nodes, listOf, dir, panel])
 
   const atRoot = dir === '/'
   const locked = useFs((s) => !opening && !s.writable(dir))
@@ -72,11 +75,16 @@ function SavePanelBody({ panel }: { panel: SavePanelState }) {
    */
   const confirm = useCallback(
     async (chosen?: string) => {
-      const trimmed = (chosen ?? name).trim()
+      let trimmed = (chosen ?? name).trim()
       if (!trimmed) return
       if (trimmed.includes('/')) {
         await showAlert('stop', verb, 'A file name cannot contain "/".')
         return
+      }
+      const { types } = panel
+      // A new file of the only sort this can save needs no reminding of it.
+      if (!opening && types && !hasType(trimmed, types) && nodes[joinPath(dir, trimmed)]?.kind !== 'dir') {
+        trimmed += types[0]
       }
       const target = joinPath(dir, trimmed)
       const existing = nodes[target]
@@ -96,6 +104,15 @@ function SavePanelBody({ panel }: { panel: SavePanelState }) {
           await showAlert('stop', verb, `"${trimmed}" is not a document.`)
           return
         }
+        if (types && !hasType(trimmed, types)) {
+          await showAlert('stop', verb, `"${trimmed}" is not a ${typeList(types)} file.`)
+          return
+        }
+        const refused = panel.refuse?.(target)
+        if (refused) {
+          await showAlert('stop', verb, refused)
+          return
+        }
         dismiss(panel.id, target)
         return
       }
@@ -106,6 +123,11 @@ function SavePanelBody({ panel }: { panel: SavePanelState }) {
       }
       if (existing?.kind === 'dir') {
         await showAlert('stop', verb, `"${trimmed}" is a folder.\nChoose another name.`)
+        return
+      }
+      const refused = panel.refuse?.(target)
+      if (refused) {
+        await showAlert('stop', verb, refused)
         return
       }
       if (existing) {
@@ -120,7 +142,7 @@ function SavePanelBody({ panel }: { panel: SavePanelState }) {
       }
       dismiss(panel.id, target)
     },
-    [dir, dismiss, enter, locked, name, nodes, opening, panel.id, showAlert, verb],
+    [dir, dismiss, enter, locked, name, nodes, opening, panel, showAlert, verb],
   )
 
   const cancel = useCallback(() => dismiss(panel.id, null), [dismiss, panel.id])
@@ -141,6 +163,8 @@ function SavePanelBody({ panel }: { panel: SavePanelState }) {
   return (
     <div className="b-alert-scrim" onKeyDown={onKeyDown}>
       <div className="savepanel" role="dialog" aria-modal="true" aria-label={panel.title}>
+        {/* A package is asking, so say which: the file goes to it. */}
+        {panel.types ? <p className="savepanel-title">{panel.title}</p> : null}
         <div className="savepanel-nav">
           <Button
             className="savepanel-up"
@@ -158,7 +182,9 @@ function SavePanelBody({ panel }: { panel: SavePanelState }) {
 
         <ScrollView className="savepanel-list">
           {entries.length === 0 ? (
-            <p className="savepanel-empty">This folder is empty.</p>
+            <p className="savepanel-empty">
+              {panel.types ? `No ${typeList(panel.types)} files here.` : 'This folder is empty.'}
+            </p>
           ) : (
             entries.map((node) => (
               <button

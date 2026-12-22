@@ -11,6 +11,11 @@
  */
 
 import { decodeText } from './archive'
+import TOKENS from '@/styles/tokens.css?raw'
+import WIDGETS from '@/styles/widgets.css?raw'
+import type { Theme } from '@/lib/theme'
+import KIT_CSS from './guest/kit.css?raw'
+import KIT from './guest/kit.js?raw'
 import SHIM from './guest/shim.js?raw'
 import type { PackageFiles, PackageManifest } from './types'
 
@@ -50,6 +55,9 @@ const escapeHtml = (s: string): string =>
  */
 const escapeScript = (s: string): string => s.replace(/<\/(script)/gi, '<\\/$1')
 
+/** Whether a package is given the widget kit, and with it the desktop's theme. */
+export const usesKit = (manifest: Pick<PackageManifest, 'format'>): boolean => manifest.format >= 2
+
 /** A plain page for a package whose entry script is missing or unreadable. */
 export function buildErrorDocument(message: string): string {
   return `<!doctype html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${CSP}">
@@ -65,16 +73,30 @@ export function buildErrorDocument(message: string): string {
  * CSP and the shim come first, so a package cannot displace them by shipping a
  * document of its own.
  */
-export function buildDocument(manifest: PackageManifest, files: PackageFiles): string {
+export function buildDocument(
+  manifest: PackageManifest,
+  files: PackageFiles,
+  theme: Theme = 'light',
+): string {
   const entry = files[manifest.entry]
   if (!entry) return buildErrorDocument(`This package has no "${manifest.entry}".`)
 
+  /*
+   * The desktop's own stylesheets, and only for a package that says it is
+   * written for them. An older one has a look of its own that these would half
+   * overwrite -- and in the dark, black text it chose on grey it did not.
+   */
+  const kit = usesKit(manifest)
+  const css = kit
+    ? `${TOKENS}\n${WIDGETS}\n${KIT_CSS}`
+    : 'html,body{margin:0;height:100%}body{font:12px system-ui,sans-serif}'
+
   const head =
-    `<!doctype html><html><head><meta charset="utf-8">` +
+    `<!doctype html><html${kit ? ` data-theme="${theme}"` : ''}><head><meta charset="utf-8">` +
     `<meta http-equiv="Content-Security-Policy" content="${CSP}">` +
     `<title>${escapeHtml(manifest.name)}</title>` +
-    `<style>html,body{margin:0;height:100%}body{font:12px system-ui,sans-serif}</style>` +
-    `<script>${escapeScript(SHIM)}</script></head>`
+    `<style>${css}</style>` +
+    `<script>${escapeScript(SHIM)}${kit ? `\n;${escapeScript(KIT)}` : ''}</script></head>`
 
   /*
    * A package's own markup goes in unsanitised, and that is correct: it is
