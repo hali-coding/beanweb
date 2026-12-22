@@ -337,6 +337,15 @@ export function validatePackage(contents: PackageContents): Problem[] {
       field: 'icon',
     })
   }
+  const page = files['index.html']
+  // A tag at a time, so that no page can make this slow.
+  const tags = page ? new TextDecoder().decode(page).split('<') : []
+  if (tags.some((tag) => /^[a-z][^>]*?\son[a-z]+\s*=/i.test(tag))) {
+    problems.push({
+      severity: 'warning',
+      message: 'index.html has inline event handlers like onclick="…", which do not run.',
+    })
+  }
   return problems
 }
 

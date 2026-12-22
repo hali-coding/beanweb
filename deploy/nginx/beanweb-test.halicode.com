@@ -20,7 +20,22 @@ server {
 	error_log /var/log/nginx/beanweb-test.error.log;
 
 	root /var/www/beanweb-test;
-	include snippets/static-spa.conf;
+	# snippets/static-spa.conf written out, for one header of our own: nginx
+	# drops a server's add_header in a location that has another.
+	index index.html;
+	location /assets/ {
+		add_header Cache-Control "public, max-age=31536000, immutable";
+		try_files $uri =404;
+	}
+	location = /index.html {
+		add_header Cache-Control "no-cache";
+		# Where the page, and every package in it, may connect at all.
+		# lib/packages/connections.ts says why each is there.
+		add_header Connection-Allowlist '(response-origin "https://api.anthropic.com" "https://github.com"); redirects=allow' always;
+	}
+	location / {
+		try_files $uri $uri/ /index.html;
+	}
 
 	# Coffee Shop backend (Docker, compose project beanweb-coffeeshop-test)
 	location /api/coffeeshop {

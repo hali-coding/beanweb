@@ -1,6 +1,7 @@
 import { defineConfig, type Plugin } from 'vite'
 import react from '@vitejs/plugin-react'
 import { fileURLToPath, URL } from 'node:url'
+import { CONNECTION_ALLOWLIST } from './src/lib/packages/connections'
 
 /**
  * The edition is chosen by Vite mode: `vite` / `vite build` make the
@@ -44,7 +45,10 @@ export default defineConfig(({ mode }) => ({
     alias: { '@': fileURLToPath(new URL('./src', import.meta.url)) },
   },
   build: { target: 'es2022', outDir: mode === 'pro' ? 'dist-pro' : 'dist' },
+  // As nginx sends it, so what it blocks is found here first.
+  preview: { headers: { 'Connection-Allowlist': CONNECTION_ALLOWLIST } },
   server: {
+    headers: { 'Connection-Allowlist': CONNECTION_ALLOWLIST },
     // Coffee Shop (src/lib/packages/coffeeshop.ts) fetches this path as
     // same-origin, the way it is once nginx reverse-proxies it in
     // production (deploy/nginx/). In dev there is no nginx, so this

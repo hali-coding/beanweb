@@ -17,6 +17,7 @@ import type { Theme } from '@/lib/theme'
 import KIT_CSS from './guest/kit.css?raw'
 import KIT from './guest/kit.js?raw'
 import SHIM from './guest/shim.js?raw'
+import { sha256 } from './sha256'
 import type { PackageFiles, PackageManifest } from './types'
 
 /**
@@ -28,19 +29,51 @@ import type { PackageFiles, PackageManifest } from './types'
  * have bought nothing. `default-src 'none'` denies by default and the rest is
  * the shortest list that still lets a page draw itself.
  *
- * `'unsafe-inline'` is unavoidable and is not the hole it looks like: the whole
- * program is inline by construction, and the guest is alone on its origin with
- * nothing to steal from it.
+ * Scripts are named by their hashes rather than let in with `'unsafe-inline'`,
+ * and that is what closes WebRTC, which no directive covers. A frame a package
+ * makes inside its own inherits this policy and starts with a constructor of
+ * its own, so *any* script that could run there would be a way out. The only
+ * ones that can are the ones below, and every one of them starts with `GUARD`.
  */
-const CSP = [
+const policy = (scripts: readonly string[]) => [
   "default-src 'none'",
-  "script-src 'unsafe-inline'",
+  `script-src ${scripts.length ? scripts.join(' ') : "'none'"}`,
   "style-src 'unsafe-inline'",
   "img-src data: blob:",
   "font-src data:",
   "connect-src 'none'",
   "form-action 'none'",
 ].join('; ')
+
+/**
+ * What every script of a package starts with, and without a line break, so that
+ * line numbers in an error stay the author's. It stops the script if it did
+ * not work. Never let a script into the policy without it.
+ *
+ * It says `this` and not `window`: a package can replay its own script, hash
+ * and all, as a module in a frame of its own, and a `function window(){}`
+ * further down would there be what `window` meant here. Nothing can redefine
+ * `this`, and in a module it is undefined, so the guard throws.
+ */
+export const GUARD =
+  'delete this.RTCPeerConnection;delete this.webkitRTCPeerConnection;' +
+  "if('RTCPeerConnection'in this||'webkitRTCPeerConnection'in this)throw new Error('WebRTC is not available to a package.');"
+
+/** Script text as the HTML parser will hand it on, which is what is hashed. */
+const asParsed = (s: string) => s.replace(/\r\n?/g, '\n').replace(/\0/g, '\uFFFD')
+
+/**
+ * Whether a script opens with 'use strict', past any comments. One comment at a
+ * time, never as one expression: that takes for ever over a line of slashes.
+ */
+const isStrict = (source: string): boolean => {
+  const skip = /\s+|\/\/.*|\/\*[^]*?\*\//y
+  let at = 0
+  while (skip.test(source)) at = skip.lastIndex
+  return /^(['"])use strict\1/.test(source.slice(at, at + 12))
+}
+
+const hashOf = (text: string) => `'sha256-${btoa(String.fromCharCode(...sha256(text)))}'`
 
 const escapeHtml = (s: string): string =>
   s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
@@ -60,7 +93,7 @@ export const usesKit = (manifest: Pick<PackageManifest, 'format'>): boolean => m
 
 /** A plain page for a package whose entry script is missing or unreadable. */
 export function buildErrorDocument(message: string): string {
-  return `<!doctype html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${CSP}">
+  return `<!doctype html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${policy([])}">
 <style>body{font:12px system-ui,sans-serif;margin:0;padding:16px;color:#333}</style>
 <p>${escapeHtml(message)}</p>`
 }
@@ -91,22 +124,42 @@ export function buildDocument(
     ? `${TOKENS}\n${WIDGETS}\n${KIT_CSS}`
     : 'html,body{margin:0;height:100%}body{font:12px system-ui,sans-serif}'
 
-  const head =
-    `<!doctype html><html${kit ? ` data-theme="${theme}"` : ''}><head><meta charset="utf-8">` +
-    `<meta http-equiv="Content-Security-Policy" content="${CSP}">` +
-    `<title>${escapeHtml(manifest.name)}</title>` +
-    `<style>${css}</style>` +
-    `<script>${escapeScript(SHIM)}${kit ? `\n;${escapeScript(KIT)}` : ''}</script></head>`
+  const hashes: string[] = []
+  const guarded = (source: string) => {
+    // Behind the guard a 'use strict' is only a string, so it is said again.
+    const text = (isStrict(source) ? "'use strict';" : '') + GUARD + asParsed(source)
+    hashes.push(hashOf(text))
+    return text
+  }
+  const shim = guarded(escapeScript(SHIM) + (kit ? `\n;${escapeScript(KIT)}` : ''))
 
   /*
    * A package's own markup goes in unsanitised, and that is correct: it is
-   * alone on an opaque origin with nothing of BeanWeb's to reach, so script it
-   * brings is script it could have written in its entry file anyway. Sanitising
-   * here would only be theatre. What keeps it honest is the frame, not the
-   * markup -- contrast `lib/draw/svg.ts`, where foreign markup is rendered into
-   * *this* page and so must be scrubbed.
+   * alone on an opaque origin with nothing of BeanWeb's to reach. What keeps it
+   * honest is the frame and the policy, not the markup -- contrast
+   * `lib/draw/svg.ts`, where foreign markup is rendered into *this* page and so
+   * must be scrubbed. Its own `<script>` elements are guarded and let in like
+   * the entry; an `onclick="…"` is not, and does not run.
    */
-  const page = files['index.html'] ? decodeText(files['index.html']) : ''
+  let page = files['index.html'] ? decodeText(files['index.html']) : ''
+  if (/<script/i.test(page)) {
+    const parsed = new DOMParser().parseFromString(`<!doctype html><html><head></head><body>${page}`, 'text/html')
+    parsed.querySelectorAll('script').forEach((el) => {
+      // Anything else in a script element is data, or a module, which the guard
+      // would refuse anyway. It is left as it is, and does not run.
+      if (!/^((text|application)\/javascript)?$/i.test((el.getAttribute('type') ?? '').trim())) return
+      el.textContent = guarded(el.textContent ?? '')
+    })
+    page = parsed.body.innerHTML
+  }
+  const main = guarded(escapeScript(decodeText(entry)))
+
+  const head =
+    `<!doctype html><html${kit ? ` data-theme="${theme}"` : ''}><head><meta charset="utf-8">` +
+    `<meta http-equiv="Content-Security-Policy" content="${policy(hashes)}">` +
+    `<title>${escapeHtml(manifest.name)}</title>` +
+    `<style>${css}</style>` +
+    `<script>${shim}</script></head>`
 
   /*
    * `<body>` is written out explicitly and the entry script goes inside it,
@@ -116,5 +169,5 @@ export function buildDocument(
    * in a real browser; jsdom never executes an iframe's scripts, so nothing in
    * the suite could have caught it.
    */
-  return `${head}<body>${page}<script>${escapeScript(decodeText(entry))}</script></body></html>`
+  return `${head}<body>${page}<script>${main}</script></body></html>`
 }

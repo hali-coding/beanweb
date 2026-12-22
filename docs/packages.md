@@ -101,12 +101,24 @@ stays with it. That policy does not stop a frame navigating itself to an
 address with data in it, so BeanWeb's own page adds `frame-src 'none'`, which
 does.
 
-**One way out is still open: WebRTC**, which no policy covers.
-`RTCPeerConnection` is removed before a package runs, but one written to get
-round that can find it again in a frame of its own. So these rules keep an
-honest package honest, and a hostile one could still send out what it was
-allowed to read, though it can read nothing more for it. Give files only to
-packages you trust.
+No policy covers WebRTC, so it is closed another way. The frame's `script-src`
+lists the hash of each script in the package, and each of those starts with a
+line that removes `RTCPeerConnection`. A frame made inside the package's own
+has the same list, so no other script runs there either. What that means for a
+package:
+
+- An inline handler (`onclick="…"`) does not run. Use `addEventListener`.
+- A `<script>` added while running does not run, nor do `eval` and
+  `new Function`. A plain `<script>` in `index.html` does.
+- `<script type="module">` does not run.
+
+**One way out depends on the browser: the name of a host.** A browser may look
+a name up, or connect to it, before it refuses the request, and data can be
+written into the name. BeanWeb is served with a `Connection-Allowlist` header
+that is checked first. Chrome and Edge have it from version 152. In Firefox and
+Safari, or from a server that does not send the header, a hostile package could
+still send out a little at a time of what it was allowed to read. Give files
+only to packages you trust.
 
 The entry script runs at the end of `<body>`, so `document.body` exists.
 

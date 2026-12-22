@@ -47,10 +47,12 @@ export function PackageHelp({ windowId }: AppProps) {
         </p>
         <p className="pkghelp-p">
           The frame also carries <code>default-src 'none'; connect-src 'none'</code>, so it has no
-          network at all — requests are blocked, and it cannot leave this page for another one. One
-          route, WebRTC, is not fully closed: a package written to do harm could use it to send out
-          what you let it read. Open your files only in packages you trust. There is no permission for
-          the network, and there is not going to be one.
+          network at all — requests are blocked, WebRTC is removed, and it cannot leave this page
+          for another one. One route depends on your browser: looking up the name of a host, which a
+          package written to do harm could hide a little of what you let it read in. Chrome and Edge
+          block that when BeanWeb&apos;s server asks them to; Firefox and Safari do not yet. Open your
+          files only in packages you trust. There is no permission for the network, and there is not
+          going to be one.
         </p>
         <p className="pkghelp-p">
           Nor may it open the browser's own dialogs or submit a form: there is no{' '}

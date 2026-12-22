@@ -122,6 +122,14 @@ nginx). The skill's `install-site.sh` does exactly that, with a backup of
 install-site.sh deploy/nginx/beanweb-test.halicode.com
 ```
 
+A site file that changed in the repository has to be installed again the same
+way: no deploy does it. That includes the `Connection-Allowlist` header, which
+closes a way out for packages (`src/lib/packages/connections.ts`). To check it:
+
+```bash
+curl -sI https://beanweb-test.halicode.com/ | grep -i connection-allowlist
+```
+
 Then set Cloudflare's SSL mode to **Full (strict)**.
 
 ### Deploy key and secrets

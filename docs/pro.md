@@ -50,7 +50,9 @@ the address in `PUBLIC_ORIGIN`. So the static site and the API must sit
 behind the same hostname. The proxy needs three locations:
 
 - `/` serves `dist-pro/`, falling back to `index.html` for any path that is
-  not a file.
+  not a file. It should also send the `Connection-Allowlist` header, copied
+  from the example below: it stops a hostile package sending data out in the
+  name of a host, in Chrome and Edge. Everything works without it.
 - `/api/pro/` is proxied to the server's loopback port with
   `client_max_body_size 16m`. A package upload is up to 12 MiB, and nginx's
   default 1 MiB limit makes every install fail.
