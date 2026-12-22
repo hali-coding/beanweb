@@ -172,6 +172,7 @@ function hostWithApi(answer = { status: 200, contentType: 'application/json', bo
     pressed: () => undefined,
     key: () => undefined,
     setDirty: () => undefined,
+    discarded: () => undefined,
     saving: () => undefined,
     saved: () => undefined,
     apiRequest: async (pkgId, request) => {

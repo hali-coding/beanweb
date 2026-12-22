@@ -56,6 +56,7 @@ function fakeHost(): BridgeHost & { calls: string[] } {
     pressed: () => void calls.push('pressed'),
     key: (key, shift) => void calls.push(`key:${key}:${shift}`),
     setDirty: (dirty, canSave) => void calls.push(`dirty:${dirty}:${canSave}`),
+    discarded: () => void calls.push('discarded'),
     saving: (token) => void calls.push(`saving:${token}`),
     saved: (token, ok) => void calls.push(`saved:${token}:${ok}`),
   }

@@ -68,6 +68,8 @@ export interface BridgeHost {
   /** The package heard the close prompt's *Save*. */
   saving(token: unknown): void
   saved(token: unknown, ok: boolean): void
+  /** It has dropped what it kept of the work the user chose not to save. */
+  discarded(): void
   /**
    * Send a request to the package's own service. Absent in the desktop
    * edition, which has no server to send it to -- see `./transport.ts`.
@@ -305,6 +307,10 @@ export function createBridge(ctx: BridgeContext, host: BridgeHost) {
 
         case 'window.saved':
           host.saved(message.token, message.ok === true)
+          return { id, ok: true }
+
+        case 'window.discarded':
+          host.discarded()
           return { id, ok: true }
 
         case 'menu.set':

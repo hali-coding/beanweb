@@ -15,6 +15,7 @@ interface Bw {
   popupMenu(items: Item[], at?: object): Promise<Item | null>
   setDirty(dirty: boolean): Promise<void>
   onSave(fn: () => unknown): void
+  onDiscard(fn: () => unknown): void
   ready(): Promise<unknown>
 }
 
@@ -181,6 +182,18 @@ describe('menus', () => {
     deliver({ id: call.id, ok: true, value: call.items[0].id })
     expect(await pick).toBe(item)
     expect(cut).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('not saving on the way out', () => {
+  it.each([
+    ['nothing to drop', null],
+    ['a draft', async () => undefined],
+    ['a draft it cannot drop', () => { throw new Error('no') }],
+  ])('answers with %s', async (_, fn) => {
+    if (fn) bw.onDiscard(fn)
+    deliver({ event: 'discard' })
+    await vi.waitFor(() => expect(last('window.discarded')).toBeTruthy())
   })
 })
 

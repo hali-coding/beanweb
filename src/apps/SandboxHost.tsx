@@ -22,6 +22,9 @@ import './sandboxhost.css'
 const paintedTheme = (): Theme =>
   document.documentElement.getAttribute(THEME_ATTR) === 'dark' ? 'dark' : 'light'
 
+/** How long a window waits for its package to drop its draft before it goes. */
+const DISCARD_MS = 500
+
 /** A window title without the package's own mark for unsaved work. */
 const plainTitle = (title: string) => title.replace(/^\*\s*|\s*\*$/g, '')
 
@@ -74,6 +77,8 @@ export function SandboxHost({ windowId, args, pkgId }: AppProps & { pkgId: strin
   const work = useRef({ dirty: false, canSave: false, title: '' })
   /** Files the user has picked for this window. Nothing else adds to it. */
   const granted = useRef(new Set<string>())
+  /** Told when the package has dropped its draft, on the way out. */
+  const discarded = useRef<() => void>(() => {})
   /** Where the next file panel opens. */
   const folder = useRef<string | null>(null)
 
@@ -218,8 +223,8 @@ export function SandboxHost({ windowId, args, pkgId }: AppProps & { pkgId: strin
   /*
    * Closing a window with unsaved work in it asks, in the words StyledEdit
    * uses, on every route that closes one. The question is the desktop's own
-   * and *Don't save* never involves the package, so one that has hung cannot
-   * keep its window open or stop Shut Down.
+   * and *Don't save* waits half a second at most for the package to drop its
+   * draft, so one that has hung cannot keep its window open or stop Shut Down.
    */
   useCloseGuard(windowId, async () => {
     const { dirty, canSave, title } = work.current
@@ -229,7 +234,14 @@ export function SandboxHost({ windowId, args, pkgId }: AppProps & { pkgId: strin
     const answer = canSave
       ? await showAlert('warn', manifest.name, text, ['Cancel', "Don't save", 'Save'], 2)
       : await showAlert('warn', manifest.name, `${plainTitle(title || manifest.name)} has unsaved changes. Close it anyway?`, ['Cancel', "Don't save"], 0)
-    if (answer === 1) return true
+    if (answer === 1) {
+      await new Promise<void>((resolve) => {
+        discarded.current = resolve
+        setTimeout(resolve, DISCARD_MS)
+        post({ event: 'discard' })
+      })
+      return true
+    }
     if (answer !== 2) return false
 
     // Its save may want something of the user, which it can only ask for in
@@ -366,6 +378,7 @@ export function SandboxHost({ windowId, args, pkgId }: AppProps & { pkgId: strin
       },
       saving: saves.heard,
       saved: saves.finished,
+      discarded: () => discarded.current(),
       readFile: (path) => {
         if (isDocument(path)) versions.set(path, versionOf(path))
         return useFs.getState().read(path)

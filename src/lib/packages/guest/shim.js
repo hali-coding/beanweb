@@ -228,6 +228,14 @@
       )
   }
 
+  /* *Don't save*: a package that keeps a draft drops it, or it would be back. */
+  var discard = null
+
+  listeners.discard = function () {
+    var done = function () { tell('window.discarded') }
+    Promise.resolve().then(function () { return discard && discard() }).then(done, done)
+  }
+
   window.bw = {
     ready: function () { return call('ready') },
     setTitle: function (title) { return call('setTitle', { title: title }) },
@@ -242,6 +250,7 @@
       saver = typeof fn === 'function' ? fn : null
       if (dirty) tell('window.dirty', { dirty: true, canSave: !!saver })
     },
+    onDiscard: function (fn) { discard = typeof fn === 'function' ? fn : null },
     // The desktop's own file panel. What it resolves to -- { path, name }, or
     // null -- is the one file the user picked, which bw.fs can then reach.
     // `types` narrows it to some of the package's own, as for an export.

@@ -241,7 +241,19 @@ describe('unsaved work', () => {
     close()
     await waitFor(() => expect(button("Don't save")).toBeTruthy())
     fireEvent.click(button("Don't save"))
-    await waitFor(() => expect(windowOf(PKG)).toBeUndefined())
+    // The package drops its draft first, while its window can still reach it.
+    await waitFor(() => expect(posted.some((m) => m.event === 'discard')).toBe(true))
+    expect(windowOf(PKG)).toBeTruthy()
+    await say('window.discarded')
+    await waitFor(() => expect(windowOf(PKG)).toBeUndefined(), { timeout: 200 })
+  })
+
+  it('goes without its draft being dropped, if the package has hung', async () => {
+    await say('window.dirty', { dirty: true, canSave: true })
+    close()
+    await waitFor(() => expect(button("Don't save")).toBeTruthy())
+    fireEvent.click(button("Don't save"))
+    await waitFor(() => expect(windowOf(PKG)).toBeUndefined(), { timeout: 900 })
   })
 
   it.each([[true, false], [false, true]])('saves through the package: ok %s', async (ok, stays) => {

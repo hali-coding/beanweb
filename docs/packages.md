@@ -144,9 +144,9 @@ the switch the bridge checks before it will answer a verb at all.
 
 ### Granted without asking
 
-`ready`, `setTitle`, `close`, `alert`, `setMenus`, `popupMenu`, `setDirty` and
-`onSave` need no permission, and a package that declares none still gets them
-all. None reaches anything of the user's: they report what the host already told
+`ready`, `setTitle`, `close`, `alert`, `setMenus`, `popupMenu`, `setDirty`,
+`onSave` and `onDiscard` need no permission, and a package that declares none
+still gets them all. None reaches anything of the user's: they report what the host already told
 the guest, act on the guest's own window, or draw a menu or a modal the user
 answers themselves.
 
@@ -301,14 +301,16 @@ format 1 should check first.
 
 ```js
 bw.onSave(async () => { … })   // return false, or throw, if it was not saved
+bw.onDiscard(async () => { … }) // *Don't save*: drop any draft kept of it
 await bw.setDirty(true)        // and setDirty(false) once it is saved
 ```
 
 While dirty, the title carries BeanWeb's ` *` (leave your own out) and closing
 the window asks *Cancel / Don't save / Save*, on every route: the close box,
 `Alt+W`, `bw.close()`, Shut Down and uninstalling. *Save* runs the `onSave`
-function; without one it is not offered. *Don't save* never asks the package
-anything. A package that has not answered *Save* after some eight seconds, not
+function; without one it is not offered. *Don't save* runs `bw.onDiscard(fn)`, for
+a package that keeps a draft and must drop it, and waits for it half a second at
+most. A package that has not answered *Save* after some eight seconds, not
 counting time a panel or an alert is up, is reported as not answering and can be
 closed anyway.
 
