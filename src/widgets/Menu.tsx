@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
+import { useDesktop } from '@/store/desktop'
 
 export interface MenuItem {
   label?: string
@@ -21,13 +22,15 @@ interface MenuPanelProps {
   onClose: () => void
   /** Align the panel under the anchor (menu bar) or to its left edge (Deskbar). */
   align?: 'below' | 'left-of'
+  /** What opened it, which answers a press on itself. */
+  opener?: React.RefObject<HTMLElement | null>
 }
 
 /**
  * The dropdown itself. Rendered into document.body so it is never clipped by a
  * window's `overflow: hidden` content box.
  */
-export function MenuPanel({ items, anchor, onClose, align = 'below' }: MenuPanelProps) {
+export function MenuPanel({ items, anchor, onClose, align = 'below', opener }: MenuPanelProps) {
   const ref = useRef<HTMLDivElement>(null)
   const [pos, setPos] = useState<{ left: number; top: number }>({
     left: align === 'below' ? anchor.left : anchor.left,
@@ -53,7 +56,9 @@ export function MenuPanel({ items, anchor, onClose, align = 'below' }: MenuPanel
 
   useEffect(() => {
     const onDown = (e: PointerEvent) => {
-      if (!ref.current?.contains(e.target as Node)) onClose()
+      const at = e.target as Node
+      // Closed here, the menu bar would take the same press as one to open it.
+      if (!ref.current?.contains(at) && !opener?.current?.contains(at)) onClose()
     }
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
@@ -64,11 +69,16 @@ export function MenuPanel({ items, anchor, onClose, align = 'below' }: MenuPanel
     // Capture phase: close before the click can land on whatever is underneath.
     window.addEventListener('pointerdown', onDown, true)
     window.addEventListener('keydown', onKey)
+    // Alt+Tab: a menu belongs to the window that was in front when it opened.
+    const unsubscribe = useDesktop.subscribe((s, before) => {
+      if (s.activeId !== before.activeId) onClose()
+    })
     return () => {
+      unsubscribe()
       window.removeEventListener('pointerdown', onDown, true)
       window.removeEventListener('keydown', onKey)
     }
-  }, [onClose])
+  }, [onClose, opener])
 
   return createPortal(
     <div ref={ref} className="b-menu" style={{ left: pos.left, top: pos.top }} role="menu">
@@ -157,6 +167,13 @@ export function MenuBar({ menus, onClose }: { menus: MenuDef[]; onClose?: () => 
     onClose?.()
   }, [onClose])
 
+  // A package can replace its menus while one is open. With fewer, the open
+  // one closes like any other, and does not come back with the next set.
+  const gone = open !== null && !menus[open]
+  useEffect(() => {
+    if (gone) close()
+  }, [gone, close])
+
   return (
     <div className="b-menubar" ref={barRef} role="menubar">
       {menus.map((menu, i) => (
@@ -180,9 +197,8 @@ export function MenuBar({ menus, onClose }: { menus: MenuDef[]; onClose?: () => 
           {menu.title}
         </button>
       ))}
-      {/* A package can replace its menus while one is open. */}
       {open !== null && anchor && menus[open] ? (
-        <MenuPanel items={menus[open].items} anchor={anchor} onClose={close} />
+        <MenuPanel items={menus[open].items} anchor={anchor} onClose={close} opener={barRef} />
       ) : null}
     </div>
   )

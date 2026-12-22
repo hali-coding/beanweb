@@ -78,11 +78,12 @@
       if (!item || item.separator) return { separator: true }
       var id = 'i' + ++itemSeq
       set.set(id, item)
-      if (keys && item.shortcut) keys.push({ key: parseShortcut(item.shortcut), item: item })
+      var key = item.shortcut ? parseShortcut(item.shortcut) : null
+      if (keys && key) keys.push({ key: key, item: item })
       return {
         id: id,
         label: String(item.label),
-        shortcut: item.shortcut ? String(item.shortcut) : undefined,
+        shortcut: key ? String(item.shortcut) : undefined,
         disabled: !!item.disabled,
         checked: !!item.checked,
       }
@@ -127,11 +128,13 @@
     })
   }
 
-  /* 'Alt+Shift+Z', 'F2', 'Del'. The label is the binding, so it is never a lie. */
+  /* 'Alt+Shift+Z', 'F2', 'Del'. The label is the binding, so it is never a lie:
+   * one with Ctrl or anything else, which are the browser's, is not shown. */
   function parseShortcut(text) {
     var parts = String(text).toLowerCase().split('+')
     var key = parts.pop() || '+'
     var names = { del: 'delete', esc: 'escape', space: ' ', plus: '+', left: 'arrowleft', right: 'arrowright', up: 'arrowup', down: 'arrowdown' }
+    if (parts.some(function (part) { return part && part !== 'alt' && part !== 'shift' })) return null
     return {
       key: names[key] || key,
       alt: parts.indexOf('alt') >= 0,
@@ -157,15 +160,17 @@
   window.addEventListener('keydown', function (e) {
     if (e.defaultPrevented || e.ctrlKey || e.metaKey) return
     var key = letter(e)
-    for (var i = 0; i < shortcuts.length; i++) {
-      var s = shortcuts[i]
-      if (s.key.key !== key || s.key.alt !== e.altKey || s.key.shift !== e.shiftKey) continue
-      // Delete, or a bare letter, belongs to the field being typed in.
-      if (!e.altKey && !/^f\d+$/.test(key) && typing(e.target)) return
-      e.preventDefault()
-      if (!e.repeat) run(s.item)
-      return
-    }
+    var bound = shortcuts.filter(function (s) {
+      return s.key.key === key && s.key.alt === e.altKey && s.key.shift === e.shiftKey
+    })
+    if (!bound.length) return
+    // Delete, or a bare letter, belongs to the field being typed in.
+    if (!e.altKey && !/^f\d+$/.test(key) && typing(e.target)) return
+    // Even when it is disabled: Alt+S with nothing to save is not the browser's.
+    e.preventDefault()
+    if (e.repeat) return
+    var ready = bound.find(function (s) { return !s.item.disabled })
+    if (ready) run(ready.item)
   })
 
   /* --- unsaved work --------------------------------------------------------

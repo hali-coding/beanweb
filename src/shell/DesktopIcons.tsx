@@ -260,7 +260,6 @@ export function DesktopIcons() {
         if (!d.moved) {
           if (Math.abs(dx) + Math.abs(dy) < 4) return
           d.moved = true
-          setDragging(true)
         }
         d.x = Math.max(0, d.baseX + dx)
         d.y = Math.max(0, d.baseY + dy)
@@ -280,6 +279,8 @@ export function DesktopIcons() {
         }
       }
 
+      // From the press: the first move of a quick drag can already be in a frame.
+      setDragging(true)
       window.addEventListener('pointermove', move, { passive: true })
       window.addEventListener('pointerup', up)
       window.addEventListener('pointercancel', up)

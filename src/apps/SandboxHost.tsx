@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 
 import { buildDocument, buildErrorDocument } from '@/lib/packages/document'
 import { createBridge, isGuestMessage, packageRoot, type BridgeHost } from '@/lib/packages/bridge'
@@ -68,32 +68,38 @@ export function SandboxHost({ windowId, args, pkgId }: AppProps & { pkgId: strin
   const work = useRef({ dirty: false, canSave: false, title: '' })
 
   const pkg = usePackages((s) => s.installed.find((p) => p.manifest.id === pkgId))
-  const manifest: PackageManifest | undefined = pkg?.manifest
+  const installed: PackageManifest | undefined = pkg?.manifest
+  /** The version in the frame, which an update may have left behind. */
+  const [running, setRunning] = useState<PackageManifest | null>(null)
+  const manifest = installed && (running ?? installed)
 
   /* Load the payload. Deliberately awaits `packagesReady` first, so "no code
      stored" is never reported while IndexedDB simply has not answered yet. */
   useEffect(() => {
     let cancelled = false
     void (async () => {
-      if (!manifest) return
+      if (!installed) return
       await packagesReady
       const files = await readPayload(pkgId)
       if (cancelled) return
       // Updated under an open window: the frame starts again with the new
-      // version, unless that would throw unsaved work away.
+      // version. One with unsaved work keeps the old, and what the old was
+      // allowed, until it is closed: restarting it at some later save would
+      // be a surprise of its own.
       if (work.current.dirty) return
       setMenus([])
       work.current = { dirty: false, canSave: false, title: '' }
+      setRunning(installed)
       setDoc(
         files
-          ? buildDocument(manifest, files)
+          ? buildDocument(installed, files)
           : buildErrorDocument('This package’s files are missing. Reinstall it to run it again.'),
       )
     })()
     return () => {
       cancelled = true
     }
-  }, [pkgId, manifest])
+  }, [pkgId, installed])
 
   /* The package's own folder, created lazily so a package that never writes
      does not leave an empty directory behind. */
@@ -149,7 +155,8 @@ export function SandboxHost({ windowId, args, pkgId }: AppProps & { pkgId: strin
         !held ||
         held === document.body ||
         held.tagName === 'IFRAME' ||
-        el.closest('.b-window')?.contains(held)
+        // This window's own chrome, or a field left behind in another window.
+        !!held.closest('.b-window')
       if (free && held !== el) el.focus()
     },
     [windowId],
@@ -157,7 +164,7 @@ export function SandboxHost({ windowId, args, pkgId }: AppProps & { pkgId: strin
 
   useEffect(() => {
     if (!active) {
-      if (frame.current && document.activeElement === frame.current) {
+      if (root.current?.contains(document.activeElement)) {
         // By way of this page: `blur()` on a frame alone does not reliably
         // bring the keyboard back out of it.
         root.current?.focus()
@@ -199,7 +206,9 @@ export function SandboxHost({ windowId, args, pkgId }: AppProps & { pkgId: strin
     if (answer === 1) return true
     if (answer !== 2) return false
 
-    // Its save may want a file panel, which it can only ask for in front.
+    // Its save may want something of the user, which it can only ask for in
+    // front, and a window can be closed from behind.
+    useDesktop.getState().focusWindow(windowId)
     claimFocus(true)
     const outcome = await saves.request()
     if (outcome === 'saved') return true
@@ -224,8 +233,10 @@ export function SandboxHost({ windowId, args, pkgId }: AppProps & { pkgId: strin
    * against this frame's own `contentWindow` and anything else is dropped.
    * Replying goes out with `'*'`, which is unavoidable for an opaque origin and
    * costs nothing, because the frame being posted to is one we built.
+   *
+   * A layout effect, so it is listening before the frame can say anything.
    */
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!manifest) return
     const desktop = useDesktop.getState()
 
@@ -335,10 +346,10 @@ export function SandboxHost({ windowId, args, pkgId }: AppProps & { pkgId: strin
   const closePopup = useCallback(() => {
     const open = popupRef.current
     setPopup(null)
-    frame.current?.focus()
+    setTimeout(() => claimFocus(true), 0)
     // MenuPanel closes before it reports the pick; this must lose to that.
     setTimeout(() => open?.resolve(null), 0)
-  }, [])
+  }, [claimFocus])
 
   const menuDefs = useMemo<MenuDef[]>(
     () =>
@@ -352,7 +363,13 @@ export function SandboxHost({ windowId, args, pkgId }: AppProps & { pkgId: strin
     () => (popup ? toItems(popup.items, (id) => popup.resolve(id)) : []),
     [popup],
   )
-  const menuClosed = useCallback(() => frame.current?.focus(), [])
+  // The menu is still on the page while it closes, which `claimFocus` minds.
+  const menuClosed = useCallback(() => void setTimeout(() => claimFocus(true), 0), [claimFocus])
+  // Taken away with one open, the bar is not there to say it closed.
+  const hasMenus = menus.length > 0
+  useEffect(() => {
+    if (!hasMenus && root.current === document.activeElement) menuClosed()
+  }, [hasMenus, menuClosed])
 
   if (!manifest) {
     return <div className="sandbox sandbox--empty">This package is no longer installed.</div>
@@ -362,7 +379,7 @@ export function SandboxHost({ windowId, args, pkgId }: AppProps & { pkgId: strin
     <div className="sandbox" ref={root} tabIndex={-1}>
       {menuDefs.length ? (
         // Esc closes a menu only if this page hears it, not the frame.
-        <div onPointerDown={() => root.current?.focus()}>
+        <div onPointerDownCapture={() => root.current?.focus()}>
           <MenuBar menus={menuDefs} onClose={menuClosed} />
         </div>
       ) : null}

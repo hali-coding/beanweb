@@ -245,7 +245,8 @@ Call `setMenus` again whenever something in them changes; it replaces the lot.
 `clientY`), resolves to the item picked or `null`, and opens only while the
 frame has the keyboard.
 
-**A `shortcut` is bound as well as shown**, so do not handle the key again.
+**A `shortcut` is bound as well as shown**, so do not handle the key again. It
+may use Alt and Shift; one with Ctrl is the browser's and is dropped.
 `Alt+S`, `Alt+Shift+Z`, `F2` and `Del` are the forms. One without `Alt` is left
 to a text field that is being typed in, `F` keys excepted. `Alt+W` and
 `Alt+Tab` are the desktop's: it closes and switches windows with them whatever
