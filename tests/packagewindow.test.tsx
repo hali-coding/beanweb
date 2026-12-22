@@ -70,7 +70,8 @@ describe('being a window', () => {
   })
 
   it('takes a desktop key only from the frame that has the focus', async () => {
-    frame().blur()
+    // Held by something of the desktop's, so the window does not claim it back.
+    $<HTMLButtonElement>('.b-deskbar-logo')!.focus()
     await say('window.key', { key: 'w' })
     expect(windowOf(PKG)).toBeTruthy()
     // Focused but behind: closing "the active window" would close another's.
@@ -117,7 +118,8 @@ describe('menus', () => {
   })
 
   it('open where the package was right-clicked, and only while it has the focus', async () => {
-    frame().blur()
+    // Held by something of the desktop's, so the window does not claim it back.
+    $<HTMLButtonElement>('.b-deskbar-logo')!.focus()
     const refused = await say('menu.popup', { items, x: 1, y: 1 })
     await waitFor(() => expect(reply(refused)).toMatchObject({ ok: true, value: null }))
     expect($('.b-menu')).toBeNull()
