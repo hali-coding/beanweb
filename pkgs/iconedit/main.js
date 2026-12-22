@@ -7,11 +7,14 @@
  * demonstration of that is a file the browser can run as it stands.
  *
  * Everything it touches goes through `window.bw`. It has no access to the
- * desktop's storage, cannot reach the network, and cannot open a native
- * `alert()` or `prompt()` -- an iframe sandboxed with `allow-scripts` alone
- * has no `allow-modals`, which is why the name prompt and the file list below
- * are drawn by hand and confirmations go through `bw.alert`.
+ * desktop's storage and cannot reach the network. What makes it look like part
+ * of the desktop is the desktop's: the menu bar and the file panels are drawn
+ * outside this frame (`bw.setMenus`, `bw.openPanel`), and everything inside it
+ * is `bw.ui` and the stylesheet that comes with it. The only styles below are
+ * where things go.
  */
+
+const { ui } = bw
 
 const SIZE_DEFAULT = 32
 const TRANSPARENT = 255
@@ -30,7 +33,8 @@ const PALETTE = [
 ]
 
 const DIGITS = '0123456789abcdef'
-const TOOLS = ['pencil', 'eraser', 'fill', 'pick']
+const TOOLS = { pencil: 'Pencil', eraser: 'Eraser', fill: 'Fill', pick: 'Pick' }
+const SIZES = [16, 32]
 
 /* --- the document ------------------------------------------------------- */
 
@@ -39,22 +43,42 @@ const doc = {
   pixels: new Uint8Array(SIZE_DEFAULT * SIZE_DEFAULT).fill(TRANSPARENT),
   path: null,
   name: 'Untitled.bicon',
-  dirty: false,
 }
 
 let tool = 'pencil'
 let colour = 0
 let undo = []
+let redo = []
+/** What is on the disk. Compared with, so undoing back to it is not a change. */
+let saved = ''
 
 const clone = () => ({ size: doc.size, pixels: doc.pixels.slice() })
+const isDirty = () => serialise() !== saved
 
 function pushUndo() {
   undo.push(clone())
   if (undo.length > UNDO_DEPTH) undo.shift()
+  redo = []
 }
 
-function markDirty(value) {
-  doc.dirty = value
+/** Swap the picture for the last one on `from`, leaving this one on `to`. */
+function stepBack(from, to) {
+  const other = from.pop()
+  if (!other) return
+  to.push(clone())
+  doc.size = other.size
+  doc.pixels = other.pixels
+  layout()
+  changed()
+}
+
+let told = null
+
+/** After every edit: the title's mark, the menus and the status line. */
+function changed() {
+  const dirty = isDirty()
+  if (dirty !== told) void bw.setDirty((told = dirty))
+  paintMenus()
   paintStatus()
 }
 
@@ -114,100 +138,95 @@ function toSvg() {
   return parts.join('\n') + '\n'
 }
 
-/* --- chrome ------------------------------------------------------------- */
-
-document.body.innerHTML = `
-<div class="ie">
-  <div class="ie-bar">
-    <button data-act="new">New</button>
-    <button data-act="open">Open…</button>
-    <button data-act="save">Save</button>
-    <button data-act="saveas">Save As…</button>
-    <button data-act="svg">Export SVG</button>
-    <span class="ie-gap"></span>
-    <button data-act="undo">Undo</button>
-    <select data-act="size"><option value="16">16×16</option><option value="32" selected>32×32</option></select>
-  </div>
-  <div class="ie-main">
-    <div class="ie-tools">
-      ${TOOLS.map((t) => `<button data-tool="${t}">${t}</button>`).join('')}
-    </div>
-    <div class="ie-stage"><canvas class="ie-canvas"></canvas></div>
-    <div class="ie-side">
-      <div class="ie-palette">
-        <button class="ie-swatch" data-colour="t" title="transparent"></button>
-        ${PALETTE.map((c, i) => `<button class="ie-swatch" data-colour="${i}" style="background:${c}" title="${c}"></button>`).join('')}
-      </div>
-      <div class="ie-previews">
-        <canvas class="ie-preview" width="32" height="32"></canvas>
-        <canvas class="ie-preview ie-preview--small" width="16" height="16"></canvas>
-      </div>
-    </div>
-  </div>
-  <div class="ie-status"></div>
-</div>
-<div class="ie-modal" hidden><div class="ie-sheet"></div></div>`
+/* --- the window ----------------------------------------------------------- */
 
 const style = document.createElement('style')
 style.textContent = `
-* { box-sizing: border-box; }
-body { margin: 0; height: 100%; background: #d8d8d8; color: #000;
-       font: 12px/15px "Segoe UI", system-ui, sans-serif; user-select: none; }
-.ie { display: flex; flex-direction: column; height: 100%; }
-.ie-bar { display: flex; align-items: center; gap: 4px; padding: 6px;
-          background: #d8d8d8; box-shadow: inset 0 -1px 0 #a8a8a8; }
-.ie-gap { flex: 1 1 auto; }
-button, select { font: inherit; padding: 2px 8px; background: #d8d8d8; color: #000;
-  border: 1px solid #6e6e6e; border-radius: 3px;
-  box-shadow: inset 1px 1px 0 #fff, inset -1px -1px 0 #a8a8a8; }
-button:active { box-shadow: inset 1px 1px 0 #a8a8a8, inset -1px -1px 0 #fff; }
-button[aria-pressed="true"] { background: #c0c0c0;
-  box-shadow: inset 1px 1px 0 #a8a8a8, inset -1px -1px 0 #fff; }
-button:disabled { color: #8a8a8a; }
 .ie-main { flex: 1 1 auto; min-height: 0; display: flex; gap: 8px; padding: 8px; }
-.ie-tools { display: flex; flex-direction: column; gap: 4px; }
-.ie-tools button { text-transform: capitalize; }
-.ie-stage { flex: 1 1 auto; min-width: 0; display: flex; align-items: center;
-            justify-content: center; background: #b0b0b0;
-            box-shadow: inset 1px 1px 0 #a8a8a8, inset -1px -1px 0 #fff; }
+.ie-tools { flex: none; display: flex; flex-direction: column; gap: 4px; }
+.ie-stage { flex: 1 1 auto; min-width: 0; display: flex; align-items: center; justify-content: center;
+            background: var(--panel-darken-2); }
 .ie-canvas { image-rendering: pixelated; cursor: crosshair; touch-action: none; }
-.ie-side { width: 104px; flex: none; display: flex; flex-direction: column; gap: 8px; }
-.ie-palette { display: grid; grid-template-columns: repeat(4, 1fr); gap: 3px; }
-.ie-swatch { height: 22px; padding: 0; border: 1px solid #6e6e6e; box-shadow: none; }
+.ie-side { flex: none; width: 104px; display: flex; flex-direction: column; gap: 10px; }
+.ie-palette { display: grid; grid-template-columns: repeat(4, 1fr); gap: 4px; }
+.ie-swatch { height: 22px; padding: 0; border: none; box-shadow: inset 0 0 0 1px var(--panel-darken-3); }
 .ie-swatch[data-colour="t"] {
-  background-image: linear-gradient(45deg,#bbb 25%,transparent 25%,transparent 75%,#bbb 75%),
-                    linear-gradient(45deg,#bbb 25%,#fff 25%,#fff 75%,#bbb 75%);
-  background-size: 8px 8px; background-position: 0 0, 4px 4px; }
-.ie-swatch[aria-pressed="true"] { outline: 2px solid #0000e5; outline-offset: 1px; }
+  background: repeating-conic-gradient(#bbb 0 25%, #fff 0 50%) 0 0 / 8px 8px; }
+.ie-swatch[aria-pressed="true"], .ie-swatch:focus-visible { outline: 2px solid var(--navigation); outline-offset: 1px; }
 .ie-previews { display: flex; align-items: flex-end; gap: 8px; }
-.ie-preview { image-rendering: pixelated; width: 32px; height: 32px; background: #fff;
-              border: 1px solid #a8a8a8; }
-.ie-preview--small { width: 16px; height: 16px; }
-.ie-status { flex: none; padding: 4px 8px; background: #d8d8d8;
-             box-shadow: inset 0 1px 0 #a8a8a8; color: #4a4a4a;
-             font-family: Consolas, "DejaVu Sans Mono", monospace; }
-.ie-modal { position: fixed; inset: 0; background: rgba(0,0,0,.3);
-            display: flex; align-items: center; justify-content: center; }
-.ie-modal[hidden] { display: none; }
-.ie-sheet { min-width: 260px; max-width: 90%; max-height: 80%; overflow: auto;
-            padding: 12px; background: #d8d8d8; border: 1px solid #6e6e6e;
-            box-shadow: inset 1px 1px 0 #fff, 2px 2px 6px rgba(0,0,0,.3); }
-.ie-sheet h2 { margin: 0 0 8px; font-size: 12px; }
-.ie-sheet input { width: 100%; font: inherit; padding: 3px 5px; margin-bottom: 10px;
-  border: 1px solid #6e6e6e; box-shadow: inset 1px 1px 0 #a8a8a8; background: #fff; }
-.ie-sheet ul { list-style: none; margin: 0 0 10px; padding: 0; background: #fff;
-               border: 1px solid #6e6e6e; max-height: 180px; overflow: auto; }
-.ie-sheet li { padding: 3px 6px; cursor: default; }
-.ie-sheet li[aria-selected="true"] { background: #aab8d6; }
-.ie-sheet-buttons { display: flex; justify-content: flex-end; gap: 6px; }`
-document.head.appendChild(style)
+.ie-preview { padding: 3px; box-sizing: content-box; background: var(--document); image-rendering: pixelated; }`
+document.head.append(style)
 
-const $ = (sel) => document.querySelector(sel)
-const canvas = $('.ie-canvas')
+const swatch = (value, name, background) =>
+  ui.el('button', {
+    type: 'button', class: 'ie-swatch', title: name, 'aria-label': name,
+    data: { colour: value }, style: background ? { background } : {}, onClick: () => selectColour(value),
+  })
+
+const canvas = ui.el('canvas', { class: 'ie-canvas', 'aria-label': 'Icon' })
+const stage = ui.el('div', { class: 'ie-stage bevel-thin-sunken' }, canvas)
+const status = ui.statusLine()
+const previews = SIZES.slice().reverse().map((px) => {
+  const el = ui.el('canvas', { class: 'ie-preview bevel-thin-sunken', title: `${px}×${px}` })
+  el.width = el.height = px
+  return el
+})
+
+document.body.append(
+  ui.el('div', { class: 'ie-main' },
+    ui.el('div', { class: 'ie-tools' },
+      Object.entries(TOOLS).map(([id, name]) =>
+        ui.button(name, () => selectTool(id), { pressed: id === tool, data: { tool: id } }))),
+    stage,
+    ui.el('div', { class: 'ie-side' },
+      ui.el('div', { class: 'ie-palette' }, swatch('t', 'Transparent'), PALETTE.map((c, i) => swatch(i, c, c))),
+      ui.el('div', { class: 'ie-previews' }, previews))),
+  status,
+)
+
 const ctx = canvas.getContext('2d')
-const stage = $('.ie-stage')
-const modal = $('.ie-modal')
-const sheet = $('.ie-sheet')
+
+let shown = ''
+
+/** Sent to the desktop only when something in them is different. */
+function paintMenus() {
+  const dirty = isDirty()
+  const state = [dirty, undo.length > 0, redo.length > 0, doc.size, tool].join()
+  if (state === shown) return
+  shown = state
+  void bw.setMenus([
+    {
+      title: 'File',
+      items: [
+        { label: 'New', shortcut: 'Alt+N', onSelect: actNew },
+        { label: 'Open…', shortcut: 'Alt+O', onSelect: actOpen },
+        { separator: true },
+        { label: 'Save', shortcut: 'Alt+S', disabled: !dirty && !!doc.path, onSelect: actSave },
+        { label: 'Save as…', shortcut: 'Alt+Shift+S', onSelect: actSaveAs },
+        { label: 'Export SVG…', shortcut: 'Alt+E', onSelect: actExportSvg },
+        { separator: true },
+        { label: 'Close', shortcut: 'Alt+W', onSelect: () => bw.close() },
+      ],
+    },
+    {
+      title: 'Edit',
+      items: [
+        { label: 'Undo', shortcut: 'Alt+Z', disabled: !undo.length, onSelect: () => stepBack(undo, redo) },
+        { label: 'Redo', shortcut: 'Alt+Shift+Z', disabled: !redo.length, onSelect: () => stepBack(redo, undo) },
+      ],
+    },
+    {
+      title: 'Icon',
+      items: SIZES.map((px) => ({ label: `${px} × ${px}`, checked: doc.size === px, onSelect: () => resize(px) })),
+    },
+    {
+      title: 'Tool',
+      items: Object.entries(TOOLS).map(([id, name], i) => ({
+        label: name, shortcut: `Alt+${i + 1}`, checked: tool === id, onSelect: () => selectTool(id),
+      })),
+    },
+  ])
+}
 
 /* --- painting ------------------------------------------------------------ */
 
@@ -262,7 +281,7 @@ function paint() {
 }
 
 function paintPreviews() {
-  for (const el of document.querySelectorAll('.ie-preview')) {
+  for (const el of previews) {
     const c = el.getContext('2d')
     c.clearRect(0, 0, el.width, el.height)
     const s = el.width / doc.size
@@ -278,20 +297,14 @@ function paintPreviews() {
 }
 
 function paintStatus() {
-  $('.ie-status').textContent =
-    `${doc.dirty ? '*' : ''}${doc.name}  ·  ${doc.size}×${doc.size}  ·  ${tool}` +
-    `  ·  ${colour === 't' ? 'transparent' : PALETTE[colour]}`
+  status.set(
+    doc.path || 'Not saved yet',
+    ui.spacer(),
+    `${doc.size}×${doc.size}  ·  ${TOOLS[tool]}  ·  ${colour === 't' ? 'transparent' : PALETTE[colour]}`,
+  )
 }
 
 /* --- editing -------------------------------------------------------------- */
-
-function setPixel(x, y, value) {
-  if (x < 0 || y < 0 || x >= doc.size || y >= doc.size) return false
-  const at = y * doc.size + x
-  if (doc.pixels[at] === value) return false
-  doc.pixels[at] = value
-  return true
-}
 
 /** Flood fill with an explicit stack -- the recursive one overflows on 32×32. */
 function flood(x, y, value) {
@@ -308,26 +321,25 @@ function flood(x, y, value) {
   }
 }
 
+/** Whether this stroke has its undo step yet: one that changes nothing has none. */
+let stroke = false
+
 function apply(x, y, first) {
+  if (first) stroke = false
+  if (x < 0 || y < 0 || x >= doc.size || y >= doc.size) return
+  const there = doc.pixels[y * doc.size + x]
   if (tool === 'pick') {
-    const v = doc.pixels[y * doc.size + x]
-    selectColour(v === TRANSPARENT ? 't' : v)
-    return
-  }
-  if (tool === 'fill') {
-    if (!first) return
-    pushUndo()
-    flood(x, y, colour === 't' ? TRANSPARENT : colour)
-    markDirty(true)
-    paint()
+    selectColour(there === TRANSPARENT ? 't' : there)
     return
   }
   const value = tool === 'eraser' || colour === 't' ? TRANSPARENT : colour
-  if (first) pushUndo()
-  if (setPixel(x, y, value)) {
-    markDirty(true)
-    paint()
-  }
+  if (there === value || (tool === 'fill' && !first)) return
+  if (!stroke) pushUndo()
+  stroke = true
+  if (tool === 'fill') flood(x, y, value)
+  else doc.pixels[y * doc.size + x] = value
+  paint()
+  changed()
 }
 
 let drawing = false
@@ -341,6 +353,7 @@ function cellAt(event) {
 }
 
 canvas.addEventListener('pointerdown', (e) => {
+  if (e.button !== 0) return
   drawing = true
   canvas.setPointerCapture(e.pointerId)
   const [x, y] = cellAt(e)
@@ -351,8 +364,13 @@ canvas.addEventListener('pointermove', (e) => {
   const [x, y] = cellAt(e)
   apply(x, y, false)
 })
-canvas.addEventListener('pointerup', () => {
-  drawing = false
+for (const end of ['pointerup', 'pointercancel']) canvas.addEventListener(end, () => { drawing = false })
+// A right-click takes the colour under it, without changing tool.
+canvas.addEventListener('contextmenu', (e) => {
+  e.preventDefault()
+  const [x, y] = cellAt(e)
+  const v = doc.pixels[y * doc.size + x]
+  if (v !== undefined) selectColour(v === TRANSPARENT ? 't' : v)
 })
 
 /* --- controls ------------------------------------------------------------ */
@@ -362,6 +380,7 @@ function selectTool(next) {
   for (const b of document.querySelectorAll('[data-tool]')) {
     b.setAttribute('aria-pressed', String(b.dataset.tool === next))
   }
+  paintMenus()
   paintStatus()
 }
 
@@ -373,15 +392,7 @@ function selectColour(next) {
   paintStatus()
 }
 
-for (const b of document.querySelectorAll('[data-tool]')) {
-  b.addEventListener('click', () => selectTool(b.dataset.tool))
-}
-for (const b of document.querySelectorAll('[data-colour]')) {
-  b.addEventListener('click', () => selectColour(b.dataset.colour))
-}
-
-$('[data-act="size"]').addEventListener('change', (e) => {
-  const size = Number(e.target.value)
+function resize(size) {
   if (size === doc.size) return
   pushUndo()
   // Resizing keeps the top-left corner rather than scaling: an icon is drawn
@@ -393,188 +404,114 @@ $('[data-act="size"]').addEventListener('change', (e) => {
   }
   doc.size = size
   doc.pixels = next
-  markDirty(true)
   layout()
-})
+  changed()
+}
 
-/* --- the modal sheets ----------------------------------------------------
- * A sandboxed frame has no `allow-modals`, so `prompt()` and `confirm()` are
- * blocked outright. Anything that needs an answer is drawn here, and anything
- * that needs the *desktop's* attention goes through `bw.alert`.
+/* --- files ----------------------------------------------------------------
+ * The panel is the desktop's, and picking a file in it is what lets this
+ * package reach that file -- until the window closes. `openPanel` and
+ * `savePanel` resolve to `{ path, name }`, or null when cancelled.
  */
 
-function sheetPrompt(title, value) {
-  return new Promise((resolve) => {
-    sheet.innerHTML = `<h2></h2><input type="text"><div class="ie-sheet-buttons">
-      <button data-x="cancel">Cancel</button><button data-x="ok">OK</button></div>`
-    sheet.querySelector('h2').textContent = title
-    const input = sheet.querySelector('input')
-    input.value = value
-    modal.hidden = false
-    input.focus()
-    input.select()
+const ICONS = { types: ['.bicon'] }
+const stem = () => doc.name.replace(/\.bicon$/i, '') || 'icon'
 
-    const done = (result) => {
-      modal.hidden = true
-      resolve(result)
-    }
-    sheet.querySelector('[data-x="ok"]').onclick = () => done(input.value.trim() || null)
-    sheet.querySelector('[data-x="cancel"]').onclick = () => done(null)
-    input.onkeydown = (e) => {
-      if (e.key === 'Enter') done(input.value.trim() || null)
-      if (e.key === 'Escape') done(null)
-    }
-  })
+/** Before anything that throws the picture away. False if it must not be. */
+async function confirmDiscard(what) {
+  if (!isDirty()) return true
+  const answer = await bw.alert(`Save changes to "${doc.name}" before ${what}?`, 'warn', ['Cancel', "Don't save", 'Save'])
+  return answer === 1 || (answer === 2 && (await actSave()))
 }
 
-function sheetPick(title, names) {
-  return new Promise((resolve) => {
-    sheet.innerHTML = `<h2></h2><ul></ul><div class="ie-sheet-buttons">
-      <button data-x="cancel">Cancel</button><button data-x="ok">Open</button></div>`
-    sheet.querySelector('h2').textContent = title
-    const list = sheet.querySelector('ul')
-    let chosen = names[0] ?? null
-
-    for (const name of names) {
-      const li = document.createElement('li')
-      li.textContent = name
-      li.setAttribute('aria-selected', String(name === chosen))
-      li.onclick = () => {
-        chosen = name
-        for (const other of list.children) {
-          other.setAttribute('aria-selected', String(other === li))
-        }
-      }
-      li.ondblclick = () => done(name)
-      list.appendChild(li)
-    }
-
-    modal.hidden = false
-    const done = (result) => {
-      modal.hidden = true
-      resolve(result)
-    }
-    sheet.querySelector('[data-x="ok"]').onclick = () => done(chosen)
-    sheet.querySelector('[data-x="cancel"]').onclick = () => done(null)
-  })
-}
-
-/* --- files ---------------------------------------------------------------- */
-
-/** Ask before throwing away unsaved work. `bw.alert` resolves a button index. */
-async function confirmDiscard() {
-  if (!doc.dirty) return true
-  const answer = await bw.alert(`Discard the changes to ${doc.name}?`, 'warn', ['Cancel', 'Discard'])
-  return answer === 1
+/** The window now shows this picture, and it is what is on the disk. */
+function adopt(picture, path, name) {
+  doc.size = picture.size
+  doc.pixels = picture.pixels
+  doc.path = path
+  doc.name = name
+  undo = []
+  redo = []
+  saved = serialise()
+  layout()
+  changed()
+  void bw.setTitle(name)
 }
 
 async function actNew() {
-  if (!(await confirmDiscard())) return
-  pushUndo()
-  doc.pixels = new Uint8Array(doc.size * doc.size).fill(TRANSPARENT)
-  doc.path = null
-  doc.name = 'Untitled.bicon'
-  markDirty(false)
-  paint()
+  if (!(await confirmDiscard('starting another'))) return
+  adopt({ size: doc.size, pixels: new Uint8Array(doc.size * doc.size).fill(TRANSPARENT) }, null, 'Untitled.bicon')
 }
 
 async function actOpen() {
-  if (!(await confirmDiscard())) return
-  const names = (await bw.fs.list('.')).filter((n) => n.toLowerCase().endsWith('.bicon')).sort()
-  if (!names.length) {
-    await bw.alert('There are no .bicon files saved yet.', 'info')
-    return
-  }
-  const name = await sheetPick('Open icon', names)
-  if (!name) return
-  await load(name, name)
+  if (!(await confirmDiscard('opening another'))) return
+  const file = await bw.openPanel(ICONS)
+  if (file) await load(file.path, file.name)
 }
 
 async function load(path, name) {
   try {
     const text = await bw.fs.read(path)
     if (text === null) throw new Error(`${name} is not there any more.`)
-    const parsed = parse(text)
-    doc.size = parsed.size
-    doc.pixels = parsed.pixels
-    doc.path = path
-    doc.name = name
-    undo = []
-    $('[data-act="size"]').value = String(doc.size === 16 ? 16 : 32)
-    markDirty(false)
-    layout()
+    adopt(parse(text), path, name)
   } catch (err) {
     await bw.alert(`Could not open ${name}.\n\n${err.message}`, 'stop')
   }
 }
 
-async function actSave(forceName) {
-  let path = doc.path
-  let name = doc.name
-  if (!path || forceName) {
-    const typed = await sheetPrompt('Save icon as', doc.name)
-    if (!typed) return false
-    name = typed.toLowerCase().endsWith('.bicon') ? typed : `${typed}.bicon`
-    path = name
-  }
+/** Both resolve to whether the picture is on the disk, for the close prompt. */
+async function actSave() {
+  return doc.path ? write(doc.path, doc.name) : actSaveAs()
+}
+
+async function actSaveAs() {
+  const file = await bw.savePanel(doc.name, ICONS)
+  return file ? write(file.path, file.name) : false
+}
+
+async function write(path, name) {
+  const text = serialise()
   try {
-    await bw.fs.write(path, serialise())
-    doc.path = path
-    doc.name = name
-    markDirty(false)
-    return true
+    await bw.fs.write(path, text)
   } catch (err) {
-    await bw.alert(`Could not save.\n\n${err.message}`, 'stop')
+    await bw.alert(`"${name}" was not saved.\n\n${err.message}`, 'stop')
     return false
   }
+  doc.path = path
+  doc.name = name
+  saved = text
+  void bw.setTitle(name)
+  changed()
+  // Drawn on meanwhile: that much is not saved, so do not close over it.
+  return !isDirty()
 }
 
 async function actExportSvg() {
-  const base = doc.name.replace(/\.bicon$/i, '') || 'icon'
+  const file = await bw.savePanel(`${stem()}.svg`, { types: ['.svg'] })
+  if (!file) return
   try {
-    await bw.fs.write(`${base}.svg`, toSvg())
-    await bw.alert(`Wrote ${base}.svg beside the icon. Open it from Tracker to edit it in Draw.`, 'info')
+    await bw.fs.write(file.path, toSvg())
+    status.set(`Exported to ${file.path}`)
   } catch (err) {
     await bw.alert(`Could not export.\n\n${err.message}`, 'stop')
   }
 }
 
-const ACTIONS = {
-  new: actNew,
-  open: actOpen,
-  save: () => actSave(false),
-  saveas: () => actSave(true),
-  svg: actExportSvg,
-  undo: () => {
-    const previous = undo.pop()
-    if (!previous) return
-    doc.size = previous.size
-    doc.pixels = previous.pixels
-    markDirty(true)
-    layout()
-  },
-}
-
-for (const b of document.querySelectorAll('[data-act]')) {
-  const act = ACTIONS[b.dataset.act]
-  if (act) b.addEventListener('click', () => void act())
-}
-
 /* --- boot ----------------------------------------------------------------- */
 
 window.addEventListener('resize', layout)
+bw.onSave(actSave)
 
 void (async () => {
+  saved = serialise()
   selectTool('pencil')
   selectColour(0)
   layout()
+  changed()
 
   // `ready` reports the document the window was launched on, when Tracker
-  // opened a .bicon with this app. It is the one path outside the package's
-  // own folder the host will let it read.
+  // opened a .bicon with this app.
   const info = await bw.ready()
-  if (info && info.path) {
-    await load(info.path, info.path.split('/').pop())
-  }
-  await bw.setTitle(doc.name)
+  if (info.path) await load(info.path, info.path.split('/').pop())
+  else await bw.setTitle(doc.name)
 })()

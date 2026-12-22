@@ -14,133 +14,125 @@
  * (a queue, the most urgent first) and Companies. Each is a list and a detail
  * pane; `show()` switches between them.
  *
+ * The window is built from the desktop's own widgets (`bw.ui`, and the same `.b-*`
+ * classes in the markup below), so all the CSS here is layout, and the few
+ * colours the desktop has no name for.
+ *
  * Nothing here refreshes on a timer. Every call counts as the user being
  * active, so a window polling in the background would keep a session alive
  * that the server is meant to end when nobody is there.
  */
 
+const { ui } = bw
+const { el } = ui
+
 const style = document.createElement('style')
 style.textContent = `
-* { box-sizing: border-box; }
-html, body { height: 100%; }
-body { margin: 0; background: #d8d8d8; color: #000;
-       font: 12px/15px "Segoe UI", system-ui, sans-serif; }
-.crm { display: flex; flex-direction: column; height: 100%; }
-.crm-tabs { display: flex; align-items: flex-end; gap: 2px; padding: 6px 6px 0; box-shadow: inset 0 -1px 0 #8a8a8a; }
-.crm-tabs button[role=tab] { border-radius: 5px 5px 0 0; border-bottom-color: #8a8a8a; padding: 3px 12px; background: #c6c6c6; }
-.crm-tabs button[aria-selected=true] { background: #d8d8d8; border-bottom-color: #d8d8d8; font-weight: 600; }
-.crm-tabs .crm-who { align-self: center; padding: 0 6px 4px; }
-.crm-tabs #refresh { margin-bottom: 4px; }
-.crm-badge { display: inline-block; min-width: 16px; padding: 0 4px; margin-left: 5px; border-radius: 8px;
-  background: #b3261e; color: #fff; font-size: 10px; line-height: 14px; text-align: center; font-weight: 600; }
-.crm-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 6px; }
-.crm-bar input[type=search] { width: 170px; }
-.crm-gap { flex: 1 1 auto; }
-button { font: inherit; white-space: nowrap; padding: 2px 10px; background: #d8d8d8; color: #000;
-  border: 1px solid #6e6e6e; border-radius: 3px;
-  box-shadow: inset 1px 1px 0 #fff, inset -1px -1px 0 #a8a8a8; }
-button:active { box-shadow: inset 1px 1px 0 #a8a8a8, inset -1px -1px 0 #fff; }
-button:disabled { color: #8a8a8a; }
-button.crm-link { white-space: normal; border: none; box-shadow: none; background: none; padding: 0 2px; color: #24478f; text-align: left; }
-button.crm-link:hover { text-decoration: underline; }
-button.crm-x { border: none; box-shadow: none; background: none; padding: 0 3px; color: #4a4a4a; }
-input, textarea, select { font: inherit; padding: 3px 5px; background: #fff; color: #000;
-  border: 1px solid #6e6e6e; box-shadow: inset 1px 1px 0 #a8a8a8; }
-select { padding: 2px; }
-textarea { resize: vertical; width: 100%; min-height: 48px; }
-:focus-visible { outline: 2px solid #0000e5; outline-offset: -1px; }
-.crm-main { flex: 1 1 auto; min-height: 0; display: flex; gap: 8px; padding: 0 8px 8px; position: relative; }
-.crm-well { flex: 1 1 auto; min-width: 0; overflow: auto; background: #fff; border: 1px solid #6e6e6e;
-  box-shadow: inset 1px 1px 0 #a8a8a8; }
+/* Used on --document, never on the panel: no colour can be read on the dark one. */
+:root { --crm-link: #24478f; --crm-flag: #8a4b00; --crm-late: #a3261b; --crm-badge-text: #ffffff; }
+:root[data-theme="dark"] { --crm-link: #a8c0ff; --crm-flag: #ffc87a; --crm-late: #ffb3a8; }
+
+.crm-badge { display: inline-block; min-width: 14px; padding: 0 3px; margin-left: 5px; background: var(--alert-stop);
+  color: var(--crm-badge-text); font-size: var(--fs-small); line-height: 13px; text-align: center; font-weight: 700; }
+.crm-search { flex: 0 1 170px; min-width: 90px; }
+.crm-sum { padding: 0 2px; }
+.crm-sum:empty { display: none; }
+.crm-main { flex: 1 1 auto; min-height: 0; display: flex; gap: 6px; padding: 6px; position: relative; }
+
+/* The bevel is on a frame around what scrolls, or the rows would cover it. */
+.crm-well { display: flex; flex: 1 1 auto; min-width: 0; min-height: 0; padding: calc(2 * var(--hairline)); background: var(--document); }
+.crm-well > .b-scroll { flex: 1 1 auto; min-width: 0; }
 .crm-companies { flex: 0 0 220px; }
-.crm-item { padding: 4px 6px; cursor: default; border-bottom: 1px solid #eee; }
-.crm-item small { display: block; color: #5a5a5a; }
-.crm-item[aria-selected=true], .crm-table tr[aria-selected=true] { background: #aab8d6; }
+.crm-companies .b-list-item { display: block; height: auto; padding: 3px 6px; overflow: hidden; text-overflow: ellipsis; }
+.crm-companies small { display: block; overflow: hidden; text-overflow: ellipsis; }
+small { font-size: var(--fs-small); }
+/* The browser's own grey cannot be read on dark paper. */
+::placeholder { color: var(--panel-text-dim); opacity: 1; }
 
-.crm-board { flex: 1 1 auto; min-width: 0; display: flex; gap: 6px; overflow-x: auto; }
-.crm-col { flex: 1 0 150px; display: flex; flex-direction: column; min-height: 0; background: #c6c6c6;
-  box-shadow: inset 1px 1px 0 #a8a8a8, inset -1px -1px 0 #fff; }
-.crm-col[data-over=true] { background: #aab8d6; }
-.crm-col h2 { margin: 0; padding: 5px 6px 0; font-size: 12px; }
-.crm-col-sum { padding: 0 6px 5px; color: #4a4a4a; font-size: 11px; min-height: 20px; }
-.crm-cards { flex: 1 1 auto; overflow-y: auto; padding: 0 5px 5px; }
-.crm-card { display: block; margin-bottom: 5px; padding: 5px 6px; background: #f4f4f4; border: 1px solid #8a8a8a;
-  border-left: 4px solid #8a8a8a; cursor: grab; box-shadow: inset 1px 1px 0 #fff; overflow-wrap: anywhere; }
-.crm-card[aria-selected=true] { background: #dbe3f4; border-color: #24478f; }
-.crm-card[data-flag=true] { border-left-color: #c77700; }
+.crm-board { flex: 1 1 auto; min-width: 0; display: flex; gap: 6px; }
+.crm-col { flex: 1 0 146px; display: flex; flex-direction: column; min-width: 0; min-height: 0; padding: 2px; background: var(--panel-darken-1); }
+.crm-col[data-over=true] { background: var(--list-selected); color: var(--list-selected-text);
+  outline: calc(2 * var(--hairline)) dashed var(--navigation); outline-offset: -3px; }
+.crm-col[data-over=true] .crm-sum { color: inherit; }
+.crm-col h2 { margin: 0; padding: 4px 5px 0; font-size: var(--fs-plain); }
+.crm-col .crm-sum { display: block; padding: 0 5px 4px; min-height: 19px; }
+.crm-cards { flex: 1 1 auto; min-height: 0; padding: 0 4px 2px; }
+.crm-card { margin-bottom: 4px; padding: 4px 6px; background: var(--document); color: var(--document-text);
+  border: var(--hairline) solid var(--panel-darken-3); border-left: 4px solid var(--panel-darken-3); overflow-wrap: anywhere; }
+.crm-card[data-flag=true] { border-left-color: var(--alert-warn); }
+.crm-card[data-selected=true] { background: var(--list-selected); color: var(--list-selected-text); }
 .crm-card b { display: block; }
-.crm-card .crm-foot { display: flex; justify-content: space-between; gap: 6px; margin-top: 3px; }
-.crm-foot span:first-child { white-space: nowrap; }
-.crm-flag { color: #8a4b00; font-weight: 600; }
-.crm-late { color: #b3261e; font-weight: 600; }
+.crm-foot { display: flex; justify-content: space-between; gap: 6px; margin-top: 2px; }
+.crm-foot span { white-space: nowrap; }
+.crm-foot span:last-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.crm-card:focus-visible, .crm-well tr:focus-visible { outline: calc(2 * var(--hairline)) solid var(--navigation); outline-offset: -2px; }
 
-.crm-table { width: 100%; border-collapse: collapse; }
-.crm-table th { position: sticky; top: 0; background: #e0e0e0; text-align: left; font-weight: 600; padding: 3px 6px;
-  border-bottom: 1px solid #a8a8a8; white-space: nowrap; }
-.crm-table td { padding: 4px 6px; border-bottom: 1px solid #eee; vertical-align: top; overflow-wrap: anywhere; }
-.crm-table tbody tr { cursor: default; }
+.crm-sub, .crm-sum, .crm-empty { color: var(--panel-text-dim); }
+.crm-flag { color: var(--crm-flag); font-weight: 700; }
+.crm-late { color: var(--crm-late); font-weight: 700; }
+/* What is picked has one text colour, as in every list here. */
+[data-selected=true] :is(.crm-sub, .crm-flag, .crm-late) { color: inherit; }
+.b-table td { overflow-wrap: anywhere; border-bottom: var(--hairline) solid var(--panel-darken-2); }
+.crm-empty { margin: 0; padding: 20px; text-align: center; }
+.crm-refused { flex: 1 1 auto; color: var(--panel-text); }
 
-.crm-detail { flex: 1 1 auto; min-width: 0; overflow: auto; padding: 8px 10px; background: #e8e8e8;
-  box-shadow: inset 1px 1px 0 #a8a8a8, inset -1px -1px 0 #fff; overflow-wrap: anywhere; }
+.crm-detail { overflow: auto; padding: 6px 9px; color: var(--document-text); overflow-wrap: anywhere; }
 .crm-side { flex: 0 0 320px; }
-.crm-side[hidden] { display: none; }
-.crm-detail h1 { margin: 0 0 2px; font-size: 15px; line-height: 18px; }
-.crm-detail h2 { margin: 14px 0 6px; font-size: 12px; text-transform: uppercase; color: #4a4a4a; letter-spacing: .04em; }
-.crm-facts { display: grid; grid-template-columns: auto 1fr; gap: 3px 10px; margin: 10px 0 0; align-items: center; }
-.crm-facts dt { color: #4a4a4a; }
+.crm-detail h1 { margin: 0; font-size: 14px; line-height: 18px; }
+.crm-detail h2 { margin: 14px 0 6px; font-size: var(--fs-plain); border-bottom: var(--hairline) solid var(--panel-darken-2); }
+.crm-facts { display: grid; grid-template-columns: auto 1fr; gap: 4px 10px; margin: 10px 0 0; align-items: center; }
+.crm-facts dt { color: var(--panel-text-dim); }
 .crm-facts dd { margin: 0; min-width: 0; }
+.crm-facts .b-select { max-width: 100%; }
 .crm-acts { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
 .crm-pre { white-space: pre-wrap; margin: 8px 0 0; }
-.crm-sub { color: #4a4a4a; }
-.crm-contacts { width: 100%; border-collapse: collapse; background: #fff; border: 1px solid #c0c0c0; }
-.crm-contacts td { padding: 3px 6px; border-bottom: 1px solid #eee; vertical-align: top; }
-.crm-contacts td:last-child { white-space: nowrap; text-align: right; }
+.crm-detail p { margin: 6px 0; }
+.crm-ends { width: 1px; white-space: nowrap; }
 .crm-notes { margin: 8px 0 0; padding: 0; list-style: none; }
-.crm-notes li { margin: 0 0 6px; padding: 6px 8px; background: #fff; border: 1px solid #c0c0c0; white-space: pre-wrap; }
-.crm-notes li[data-kind=change] { background: none; border: none; padding: 1px 2px; color: #4a4a4a; }
-.crm-notes .crm-meta { display: flex; gap: 6px; color: #5a5a5a; font-size: 11px; margin-bottom: 2px; white-space: normal; }
-.crm-empty { color: #5a5a5a; padding: 20px; text-align: center; }
+.crm-notes li { padding: 5px 0; border-bottom: var(--hairline) solid var(--panel-darken-2); white-space: pre-wrap; }
+.crm-notes li[data-kind=change] { padding: 2px 0; border: none; color: var(--panel-text-dim); }
+.crm-meta { display: flex; align-items: center; gap: 6px; white-space: normal; }
+.crm-meta span { color: var(--panel-text-dim); font-size: var(--fs-small); }
 .crm-row { display: flex; gap: 6px; align-items: flex-start; }
-.crm-status { flex: none; padding: 4px 8px; box-shadow: inset 0 1px 0 #a8a8a8; color: #4a4a4a; }
-.crm-status[data-bad=true] { color: #b3261e; font-weight: 600; }
+.crm-row > textarea, .crm-row > div { flex: 1 1 auto; min-width: 0; }
+.crm-link { white-space: normal; border: none; background: none; padding: 0; color: var(--crm-link); text-align: left; text-decoration: underline; }
+.crm-link:focus-visible { outline: calc(2 * var(--hairline)) solid var(--navigation); outline-offset: 1px; }
 
-.crm-modal { position: fixed; inset: 0; background: rgba(0,0,0,.3); padding: 10px;
-             display: flex; align-items: center; justify-content: center; }
-.crm-modal[hidden] { display: none; }
-.crm-sheet { width: 420px; max-width: 100%; max-height: 100%; overflow: auto; padding: 12px; background: #d8d8d8;
-             border: 1px solid #6e6e6e; box-shadow: inset 1px 1px 0 #fff, 2px 2px 6px rgba(0,0,0,.3); }
-.crm-sheet h2 { margin: 0 0 8px; font-size: 12px; }
-.crm-fields { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
-.crm-fields label { grid-column: span 2; }
-.crm-fields label.crm-half { grid-column: span 1; }
-.crm-fields input, .crm-fields select, .crm-fields textarea { display: block; width: 100%; margin-top: 2px; }
-.crm-error { min-height: 15px; margin: 8px 0; color: #b3261e; }
-.crm-sheet-buttons { display: flex; justify-content: flex-end; gap: 6px; }
+body > .b-statusline { padding-right: 18px; } /* clear of the window's resize corner */
+.crm-said { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+/* A refusal is shown whole, and marked as the sheets mark theirs. */
+.b-statusline[data-bad=true] { height: auto; min-height: 17px; }
+[data-bad=true] > .crm-said { white-space: normal; padding-left: 6px; border-left: 4px solid var(--alert-stop); color: var(--panel-text); font-weight: 700; }
+
+.crm-fields { display: grid; grid-template-columns: 1fr 1fr; gap: 6px 8px; }
+.crm-fields .b-field { grid-column: span 2; }
+.crm-fields .crm-half { grid-column: span 1; }
 
 @media (max-width: 680px) {
+  .crm-search { flex: 1 1 70px; min-width: 60px; }
+  .b-toolbar .crm-sum { order: 1; flex: 1 0 100%; }
   .crm-who { display: none; }
-  .crm-side { position: absolute; inset: 0 8px 8px; }
+  .crm-side { position: absolute; inset: 6px; }
   .crm-companies { flex-basis: 150px; }
 }`
 document.head.appendChild(style)
 
-document.body.innerHTML = `
-<div class="crm" id="crm">
-  <div class="crm-tabs" role="tablist">
-    <button role="tab" data-tab="deals">Pipeline<span id="badge-deals"></span></button>
-    <button role="tab" data-tab="complaints">Complaints<span id="badge-complaints"></span></button>
-    <button role="tab" data-tab="companies">Companies</button>
-    <span class="crm-gap"></span>
-    <span id="me" class="crm-sub crm-who"></span>
-    <button id="refresh">Refresh</button>
-  </div>
-  <div id="bar" class="crm-bar"></div>
-  <div id="main" class="crm-main"></div>
-  <div id="status" class="crm-status" role="status">Connecting…</div>
-</div>
-<div id="modal" class="crm-modal" hidden>
-  <div id="sheet" class="crm-sheet" role="dialog" aria-modal="true"></div>
-</div>`
+/* --- the window's own parts ------------------------------------------------- */
+
+const TABS = { deals: 'Pipeline', complaints: 'Complaints', companies: 'Companies' }
+
+const tabRow = ui.tabs(
+  Object.entries(TABS).map(([id, label]) => ({ id, label })),
+  // Nothing can be drawn before the service has said what the choices are.
+  { label: 'What to show', onSelect: (id) => (state.options ? show(id) : tabRow.select(state.tab)) },
+)
+const bar = ui.toolbar()
+const main = el('div', { class: 'crm-main' })
+const said = el('span', { class: 'crm-said' }, 'Connecting…')
+const unsent = el('span')
+const whoami = el('span', { class: 'crm-who' })
+const statusLine = ui.statusLine(said, unsent, whoami)
+document.body.append(tabRow, bar, main, statusLine)
 
 const $ = (sel) => document.querySelector(sel)
 
@@ -198,18 +190,42 @@ const state = {
 /** Comments being typed, by what they are on, so a repaint does not eat them. */
 const drafts = new Map()
 
+/** Whether a sheet is up with something typed into it. */
+let sheetEdited = false
+let unsavedShown = false
+
+/**
+ * What closing the window would throw away: an edited sheet, or a comment not
+ * sent. There is no `onSave`: either would go to the whole organisation, which
+ * is not what a close box is for, so the desktop offers only to stay or to go.
+ */
+function markUnsaved() {
+  unsent.textContent = drafts.size ? plural(drafts.size, 'unsent comment') : ''
+  const now = sheetEdited || drafts.size > 0
+  if (now === unsavedShown) return
+  unsavedShown = now
+  void bw.setDirty(now)
+}
+
 /** What a tab calls one of its things, and where the thing is in a detail answer. */
 const NOUN = { deals: 'deal', complaints: 'complaint', companies: 'company' }
 
 function status(text, bad = false) {
-  $('#status').textContent = text
-  $('#status').dataset.bad = String(bad)
+  said.textContent = text
+  said.title = text
+  statusLine.dataset.bad = String(bad)
 }
 
 const explain = (err) =>
   err.status === 503
     ? "The CRM's service is not running. Ask your administrator to deploy it from Coffee Shop."
     : err.message
+
+/** The thing on show, once it is the one that was picked and not the one before it. */
+const current = (tab) => {
+  const row = state[tab].detail?.[NOUN[tab]]
+  return row && String(row.id) === state[tab].selected ? row : null
+}
 
 /** Every call goes through here, so a failure is said in one place. */
 async function api(method, path, data) {
@@ -226,27 +242,22 @@ const go = (promise) => void promise.catch((err) => status(explain(err), true))
 
 /* --- a sheet, since a sandboxed frame has no prompt() ------------------- */
 
-/*
- * No <form> anywhere in this file: the frame is sandboxed without
- * allow-forms, and there the browser blocks a submission *before* firing
- * the submit event, so an onsubmit handler never runs at all. Buttons and
- * Enter are wired by hand instead.
- */
-
 function control(f) {
-  const attrs = `name="${f.name}" ${f.required ? 'required' : ''}`
-  const value = f.value ?? ''
+  const common = { name: f.name, required: !!f.required, value: f.value ?? '' }
   if (f.options) {
-    return `<select ${attrs}>${f.options
-      .map(([v, label]) => `<option value="${esc(v)}" ${String(v) === String(value) ? 'selected' : ''}>${esc(label)}</option>`)
-      .join('')}</select>`
+    const known = f.options.some(([v]) => String(v) === String(common.value))
+    return ui.select(
+      f.options.map(([value, label]) => ({ value, label })),
+      { ...common, value: known ? common.value : f.options[0][0] },
+    )
   }
-  if (f.type === 'textarea') return `<textarea ${attrs} maxlength="${f.max}">${esc(value)}</textarea>`
-  const list = f.suggest ? `list="suggest-${f.name}"` : ''
-  return (
-    `<input ${attrs} type="${f.type ?? 'text'}" ${list} ${f.type === 'number' ? 'min="0" step="any"' : `maxlength="${f.max ?? 200}"`} value="${esc(value)}">` +
-    (f.suggest ? `<datalist id="suggest-${f.name}">${f.suggest.map((s) => `<option value="${esc(s)}">`).join('')}</datalist>` : '')
-  )
+  if (f.type === 'textarea') return ui.textField({ ...common, multiline: true, maxLength: f.max })
+  return ui.textField({
+    ...common,
+    type: f.type,
+    ...(f.type === 'number' ? { min: '0', step: 'any' } : { maxLength: f.max ?? 200 }),
+    ...(f.suggest ? { list: `suggest-${f.name}` } : {}),
+  })
 }
 
 /**
@@ -254,67 +265,56 @@ function control(f) {
  * succeeds, so a refusal costs nobody what they typed. Resolves what `submit`
  * returned, or null when cancelled.
  */
-function sheet(title, fields, submitLabel, submit) {
-  return new Promise((resolve) => {
-    const box = $('#sheet')
-    const before = document.activeElement
-    box.setAttribute('aria-label', title)
-    box.innerHTML =
-      `<h2>${esc(title)}</h2><div class="crm-fields">` +
-      fields.map((f) => `<label class="${f.half ? 'crm-half' : ''}">${esc(f.label)}${control(f)}</label>`).join('') +
-      `</div><div class="crm-error" role="alert"></div>
-       <div class="crm-sheet-buttons"><button type="button" data-cancel>Cancel</button><button type="button" data-submit>${esc(submitLabel)}</button></div>`
-    const ok = box.querySelector('[data-submit]')
-    const fail = (text) => {
-      box.querySelector('.crm-error').textContent = text
-    }
-    const done = (value) => {
-      $('#modal').hidden = true
-      $('#crm').inert = false
-      box.onkeydown = null
-      if (before?.isConnected) before.focus()
-      resolve(value)
-    }
-    const send = async () => {
-      if (ok.disabled) return
-      const out = {}
-      for (const f of fields) {
-        const input = box.querySelector(`[name="${f.name}"]`)
-        if (f.required && !input.value.trim()) {
-          fail(`${f.label} is required.`)
-          input.focus()
-          return
+async function sheet(title, fields, submitLabel, submit) {
+  const inputs = fields.map(control)
+  const read = () => Object.fromEntries(fields.map((f, i) => [f.name, inputs[i].value]))
+  const before = JSON.stringify(read())
+  const edited = () => {
+    // A half-typed date or number reads back as '', and is still something typed.
+    sheetEdited = JSON.stringify(read()) !== before || inputs.some((i) => i.validity.badInput)
+    markUnsaved()
+  }
+  const content = el(
+    'div',
+    { class: 'crm-fields', onInput: edited, onChange: edited },
+    fields.map((f, i) => {
+      const field = ui.field(f.label, [
+        inputs[i],
+        f.suggest && el('datalist', { id: `suggest-${f.name}` }, f.suggest.map((value) => el('option', { value }))),
+      ])
+      if (f.half) field.classList.add('crm-half')
+      return field
+    }),
+  )
+  try {
+    return await ui.sheet({
+      title,
+      content,
+      ok: submitLabel,
+      width: 440,
+      submit: async () => {
+        fields.forEach((f, i) => {
+          const wrong =
+            f.required && !inputs[i].value.trim()
+              ? `${f.label} is required.`
+              : inputs[i].validity.badInput // it would save as nothing
+                ? `${f.label} is not finished.`
+                : ''
+          if (!wrong) return
+          inputs[i].focus()
+          throw new Error(wrong)
+        })
+        try {
+          return (await submit(read())) ?? true
+        } catch (err) {
+          throw new Error(explain(err))
         }
-        // A half-typed date or number reads back as '', which would save as nothing.
-        if (input.validity.badInput) {
-          fail(`${f.label} is not finished.`)
-          input.focus()
-          return
-        }
-        out[f.name] = input.value
-      }
-      ok.disabled = true
-      fail('')
-      try {
-        done((await submit(out)) ?? true)
-      } catch (err) {
-        fail(explain(err))
-        ok.disabled = false
-      }
-    }
-    box.querySelector('[data-cancel]').onclick = () => done(null)
-    ok.onclick = send
-    box.onkeydown = (e) => {
-      if (e.key === 'Escape') done(null)
-      else if (e.key === 'Enter' && e.target.tagName === 'INPUT') {
-        e.preventDefault()
-        void send()
-      }
-    }
-    $('#crm').inert = true
-    $('#modal').hidden = false
-    box.querySelector('input, select, textarea')?.focus()
-  })
+      },
+    })
+  } finally {
+    sheetEdited = false
+    markUnsaved()
+  }
 }
 
 /* --- the fields sheets share -------------------------------------------- */
@@ -362,7 +362,9 @@ const changedFrom = (fields, out) =>
 async function patch(tab, id, changes) {
   const t = state[tab]
   try {
-    t.detail = await bw.api.json('PATCH', `${tab}/${id}`, { version: t.detail[NOUN[tab]].version, ...changes })
+    const answer = await bw.api.json('PATCH', `${tab}/${id}`, { version: t.detail[NOUN[tab]].version, ...changes })
+    // Something else may have been picked meanwhile.
+    if (t.selected === String(id)) t.detail = answer
   } catch (err) {
     if (err.status === 409) await select(tab, id).catch(() => undefined)
     status(explain(err), true)
@@ -416,7 +418,7 @@ async function reload(tab = state.tab) {
 }
 
 function badge(tab, n, title) {
-  $(`#badge-${tab}`).innerHTML = n ? `<span class="crm-badge" title="${esc(title)}">${n}</span>` : ''
+  tabRow.setLabel(tab, TABS[tab], n ? el('span', { class: 'crm-badge', title, 'aria-label': title }, n) : null)
 }
 
 function sentence(tab) {
@@ -439,6 +441,7 @@ async function select(tab, id) {
   const t = state[tab]
   t.selected = String(id)
   markSelected(tab)
+  syncMenus()
   let detail
   try {
     detail = await newest(`${tab}-detail`, api('GET', `${tab}/${id}`))
@@ -470,72 +473,112 @@ const VIEWS = {
   deals: [['open', 'Open'], ['won', 'Won'], ['lost', 'Lost']],
   complaints: [['open', 'Open'], ['resolved', 'Resolved'], ['closed', 'Closed']],
 }
+const OWNERS = [['', 'Everyone’s'], ['me', 'Mine'], ['none', 'Nobody’s yet']]
 const NEW = { deals: 'New Deal…', complaints: 'New Complaint…', companies: 'New Company…' }
 
 const options = (list, value) =>
   list.map(([v, label]) => `<option value="${esc(v)}" ${v === value ? 'selected' : ''}>${esc(label)}</option>`).join('')
 
+const choices = (list) => list.map(([value, label]) => ({ value, label }))
+
+/** The tab's list, and the parts of the toolbar something else may change. */
+let list = null
+const sum = el('span', { class: 'crm-sum' })
+const filters = {}
+
 function show(tab) {
   state.tab = tab
   const t = state[tab]
-  for (const b of document.querySelectorAll('[data-tab]')) b.setAttribute('aria-selected', String(b.dataset.tab === tab))
-  $('#bar').innerHTML =
-    `<button data-act="new">${NEW[tab]}</button>` +
-    (VIEWS[tab]
-      ? `<select data-filter="view" aria-label="Show">${options(VIEWS[tab], t.view)}</select>
-         <select data-filter="owner" aria-label="Whose">${options([['', 'Everyone’s'], ['me', 'Mine'], ['none', 'Nobody’s yet']], t.owner)}</select>`
-      : '') +
-    `<input type="search" data-filter="q" placeholder="Search…" aria-label="Search ${tab}" value="${esc(t.q)}">
-     <span class="crm-gap"></span><span id="sum" class="crm-sub"></span>`
-  $('#main').innerHTML =
-    (tab === 'companies'
-      ? '<div id="list" class="crm-well crm-companies" role="listbox" aria-label="Companies"></div>'
-      : tab === 'complaints'
-        ? '<div id="list" class="crm-well"></div>'
-        : '<div id="list" style="display:contents"></div>') +
-    `<section id="detail" class="crm-detail ${tab === 'companies' ? '' : 'crm-side'}" aria-label="Details"></section>`
+  tabRow.select(tab)
+  const pick = (key, label, of) =>
+    (filters[key] = ui.select(choices(of), { label, value: t[key], onChange: (value) => setFilter(key, value) }))
+  filters.q = ui.textField({ type: 'search', class: 'crm-search', placeholder: 'Search…', label: `Search ${TABS[tab]}`, value: t.q, onInput: search })
+  sum.replaceChildren()
+  bar.replaceChildren(
+    ui.button(NEW[tab], () => go(act('new'))),
+    ui.separator(),
+    ...(VIEWS[tab] ? [pick('view', 'Show', VIEWS[tab]), pick('owner', 'Whose', OWNERS)] : []),
+    filters.q,
+    ui.spacer(),
+    sum,
+    // Here as well as in the menu: nothing in this window refreshes by itself.
+    ui.button('Refresh', refresh),
+  )
+
+  const well = (...inside) => el('div', { class: 'crm-well bevel-sunken' }, inside)
+  if (tab === 'companies') {
+    list = ui.list([], { label: 'Companies', onSelect: (id) => go(select('companies', id)) })
+  } else {
+    list = el('div', { class: tab === 'deals' && t.view === 'open' ? 'crm-board b-scroll' : 'b-scroll' })
+  }
+  const frame = tab === 'deals' ? el('div', { style: 'display:contents' }, list) : well(list)
+  if (tab === 'companies') frame.classList.add('crm-companies')
+  const pane = well(el('section', { id: 'detail', class: 'crm-detail b-scroll selectable', 'aria-label': 'Details' }))
+  if (tab !== 'companies') pane.classList.add('crm-side')
+  main.replaceChildren(frame, pane)
   paintList(tab)
   paintDetail(tab)
   status(sentence(tab))
   go(reload(tab))
 }
 
-const selectedAttr = (t, row) => `aria-selected="${String(row.id) === t.selected}"`
+const selectedAttr = (t, row) => {
+  const on = String(row.id) === t.selected
+  return `aria-selected="${on}" data-selected="${on}"`
+}
 
 function markSelected(tab) {
   if (state.tab !== tab) return
-  for (const el of document.querySelectorAll('#list [data-id]')) {
-    el.setAttribute('aria-selected', String(el.dataset.id === state[tab].selected))
+  if (tab === 'companies') return list.select(state[tab].selected)
+  for (const row of list.querySelectorAll('[data-id]')) {
+    const on = String(row.dataset.id === state[tab].selected)
+    row.setAttribute('aria-selected', on)
+    row.dataset.selected = on
   }
 }
+
+const emptyLine = (text) => el('p', { class: 'crm-empty' }, text)
 
 function paintList(tab) {
   const t = state[tab]
-  if (!t.list) {
-    $('#list').innerHTML = '<p class="crm-empty">Loading…</p>'
+  if (tab === 'companies') {
+    list.setItems((t.list ?? []).map(companyItem), t.selected)
+    if (!t.list?.length) list.append(emptyLine(!t.list ? 'Loading…' : t.q ? 'Nothing matches.' : 'No companies yet.'))
     return
   }
-  $('#list').innerHTML = { deals: dealsHtml, complaints: complaintsHtml, companies: companiesHtml }[tab](t)
+  // Drawn again under whoever is using it: keep their place, and the keyboard.
+  const held = list.contains(document.activeElement) ? document.activeElement.dataset.id : null
+  const places = [...list.querySelectorAll('.crm-cards')].map((c) => c.scrollTop)
+  if (tab === 'deals') paintDeals(t)
+  else if (t.list) list.innerHTML = complaintsHtml(t)
+  if (!t.list) list.replaceChildren(emptyLine('Loading…'))
+  list.querySelectorAll('.crm-cards').forEach((c, i) => { c.scrollTop = places[i] ?? 0 })
+  if (held) list.querySelector(`[data-id="${held}"]`)?.focus({ preventScroll: true })
 }
 
 function paintDetail(tab) {
+  syncMenus()
   if (state.tab !== tab) return
   const t = state[tab]
   const pane = $('#detail')
-  if (tab !== 'companies') pane.hidden = !t.detail
-  if (!t.detail) {
-    pane.innerHTML = tab === 'companies' ? '<p class="crm-empty">Choose a company, or add one.</p>' : ''
-    return
-  }
+  if (tab !== 'companies') pane.parentNode.hidden = !t.detail
+  if (!t.detail) return pane.replaceChildren(...(tab === 'companies' ? [emptyLine('Choose a company, or add one.')] : []))
   pane.innerHTML = { deals: dealHtml, complaints: complaintHtml, companies: companyHtml }[tab](t.detail)
 }
 
-const draftKey = () => `${state.tab}:${state[state.tab].selected}`
+/** By what is on show, which while another is loading is not yet what is picked. */
+const draftKey = (tab = state.tab) => `${tab}:${state[tab].detail?.[NOUN[tab]].id}`
+
+function draft(key, text) {
+  if (text.trim()) drafts.set(key, text)
+  else drafts.delete(key)
+  markUnsaved()
+}
 
 const commentBox = (label) => `
   <div class="crm-row">
-    <textarea id="comment" maxlength="${state.tab === 'companies' ? 10000 : 4000}" aria-label="${label}" placeholder="What happened?">${esc(drafts.get(draftKey()))}</textarea>
-    <button type="button" data-act="comment">Add</button>
+    <textarea id="comment" class="b-textcontrol b-scroll" spellcheck="false" maxlength="${state.tab === 'companies' ? 10000 : 4000}" aria-label="${label}" placeholder="What happened?">${esc(drafts.get(draftKey()))}</textarea>
+    <button type="button" class="b-button" data-act="comment">Add</button>
   </div>`
 
 const timelineHtml = (events) =>
@@ -543,7 +586,7 @@ const timelineHtml = (events) =>
     .map((e) =>
       e.kind === 'comment'
         ? `<li><div class="crm-meta"><b>${esc(e.author_name)}</b><span>${esc(when(e.created_at))}</span></div>${esc(e.body)}</li>`
-        : `<li data-kind="change">${esc(e.body)} <small>· ${esc(e.author_name)}, ${esc(when(e.created_at))}</small></li>`,
+        : `<li data-kind="change">${esc(e.body)} · <small>${esc(e.author_name)}, ${esc(when(e.created_at))}</small></li>`,
     )
     .join('')}</ul>`
 
@@ -559,13 +602,13 @@ const contactHtml = (row) =>
   [row.contact_name, row.contact_email, row.contact_phone].filter(Boolean).map(esc).join('<br>')
 
 const ownerHtml = (row) =>
-  `<select data-set="owner_sub" aria-label="Owner">${options(ownerOptions(row), row.owner_sub ?? '')}</select>` +
-  (row.owner_sub === state.me.sub ? '' : ' <button data-act="take">Take</button>')
+  `<select class="b-select" data-set="owner_sub" aria-label="Owner">${options(ownerOptions(row), row.owner_sub ?? '')}</select>` +
+  (row.owner_sub === state.me.sub ? '' : ' <button class="b-button" data-act="take">Take</button>')
 
 const titleHtml = (title, sub) => `
   <div class="crm-row">
-    <div style="flex:1 1 auto;min-width:0"><h1>${esc(title)}</h1><div class="crm-sub">${sub}</div></div>
-    <button class="crm-x" data-act="dismiss" title="Close" aria-label="Close details">✕</button>
+    <div><h1>${esc(title)}</h1><div class="crm-sub">${sub}</div></div>
+    <button class="b-button b-button--tool" data-act="dismiss" title="Close" aria-label="Close details">✕</button>
   </div>`
 
 /* --- the pipeline ------------------------------------------------------------ */
@@ -587,41 +630,49 @@ function perCurrency(totals) {
 const dealFlag = (d) =>
   d.next_overdue ? `Next step was due ${dayText(d.next_step_due)}` : d.stale ? `Quiet for ${distance(d.last_activity_at)}` : ''
 
+function paintDeals(t) {
+  list.className = t.view === 'open' ? 'crm-board b-scroll' : 'b-scroll'
+  // A board is columns on the panel; a table is a list, in a well like the others.
+  list.parentNode.className = t.view === 'open' ? '' : 'crm-well bevel-sunken'
+  list.parentNode.style.display = t.view === 'open' ? 'contents' : ''
+  if (t.list) list.innerHTML = dealsHtml(t)
+}
+
 function dealsHtml(t) {
   const all = perCurrency(t.totals)
-  $('#sum').innerHTML = all.length
+  sum.innerHTML = all.length
     ? t.view === 'open'
       ? `${sumHtml(all)} open · <b title="Each deal’s value times how often its stage ends in a sale">${sumHtml(all, 'weighted')} expected</b>`
       : `${sumHtml(all)} ${t.view}`
     : ''
   if (t.view !== 'open') {
-    if (!t.list.length) return `<div class="crm-well"><p class="crm-empty">${t.q || t.owner ? 'Nothing matches.' : `No deals ${t.view} yet.`}</p></div>`
-    return `<div class="crm-well"><table class="crm-table"><thead><tr><th>Deal</th><th>Value</th>${t.view === 'lost' ? '<th>Why</th>' : ''}<th>Owner</th><th>Closed</th></tr></thead><tbody>${t.list
+    if (!t.list.length) return `<p class="crm-empty">${t.q || t.owner ? 'Nothing matches.' : `No deals ${t.view} yet.`}</p>`
+    return `<table class="b-table"><thead><tr><th>Deal</th><th>Value</th>${t.view === 'lost' ? '<th>Why</th>' : ''}<th>Owner</th><th>Closed</th></tr></thead><tbody>${t.list
       .map(
         (d) => `<tr tabindex="0" data-id="${d.id}" ${selectedAttr(t, d)}><td><b>${esc(d.title)}</b><br>${esc(d.customer)}</td>
           <td>${esc(money(d.value, d.currency))}</td>${t.view === 'lost' ? `<td>${esc(state.options.lostReasons[d.lost_reason] ?? d.lost_reason)}</td>` : ''}
           <td>${esc(d.owner_name ?? '')}</td><td>${esc(when(d.closed_at))}</td></tr>`,
       )
-      .join('')}</tbody></table></div>`
+      .join('')}</tbody></table>`
   }
-  return `<div class="crm-board">${Object.entries(state.options.stages)
+  return `${Object.entries(state.options.stages)
     .filter(([, s]) => s.open)
     .map(([id, s]) => {
       const totals = t.totals.filter((x) => x.stage === id)
       const count = totals.reduce((n, x) => n + x.count, 0)
-      return `<div class="crm-col" data-stage="${id}"><h2>${esc(s.label)} (${count})</h2><div class="crm-col-sum">${sumHtml(totals)}</div>
-        <div class="crm-cards">${t.list
+      return `<div class="crm-col bevel-thin-sunken" data-stage="${id}"><h2>${esc(s.label)} (${count})</h2><div class="crm-sum">${sumHtml(totals)}</div>
+        <div class="crm-cards b-scroll">${t.list
           .filter((d) => d.stage === id)
           .map((d) => {
             const flag = dealFlag(d)
             return `<div class="crm-card" role="button" tabindex="0" draggable="true" data-id="${d.id}" data-flag="${Boolean(flag)}" ${selectedAttr(t, d)}>
               <b>${esc(d.title)}</b>${esc(d.customer)}
-              <div class="crm-foot"><span>${d.value ? esc(money(d.value, d.currency)) : ''}</span><span class="crm-sub">${esc(d.owner_name ?? 'Nobody yet')}</span></div>
+              <div class="crm-foot"><span>${d.value ? esc(money(d.value, d.currency)) : ''}</span><span class="crm-sub" title="${esc(d.owner_name)}">${esc(d.owner_name ?? 'Nobody yet')}</span></div>
               ${flag ? `<span class="crm-flag">${esc(flag)}</span>` : ''}</div>`
           })
           .join('')}</div></div>`
     })
-    .join('')}</div>`
+    .join('')}`
 }
 
 function dealHtml({ deal: d, events }) {
@@ -631,7 +682,7 @@ function dealHtml({ deal: d, events }) {
     ${dealFlag(d) ? `<p class="crm-flag">${esc(dealFlag(d))}</p>` : ''}
     <dl class="crm-facts">
       ${fact('Stage', open
-        ? `<select data-set="stage" aria-label="Stage">${options(pairs(stages).filter(([id]) => stages[id].open), d.stage)}</select>`
+        ? `<select class="b-select" data-set="stage" aria-label="Stage">${options(pairs(stages).filter(([id]) => stages[id].open), d.stage)}</select>`
         : `<b>${esc(stages[d.stage]?.label)}</b> ${esc(when(d.closed_at))}`)}
       ${fact('Why', d.lost_reason && `${esc(state.options.lostReasons[d.lost_reason] ?? d.lost_reason)}${d.lost_note ? `<br>${esc(d.lost_note)}` : ''}`)}
       ${fact('From', customerHtml(d))}
@@ -643,9 +694,9 @@ function dealHtml({ deal: d, events }) {
     </dl>
     ${d.description ? `<p class="crm-pre">${esc(d.description)}</p>` : ''}
     <div class="crm-acts">
-      ${open ? '<button data-act="won">Won</button><button data-act="lost">Lost…</button>' : '<button data-act="reopen-deal">Reopen</button>'}
-      <button data-act="edit-deal">Edit…</button>
-      ${d.mayDelete ? '<button data-act="delete">Delete…</button>' : ''}
+      ${open ? '<button class="b-button" data-act="won">Won</button><button class="b-button" data-act="lost">Lost…</button>' : '<button class="b-button" data-act="reopen-deal">Reopen</button>'}
+      <button class="b-button" data-act="edit-deal">Edit…</button>
+      ${d.mayDelete ? '<button class="b-button" data-act="delete">Delete…</button>' : ''}
     </div>
     <h2>Timeline</h2>${commentBox('Comment')}${timelineHtml(events)}`
 }
@@ -679,7 +730,7 @@ function complaintsHtml(t) {
     return `<p class="crm-empty">${t.q || t.owner ? 'Nothing matches.' : t.view === 'open' ? 'No open complaints.' : `None ${t.view}.`}</p>`
   }
   const o = state.options
-  return `<table class="crm-table"><thead><tr><th>#</th><th>Complaint</th><th>Priority</th><th>Status</th><th>Owner</th><th>${t.view === 'open' ? 'Due' : 'Resolved'}</th></tr></thead><tbody>${t.list
+  return `<table class="b-table"><thead><tr><th>#</th><th>Complaint</th><th>Priority</th><th>Status</th><th>Owner</th><th>${t.view === 'open' ? 'Due' : 'Resolved'}</th></tr></thead><tbody>${t.list
     .map(
       (c) => `<tr tabindex="0" data-id="${c.id}" ${selectedAttr(t, c)}><td>${c.id}</td><td><b>${esc(c.subject)}</b><br>${esc(c.customer)}</td>
         <td>${esc(o.priorities[c.priority]?.label)}</td><td>${esc(o.statuses[c.status])}</td><td>${esc(c.owner_name ?? 'Nobody yet')}</td><td>${dueHtml(c)}</td></tr>`,
@@ -696,14 +747,17 @@ const STEP = {
   closed: 'Close',
 }
 
+const isDone = (c) => c?.status === 'resolved' || c?.status === 'closed'
+const stepLabel = (c, s) => (isDone(c) && s === 'investigating' ? 'Reopen…' : STEP[s] ?? state.options.statuses[s])
+
 function complaintHtml({ complaint: c, events }) {
   const o = state.options
-  const done = c.status === 'resolved' || c.status === 'closed'
+  const done = isDone(c)
   return `${titleHtml(c.subject, `Complaint #${c.id} · received ${esc(when(c.created_at))}${c.reopened ? ` · reopened ${plural(c.reopened, 'time')}` : ''}`)}
     <dl class="crm-facts">
       ${fact('Status', `<b>${esc(o.statuses[c.status])}</b>`)}
       ${fact(done ? 'Resolved' : 'Due', dueHtml(c))}
-      ${fact('Priority', `<select data-set="priority" aria-label="Priority" ${done ? 'disabled' : ''}>${options(pairs(o.priorities), c.priority)}</select>`)}
+      ${fact('Priority', `<select class="b-select" data-set="priority" aria-label="Priority" ${done ? 'disabled' : ''}>${options(pairs(o.priorities), c.priority)}</select>`)}
       ${fact('Owner', ownerHtml(c))}
       ${fact('From', customerHtml(c))}
       ${fact('Contact', contactHtml(c))}
@@ -716,10 +770,10 @@ function complaintHtml({ complaint: c, events }) {
     ${c.description ? `<p class="crm-pre">${esc(c.description)}</p>` : ''}
     <div class="crm-acts">
       ${c.next
-        .map((s) => `<button data-act="step" data-step="${s}">${done && s === 'investigating' ? 'Reopen…' : esc(STEP[s] ?? o.statuses[s])}</button>`)
+        .map((s) => `<button class="b-button" data-act="step" data-step="${s}">${esc(stepLabel(c, s))}</button>`)
         .join('')}
-      <button data-act="edit-complaint">Edit…</button>
-      ${c.mayDelete ? '<button data-act="delete">Delete…</button>' : ''}
+      <button class="b-button" data-act="edit-complaint">Edit…</button>
+      ${c.mayDelete ? '<button class="b-button" data-act="delete">Delete…</button>' : ''}
     </div>
     <h2>Timeline</h2>${commentBox('Comment')}${timelineHtml(events)}`
 }
@@ -744,7 +798,7 @@ async function step(c, next) {
       { name: 'resolution', label: 'What was done', type: 'textarea', max: 3500, required: true },
       { name: 'root_cause', label: 'Root cause, if you know it', max: 1000, value: c.root_cause },
     ], 'Resolve', (out) => patch('complaints', c.id, { status: next, ...out }))
-  } else if (next === 'investigating' && (c.status === 'resolved' || c.status === 'closed')) {
+  } else if (next === 'investigating' && isDone(c)) {
     await sheet(`Reopen #${c.id}`, [{ name: 'reason', label: 'Why', max: 1000, required: true }], 'Reopen', (out) =>
       patch('complaints', c.id, { status: next, ...out }),
     )
@@ -755,23 +809,15 @@ async function step(c, next) {
 
 /* --- companies ------------------------------------------------------------------ */
 
-function companiesHtml(t) {
-  $('#sum').textContent = ''
-  return t.list.length
-    ? t.list
-        .map(
-          (c) =>
-            `<div class="crm-item" role="option" tabindex="0" data-id="${c.id}" ${selectedAttr(t, c)}>${esc(c.name)}` +
-            `<small>${plural(c.contacts, 'contact')}${c.last_note ? ` · noted ${esc(when(c.last_note))}` : ''}</small></div>`,
-        )
-        .join('')
-    : `<p class="crm-empty">${t.q ? 'Nothing matches.' : 'No companies yet.'}</p>`
-}
+const companyItem = (c) => ({
+  id: c.id,
+  label: [c.name, el('small', { class: 'crm-sub' }, `${plural(c.contacts, 'contact')}${c.last_note ? ` · noted ${when(c.last_note)}` : ''}`)],
+})
 
 /** One company's deals or complaints: a line each, opening the thing itself. */
 const linesHtml = (tab, rows, line) =>
   rows.length
-    ? `<table class="crm-contacts"><tbody>${rows
+    ? `<table class="b-table"><tbody>${rows
         .map((r) => `<tr><td><button class="crm-link" data-open="${tab}" data-id="${r.id}">${esc(r.title ?? r.subject)}</button></td>${line(r)}</tr>`)
         .join('')}</tbody></table>`
     : '<p class="crm-sub">None.</p>'
@@ -784,47 +830,47 @@ function companyHtml({ company, contacts, notes, deals, complaints, totals = {} 
   const o = state.options
   return `
     <div class="crm-row">
-      <div style="flex:1 1 auto;min-width:0">
+      <div>
         <h1>${esc(company.name)}</h1>
         <div class="crm-sub">${company.website ? esc(company.website) : 'No website'}</div>
       </div>
-      <button data-act="edit-company">Edit…</button>
-      ${company.mayDelete ? '<button data-act="delete">Delete…</button>' : ''}
+      <button class="b-button" data-act="edit-company">Edit…</button>
+      ${company.mayDelete ? '<button class="b-button" data-act="delete">Delete…</button>' : ''}
     </div>
 
     <h2>Contacts</h2>
     ${
       contacts.length
-        ? `<table class="crm-contacts"><tbody>${contacts
+        ? `<table class="b-table"><tbody>${contacts
             .map(
               (c) =>
-                `<tr><td><b>${esc(c.name)}</b>${c.title ? `<br><span class="crm-sub">${esc(c.title)}</span>` : ''}</td>` +
+                `<tr data-contact="${c.id}"><td><b>${esc(c.name)}</b>${c.title ? `<br><span class="crm-sub">${esc(c.title)}</span>` : ''}</td>` +
                 `<td>${esc(c.email)}</td><td>${esc(c.phone)}</td>` +
-                `<td><button class="crm-link" data-act="edit-contact" data-id="${c.id}">Edit</button>` +
-                `${c.mayDelete ? ` <button class="crm-x" data-act="delete-contact" data-id="${c.id}" title="Remove" aria-label="Remove ${esc(c.name)}">✕</button>` : ''}</td></tr>`,
+                `<td class="crm-ends"><button class="b-button b-button--tool" data-act="edit-contact" data-id="${c.id}">Edit…</button>` +
+                `${c.mayDelete ? ` <button class="b-button b-button--tool" data-act="delete-contact" data-id="${c.id}" title="Remove" aria-label="Remove ${esc(c.name)}">✕</button>` : ''}</td></tr>`,
             )
             .join('')}</tbody></table>`
         : '<p class="crm-sub">Nobody yet.</p>'
     }
     ${cutHtml(contacts, totals.contacts)}
-    <p><button data-act="add-contact">Add Contact…</button></p>
+    <p><button class="b-button" data-act="add-contact">Add Contact…</button></p>
 
     <h2>Deals</h2>
     ${linesHtml('deals', deals, (d) => `<td>${esc(o.stages[d.stage]?.label)}</td><td>${esc(money(d.value, d.currency))}</td>`)}
     ${cutHtml(deals, totals.deals)}
-    <p><button data-act="new-deal-here">New Deal…</button></p>
+    <p><button class="b-button" data-act="new-deal-here">New Deal…</button></p>
 
     <h2>Complaints</h2>
     ${linesHtml('complaints', complaints, (c) => `<td>${esc(o.statuses[c.status])}</td><td>${dueHtml(c)}</td>`)}
     ${cutHtml(complaints, totals.complaints)}
-    <p><button data-act="new-complaint-here">New Complaint…</button></p>
+    <p><button class="b-button" data-act="new-complaint-here">New Complaint…</button></p>
 
     <h2>Notes</h2>${commentBox('Note')}
     <ul class="crm-notes">${notes
       .map(
         (n) =>
-          `<li><div class="crm-meta"><b>${esc(n.author_name)}</b><span>${esc(when(n.created_at))}</span>` +
-          `<span class="crm-gap"></span>${n.mayDelete ? `<button class="crm-x" data-act="delete-note" data-id="${n.id}" title="Delete" aria-label="Delete this note">✕</button>` : ''}</div>${esc(n.body)}</li>`,
+          `<li data-note="${n.id}"><div class="crm-meta"><b>${esc(n.author_name)}</b><span>${esc(when(n.created_at))}</span>` +
+          `<span class="b-spacer"></span>${n.mayDelete ? `<button class="b-button b-button--tool" data-act="delete-note" data-id="${n.id}" title="Delete" aria-label="Delete this note">✕</button>` : ''}</div>${esc(n.body)}</li>`,
       )
       .join('')}</ul>${cutHtml(notes, totals.notes)}`
 }
@@ -872,9 +918,11 @@ async function confirm(text, label, kind = 'warn') {
   return (await bw.alert(text, kind, ['Cancel', label])) === 1
 }
 
-/* --- what every button does -------------------------------------------------------- */
+/* --- what every button and menu item does -------------------------------------------------------- */
 
 const ACTIONS = {
+  /** In the tab named, whichever is showing. */
+  add: ({ step: tab }) => (tab === 'companies' ? ACTIONS['new-company']() : create(tab)),
   new: () => (state.tab === 'companies' ? ACTIONS['new-company']() : create(state.tab)),
   dismiss: () => {
     Object.assign(state[state.tab], { selected: null, detail: null })
@@ -883,11 +931,12 @@ const ACTIONS = {
   },
   take: ({ tab, row }) => patch(tab, row.id, { owner_sub: state.me.sub }),
   comment: async ({ tab, row }) => {
-    const key = draftKey()
+    const key = draftKey(tab)
     const body = drafts.get(key) ?? ''
     if (!body.trim()) return $('#comment').focus()
     const answer = await api('POST', `${tab}/${row.id}/${tab === 'companies' ? 'notes' : 'comments'}`, { body })
-    drafts.delete(key)
+    // Unless more was typed while it was on its way.
+    if (drafts.get(key) === body) draft(key, '')
     if (tab === 'companies') await select(tab, row.id)
     else if (state[tab].selected === String(row.id)) {
       state[tab].detail = answer
@@ -900,6 +949,11 @@ const ACTIONS = {
     paintDetail(tab)
     await reload(tab)
   },
+  /** The company something is from. */
+  company: ({ row }) => open('companies', row.company_id),
+  write: () => $('#comment')?.focus(),
+  move: async ({ row, step: stage }) => { if (row.stage !== stage) await patch('deals', row.id, { stage }) },
+  priority: async ({ row, step: priority }) => { if (row.priority !== priority) await patch('complaints', row.id, { priority }) },
   delete: async ({ tab, row }) => {
     const what = {
       deals: `Delete “${row.title}” and its timeline, for everyone?`,
@@ -908,6 +962,7 @@ const ACTIONS = {
     }[tab]
     if (!(await confirm(what, 'Delete', 'stop'))) return
     await api('DELETE', `${tab}/${row.id}`)
+    draft(`${tab}:${row.id}`, '')
     if (state[tab].selected === String(row.id)) Object.assign(state[tab], { selected: null, detail: null })
     paintDetail(tab)
     await reload(tab)
@@ -922,7 +977,7 @@ const ACTIONS = {
   'reopen-deal': ({ row }) => patch('deals', row.id, { stage: 'negotiation' }),
   'edit-deal': () => edit('deals', dealFields),
 
-  step: ({ row, btn }) => step(row, btn.dataset.step),
+  step: ({ row, step: next }) => step(row, next),
   'edit-complaint': () => edit('complaints', complaintFields),
 
   'new-company': async () => {
@@ -941,19 +996,19 @@ const ACTIONS = {
     if (!(await sheet(title, contactFields(), 'Add', (out) => api('POST', `companies/${row.id}/contacts`, out)))) return
     await Promise.all([select('companies', row.id), reload('companies')])
   },
-  'edit-contact': async ({ row, btn }) => {
-    const contact = state.companies.detail.contacts.find((c) => String(c.id) === btn.dataset.id)
+  'edit-contact': async ({ row, id }) => {
+    const contact = state.companies.detail.contacts.find((c) => String(c.id) === id)
     const save = (out) => api('PATCH', `contacts/${contact.id}`, out)
     if (await sheet('Edit contact', contactFields(contact), 'Save', save)) await select('companies', row.id)
   },
-  'delete-contact': async ({ row, btn }) => {
+  'delete-contact': async ({ row, id }) => {
     if (!(await confirm('Remove this contact?', 'Remove'))) return
-    await api('DELETE', `contacts/${btn.dataset.id}`)
+    await api('DELETE', `contacts/${id}`)
     await Promise.all([select('companies', row.id), reload('companies')])
   },
-  'delete-note': async ({ row, btn }) => {
+  'delete-note': async ({ row, id }) => {
     if (!(await confirm('Delete this note?', 'Delete'))) return
-    await api('DELETE', `notes/${btn.dataset.id}`)
+    await api('DELETE', `notes/${id}`)
     await select('companies', row.id)
   },
   'new-deal-here': ({ row }) => create('deals', row),
@@ -962,76 +1017,257 @@ const ACTIONS = {
 
 /** One at a time: a second click on *Add* while the first is in flight is not a second note. */
 let busy = false
-async function act(name, btn) {
+async function act(name, { row, ...given } = {}) {
   if (busy) return
   busy = true
   const tab = state.tab
   try {
-    await ACTIONS[name]({ tab, btn, row: state[tab].detail?.[NOUN[tab]] })
+    await ACTIONS[name]({ tab, row: row ?? state[tab].detail?.[NOUN[tab]], ...given })
   } finally {
     busy = false
   }
 }
 
-$('#crm').addEventListener('click', (e) => {
+function refresh() {
+  go(
+    (async () => {
+      if (!state.options) return start()
+      const { tab } = state
+      await Promise.all([reload(tab), state[tab].selected ? select(tab, state[tab].selected) : null])
+    })(),
+  )
+}
+
+/** From the toolbar or the View menu, and shown in both. */
+function setFilter(key, value) {
+  const { tab } = state
+  state[tab][key] = value
+  filters[key].value = value
+  syncMenus()
+  go(reload(tab))
+}
+
+let searchTimer = 0
+function search(text) {
+  const { tab } = state
+  state[tab].q = text.trim()
+  clearTimeout(searchTimer)
+  searchTimer = setTimeout(() => go(reload(tab)), 250)
+}
+
+/* --- menus -------------------------------------------------------------------------- */
+
+/**
+ * Everything that can be done to one deal, complaint or company: the menu named
+ * after it, and what a right-click offers. Without a `row` nothing is picked,
+ * and the same commands are there but off. What may come next, and who may
+ * delete, is what the service said of this row.
+ */
+function commands(tab, row) {
+  const item = (label, name, more = {}) => {
+    const { step: to, ...rest } = more
+    return { label, ...rest, disabled: !row || !!more.disabled, onSelect: () => go(act(name, { row: row ?? undefined, step: to })) }
+  }
+  const line = { separator: true }
+  const o = state.options
+  const ends = [
+    item(tab === 'companies' ? 'Write a Note' : 'Write a Comment', 'write', { shortcut: 'Alt+M' }),
+    line,
+    item('Delete…', 'delete', { shortcut: 'Del', disabled: !row?.mayDelete }),
+  ]
+  const edit = (name) => item('Edit…', name, { shortcut: 'Alt+E' })
+  if (tab === 'companies') {
+    return [
+      edit('edit-company'),
+      item('New Contact…', 'add-contact'),
+      item('New Deal Here…', 'new-deal-here'),
+      item('New Complaint Here…', 'new-complaint-here'),
+      ...ends,
+    ]
+  }
+  const people = [
+    item('Assign to Me', 'take', { disabled: row?.owner_sub === state.me?.sub }),
+    row && !row.company_id ? item('Add to Companies', 'adopt') : item('Show Company', 'company'),
+  ]
+  if (tab === 'deals') {
+    const open = !row || o?.stages[row.stage]?.open
+    return [
+      edit('edit-deal'),
+      ...people,
+      line,
+      ...Object.entries(o?.stages ?? {})
+        .filter(([, s]) => s.open)
+        .map(([id, s]) => item(`Move to ${s.label}`, 'move', { step: id, checked: row?.stage === id, disabled: !open })),
+      line,
+      ...(open ? [item('Won', 'won'), item('Lost…', 'lost')] : [item('Reopen', 'reopen-deal')]),
+      line,
+      ...ends,
+    ]
+  }
+  const done = isDone(row)
+  return [
+    edit('edit-complaint'),
+    ...people,
+    line,
+    ...(row?.next ?? []).map((s) => item(stepLabel(row, s), 'step', { step: s })),
+    ...(row?.next?.length ? [line] : []),
+    ...Object.entries(o?.priorities ?? {}).map(([id, p]) =>
+      item(`Priority: ${p.label}`, 'priority', { step: id, checked: row?.priority === id, disabled: done }),
+    ),
+    line,
+    ...ends,
+  ]
+}
+
+const newItem = (tab, more) => ({ label: NEW[tab], disabled: !state.options, onSelect: () => go(act('add', { step: tab })), ...more })
+
+/** Told to the desktop only when something in them reads differently. */
+let menusShown = ''
+function syncMenus() {
+  const { tab } = state
+  const t = state[tab]
+  const ready = !!state.options
+  const filter = (key, of) =>
+    of.map(([value, label]) => ({ label, checked: t[key] === value, disabled: !ready, onSelect: () => setFilter(key, value) }))
+  const menus = [
+    {
+      title: 'File',
+      items: [
+        newItem('deals', { shortcut: 'Alt+N' }),
+        newItem('complaints', { shortcut: 'Alt+Shift+N' }),
+        newItem('companies', { shortcut: 'Alt+Shift+C' }),
+        { separator: true },
+        { label: 'Refresh', shortcut: 'Alt+R', onSelect: refresh },
+        { separator: true },
+        { label: 'Close', shortcut: 'Alt+W', onSelect: () => bw.close() },
+      ],
+    },
+    { title: { deals: 'Deal', complaints: 'Complaint', companies: 'Company' }[tab], items: commands(tab, current(tab)) },
+    {
+      title: 'View',
+      items: [
+        ...Object.entries(TABS).map(([id, label], i) => ({
+          label, shortcut: `Alt+${i + 1}`, checked: id === tab, disabled: !ready, onSelect: () => id !== state.tab && show(id),
+        })),
+        { separator: true },
+        ...(VIEWS[tab] ? [...filter('view', VIEWS[tab]), { separator: true }, ...filter('owner', OWNERS), { separator: true }] : []),
+        { label: 'Search', shortcut: 'Alt+F', disabled: !ready, onSelect: () => filters.q.select() },
+        { label: 'Hide Details', disabled: tab === 'companies' || !t.detail, onSelect: () => go(act('dismiss')) },
+      ],
+    },
+  ]
+  // The row is part of it: an item acts on the row it was made for.
+  const now = JSON.stringify([tab, current(tab), menus])
+  if (now === menusShown) return
+  menusShown = now
+  void bw.setMenus(menus)
+}
+
+/** The id of what is under the pointer in the list. */
+function rowAt(target) {
+  if (state.tab !== 'companies') return target.closest('[data-id]')?.dataset.id
+  const at = [...list.children].indexOf(target.closest('.b-list-item'))
+  return at < 0 ? undefined : String(state.companies.list[at].id)
+}
+
+main.addEventListener('contextmenu', (e) => {
+  if (!state.options) return
+  if (list.contains(e.target)) {
+    e.preventDefault()
+    const { tab } = state
+    const id = rowAt(e.target)
+    const at = { clientX: e.clientX, clientY: e.clientY }
+    if (!id) return void bw.popupMenu([newItem(tab), { separator: true }, { label: 'Refresh', onSelect: refresh }], at)
+    // What may be done to it is in its details, so those come first.
+    return go(
+      select(tab, id).then(() => {
+        const row = current(tab)
+        if (row && String(row.id) === id && state.tab === tab) return bw.popupMenu(commands(tab, row), at)
+      }),
+    )
+  }
+  // Text picked out in the details is there to be copied, which only the browser's own menu can do.
+  if (String(getSelection())) return
+  const contact = e.target.closest('[data-contact]')
+  const note = e.target.closest('[data-note]')
+  const { contacts = [], notes = [] } = state.companies.detail ?? {}
+  if (contact) {
+    const id = contact.dataset.contact
+    const own = contacts.find((c) => String(c.id) === id)
+    void bw.popupMenu([
+      { label: 'Edit…', onSelect: () => go(act('edit-contact', { id })) },
+      { label: 'Remove…', disabled: !own?.mayDelete, onSelect: () => go(act('delete-contact', { id })) },
+    ], e)
+  } else if (note && notes.find((n) => String(n.id) === note.dataset.note)?.mayDelete) {
+    void bw.popupMenu([{ label: 'Delete Note…', onSelect: () => go(act('delete-note', { id: note.dataset.note })) }], e)
+  }
+})
+
+/* --- the mouse and the keyboard ------------------------------------------------------ */
+
+main.addEventListener('click', (e) => {
   const btn = e.target.closest('button')
-  // Nothing can be drawn before the service has said what the choices are.
-  if (btn?.dataset.tab) return void (state.options && show(btn.dataset.tab))
   if (btn?.dataset.open) return go(open(btn.dataset.open, btn.dataset.id))
-  if (btn?.dataset.act) return go(act(btn.dataset.act, btn))
-  const row = e.target.closest('#list [data-id]')
+  if (btn?.dataset.act) return go(act(btn.dataset.act, { id: btn.dataset.id, step: btn.dataset.step }))
+  // The company list is a widget, and says for itself what was picked.
+  const row = state.tab !== 'companies' && list?.contains(e.target) && e.target.closest('[data-id]')
   if (row) go(select(state.tab, row.dataset.id))
 })
 
-$('#crm').addEventListener('keydown', (e) => {
-  if ((e.key === 'Enter' || e.key === ' ') && e.target.matches('#list [data-id]')) {
+main.addEventListener('keydown', (e) => {
+  if (e.altKey || state.tab === 'companies' || !list?.contains(e.target) || !e.target.matches('[data-id]')) return
+  if (e.key === 'Enter' || e.key === ' ') {
     e.preventDefault()
     go(select(state.tab, e.target.dataset.id))
+  } else if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
+    e.preventDefault()
+    const rows = [...list.querySelectorAll('[data-id]')]
+    rows[rows.indexOf(e.target) + (e.key === 'ArrowUp' ? -1 : 1)]?.focus()
+  } else if (e.key === 'Delete' && e.target.dataset.id !== state[state.tab].selected) {
+    // The menu's Del is for what is picked, and the keyboard can be on another.
+    e.preventDefault()
+    const { tab } = state
+    const { id } = e.target.dataset
+    go(
+      select(tab, id).then(() => {
+        const row = current(tab)
+        if (row && String(row.id) === id && row.mayDelete) return act('delete', { row })
+      }),
+    )
   }
 })
 
-let searchTimer = 0
-$('#crm').addEventListener('input', (e) => {
-  if (e.target.id === 'comment') drafts.set(draftKey(), e.target.value)
-  else if (e.target.dataset.filter === 'q') {
-    const tab = state.tab
-    state[tab].q = e.target.value.trim()
-    clearTimeout(searchTimer)
-    searchTimer = setTimeout(() => go(reload(tab)), 250)
-  }
+main.addEventListener('input', (e) => {
+  if (e.target.id === 'comment') draft(draftKey(), e.target.value)
 })
 
-$('#crm').addEventListener('change', (e) => {
-  const tab = state.tab
-  const { filter, set } = e.target.dataset
-  if (filter && filter !== 'q') {
-    state[tab][filter] = e.target.value
-    go(reload(tab))
-  } else if (set) {
-    // Refused: put the menu back to what is true.
-    go(patch(tab, state[tab].selected, { [set]: e.target.value }).catch(() => paintDetail(tab)))
-  }
+main.addEventListener('change', (e) => {
+  const { tab } = state
+  const { set } = e.target.dataset
+  if (!set) return
+  // Refused: put the menu back to what is true.
+  go(patch(tab, state[tab].detail[NOUN[tab]].id, { [set]: e.target.value }).catch(() => paintDetail(tab)))
 })
 
 /* --- dragging a deal along the board ------------------------------------------------ */
 
-// The Stage menu in the detail pane does the same, for a keyboard or a touch
+// The Stage menu in the detail pane and *Move to…* in the Deal menu do the same, for a keyboard or a touch
 // screen, where the browser's own drag and drop never starts.
 let dragged = null
 const column = (e) => (dragged ? e.target.closest?.('.crm-col') : null)
 
-$('#main').addEventListener('dragstart', (e) => {
+main.addEventListener('dragstart', (e) => {
   const card = e.target.closest?.('.crm-card')
   if (!card) return
   dragged = card.dataset.id
   e.dataTransfer.effectAllowed = 'move'
   e.dataTransfer.setData('text/plain', dragged)
 })
-$('#main').addEventListener('dragend', () => {
+main.addEventListener('dragend', () => {
   dragged = null
   for (const c of document.querySelectorAll('.crm-col')) delete c.dataset.over
 })
-$('#main').addEventListener('dragover', (e) => {
+main.addEventListener('dragover', (e) => {
   const over = column(e)
   if (over) e.preventDefault()
   for (const c of document.querySelectorAll('.crm-col')) {
@@ -1039,7 +1275,7 @@ $('#main').addEventListener('dragover', (e) => {
     else delete c.dataset.over
   }
 })
-$('#main').addEventListener('drop', (e) => {
+main.addEventListener('drop', (e) => {
   const over = column(e)
   if (!over) return
   e.preventDefault()
@@ -1065,27 +1301,21 @@ async function moveTo(deal, stage) {
 /* --- start ---------------------------------------------------------------- */
 
 async function start() {
-  state.me = await api('GET', 'me')
-  $('#me').textContent = `Signed in as ${state.me.displayName}`
-  state.options = await bw.api.json('GET', 'options').catch((err) => {
-    // Only a service rolled back to before 1.1 has no such path.
-    throw err.status === 404
-      ? new Error("The CRM's service is an older version than this window. Ask your administrator to update it from Coffee Shop.")
-      : err
-  })
+  try {
+    state.me = await api('GET', 'me')
+    whoami.textContent = `Signed in as ${state.me.displayName}`
+    state.options = await bw.api.json('GET', 'options').catch((err) => {
+      // Only a service rolled back to before 1.1 has no such path.
+      throw err.status === 404
+        ? new Error("The CRM's service is an older version than this window. Ask your administrator to update it from Coffee Shop.")
+        : err
+    })
+  } catch (err) {
+    main.replaceChildren(el('div', { class: 'crm-empty crm-refused' }, el('p', null, explain(err)), ui.button('Try Again', refresh)))
+    throw err
+  }
+  show(state.tab)
 }
 
-$('#refresh').addEventListener('click', () => {
-  go(
-    (async () => {
-      if (!state.options) {
-        await start()
-        return show(state.tab)
-      }
-      const { tab } = state
-      await Promise.all([reload(tab), state[tab].selected ? select(tab, state[tab].selected) : null])
-    })(),
-  )
-})
-
-go(start().then(() => show('deals')))
+syncMenus()
+go(start())

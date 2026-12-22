@@ -38,13 +38,15 @@ const titleCase = (slug) =>
  */
 const defaultId = (slug) => `com.example.${slug.split('-').join('')}`
 
+const typesOf = (extensions) => (extensions.length ? extensions : ['.txt'])
+
 function manifestFor({ id, name, slug, publisher, summary, description, extensions }) {
   // Written by hand rather than through JSON.stringify of an object: the field
   // order in docs/packages.md is the order an author reads them in, and the
   // window box stays on one line the way iconedit's does.
   const lines = [
     '{',
-    '  "format": 1,',
+    '  "format": 2,',
     `  "id": ${JSON.stringify(id)},`,
     `  "name": ${JSON.stringify(name)},`,
     '  "version": "1.0.0",',
@@ -61,7 +63,9 @@ function manifestFor({ id, name, slug, publisher, summary, description, extensio
     '  "window": { "defaultW": 480, "defaultH": 360, "minW": 280, "minH": 200 },',
   )
   if (extensions.length) lines.push(`  "extensions": ${JSON.stringify(extensions)},`)
-  lines.push('  "permissions": ["fs"]', '}', '')
+  // The types it opens, or plain text: enough to be a working editor, and
+  // nothing of the user's that they have not picked.
+  lines.push('  "permissions": ["documents"],', `  "documents": ${JSON.stringify(typesOf(extensions))}`, '}', '')
   return lines.join('\n')
 }
 
@@ -86,9 +90,7 @@ const ICON = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">
 `
 
 function entryFor({ name, extensions }) {
-  const subject = extensions.length
-    ? `\`notes.txt\` in its own folder -- or, when Tracker opened it\n * on a \`${extensions[0]}\`, that file.`
-    : '`notes.txt` in its own folder.'
+  const [type] = typesOf(extensions)
 
   return `/*
  * ${name} -- a BeanWeb package.
@@ -97,128 +99,140 @@ function entryFor({ name, extensions }) {
  * zip, and the browser runs this as it stands. Everything it can reach goes
  * through \`window.bw\`; docs/packages.md is the whole API.
  *
+ * The window is the desktop's. It draws the menu bar and the file panels, and
+ * \`bw.ui\` and the stylesheet already in this page are the ones it is made of
+ * itself, so there is no colour in here and dark mode needs nothing done.
+ *
  * Three things this frame cannot do, all on purpose:
  *
- *   - \`alert()\`, \`confirm()\` and \`prompt()\` are blocked. The iframe is
- *     sandboxed with \`allow-scripts\` and nothing else, so there is no
- *     \`allow-modals\`. Ask with \`bw.alert(text, kind, buttons)\`, which
- *     resolves the index of the button pressed.
- *   - A \`<form>\` never submits, and its \`submit\` event never fires: there
- *     is no \`allow-forms\` either. Use buttons, and handle Enter yourself.
- *   - \`fetch()\` never leaves. The document carries \`connect-src 'none'\`, so
- *     a package cannot send anywhere what it is allowed to read.
- *
- * This one edits ${subject}
+ *   - \`alert()\`, \`confirm()\` and \`prompt()\` are blocked. Ask with
+ *     \`bw.alert(text, kind, buttons)\`, which resolves the index of the button
+ *     pressed, or with \`ui.prompt\` and \`ui.sheet\`.
+ *   - A \`<form>\` never submits, and its \`submit\` event never fires.
+ *     \`ui.sheet\` handles Enter for you.
+ *   - \`fetch()\` never leaves: a package cannot send anywhere what it reads.
  */
 
-/** Inside /boot/home/packages/<id>/, which is the only place we may write. */
-const STORE = 'notes.txt'
+const { ui } = bw
 
-const app = {
-  /** The document Tracker opened us on, or null. Set by bw.ready(). */
+const UNTITLED = 'Untitled${type}'
+
+const doc = {
+  /** Where it is on the disk, or null for one that never has been. */
   path: null,
+  name: UNTITLED,
+  /** The text as it is there. */
   saved: '',
 }
 
-/* --- markup and style ---------------------------------------------------
+/* --- the window ---------------------------------------------------------- */
+
+const text = ui.textField({ multiline: true, label: 'Text', onInput: changed })
+text.style.flex = '1'
+const status = ui.statusLine()
+document.body.append(text, status)
+
+const isDirty = () => text.value !== doc.saved
+
+/** After every change: the mark in the title, the menus and the status line. */
+function changed() {
+  void bw.setDirty(isDirty())
+  void bw.setMenus([
+    {
+      title: 'File',
+      items: [
+        { label: 'New', shortcut: 'Alt+N', onSelect: startNew },
+        { label: 'Open…', shortcut: 'Alt+O', onSelect: open },
+        { separator: true },
+        { label: 'Save', shortcut: 'Alt+S', disabled: !isDirty(), onSelect: save },
+        { label: 'Save as…', shortcut: 'Alt+Shift+S', onSelect: saveAs },
+        { separator: true },
+        { label: 'Close', shortcut: 'Alt+W', onSelect: () => bw.close() },
+      ],
+    },
+  ])
+  status.set(doc.path || 'Not saved yet', ui.spacer(), text.value.length + ' chars')
+}
+
+/** The window now shows this document. */
+function adopt(path, name, content) {
+  Object.assign(doc, { path, name, saved: content })
+  text.value = content
+  void bw.setTitle(name)
+  changed()
+}
+
+/* --- files ---------------------------------------------------------------
  *
- * The frame is a bare document with none of BeanWeb's CSS in it, so a package
- * draws its own chrome. These greys are the R5 panel ramp; the real ones and
- * the tint_color() arithmetic behind them are in src/styles/tokens.css.
+ * Picking a file in the desktop's panel is what lets this package reach it,
+ * and only that file, until the window closes. The \`documents\` list in
+ * manifest.json is the types it may ask for.
  */
 
-document.body.innerHTML = [
-  '<div class="bar">',
-  '  <button id="save">Save</button>',
-  '  <button id="revert">Revert</button>',
-  '  <span class="where" id="where"></span>',
-  '</div>',
-  '<textarea id="text" spellcheck="false"></textarea>',
-].join('')
+async function startNew() {
+  if (await confirmDiscard('starting another')) adopt(null, UNTITLED, '')
+}
 
-const style = document.createElement('style')
-style.textContent = \`
-html, body { height: 100%; }
-body { margin: 0; display: flex; flex-direction: column;
-       font: 12px/15px system-ui, sans-serif; color: #000; background: #d8d8d8; }
-.bar { display: flex; align-items: center; gap: 6px; padding: 6px 8px;
-       border-bottom: 1px solid #979797; }
-.where { margin-left: auto; color: #565656; overflow: hidden;
-         text-overflow: ellipsis; white-space: nowrap; }
-button { font: inherit; padding: 2px 12px; background: #d8d8d8; color: #000;
-         border: 1px solid #979797; border-radius: 3px;
-         box-shadow: inset 1px 1px 0 #fff, inset -1px -1px 0 #b0b0b0; }
-button:active { box-shadow: inset 1px 1px 0 #b0b0b0; }
-button:disabled { color: #969696; box-shadow: none; }
-textarea { flex: 1; margin: 0; padding: 8px; border: 0; resize: none;
-           font: 12px/16px ui-monospace, monospace; color: #000; background: #fff; }
-textarea:focus { outline: 2px solid #0000e5; outline-offset: -2px; }
-\`
-document.head.appendChild(style)
+async function open() {
+  if (!(await confirmDiscard('opening another'))) return
+  const file = await bw.openPanel()
+  if (file) await load(file.path, file.name)
+}
 
-const el = (id) => document.getElementById(id)
-const text = el('text')
+async function load(path, name) {
+  const content = await bw.fs.read(path)
+  if (content === null) await bw.alert('"' + name + '" is not there any more.', 'stop')
+  else adopt(path, name, content)
+}
 
-/* --- the bridge ---------------------------------------------------------- */
+/** Both resolve to whether it was saved, which is what the close prompt asks. */
+async function save() {
+  return doc.path ? write(doc.path, doc.name) : saveAs()
+}
+
+async function saveAs() {
+  const file = await bw.savePanel(doc.name)
+  return file ? write(file.path, file.name) : false
+}
+
+async function write(path, name) {
+  const content = text.value
+  try {
+    await bw.fs.write(path, content)
+  } catch (err) {
+    await bw.alert('"' + name + '" was not saved. ' + err.message, 'stop')
+    return false
+  }
+  Object.assign(doc, { path, name, saved: content })
+  void bw.setTitle(name)
+  changed()
+  return !isDirty()
+}
+
+/** Before anything that throws the text away. False if it must not be. */
+async function confirmDiscard(what) {
+  if (!isDirty()) return true
+  const answer = await bw.alert(
+    'Save changes to "' + doc.name + '" before ' + what + '?',
+    'warn',
+    ['Cancel', "Don't save", 'Save'],
+  )
+  return answer === 1 || (answer === 2 && (await save()))
+}
+
+/* --- boot ---------------------------------------------------------------- */
 
 async function boot() {
-  /*
-   * \`ready\` is the first call every package makes. It names the package, the
-   * folder it may write to, and the document it was opened on -- \`path\` is
-   * null unless the user double-clicked a file this package claims.
-   */
-  const info = await bw.ready()
-  app.path = info.path
-
-  await bw.setTitle(app.path ? app.path.split('/').pop() : '${name}')
-  el('where').textContent = app.path || info.root + '/' + STORE
-
-  await load()
-
-  el('save').addEventListener('click', save)
-  el('revert').addEventListener('click', load)
-  text.addEventListener('input', paint)
-  window.addEventListener('keydown', (e) => {
-    // R5 used Alt where other systems use Ctrl, and BeanWeb keeps that.
-    if (e.altKey && e.key.toLowerCase() === 's') {
-      e.preventDefault()
-      save()
-    }
-  })
+  // What the desktop's own Save button runs when the window is closed.
+  bw.onSave(save)
+  // \`path\` is the document Tracker opened this window on, or null.
+  const { path } = await bw.ready()
+  adopt(null, UNTITLED, '')
+  if (path) await load(path, path.split('/').pop())
+  text.focus()
 }
 
-/*
- * A relative path is resolved inside the package folder and refused if it
- * lands anywhere else, so \`../\` buys nothing. The opened document is the one
- * exception: it is named absolutely, and only that exact path is reachable.
- */
-async function load() {
-  const content = await bw.fs.read(app.path || STORE)
-  text.value = app.saved = content === null ? '' : content
-  paint()
-}
-
-async function save() {
-  try {
-    await bw.fs.write(app.path || STORE, text.value)
-    app.saved = text.value
-    paint()
-  } catch (err) {
-    // Every bw call rejects with the host's own reason: a path outside the
-    // package folder, a permission the manifest did not ask for, a full disk.
-    await bw.alert(String((err && err.message) || err), 'stop')
-  }
-}
-
-function paint() {
-  const dirty = text.value !== app.saved
-  el('save').disabled = !dirty
-  el('revert').disabled = !dirty
-}
-
-boot().catch((err) => {
-  document.body.textContent = String((err && err.message) || err)
-})
+boot().catch((err) => bw.alert(String((err && err.message) || err), 'stop'))
 `
 }
 

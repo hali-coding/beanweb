@@ -45,8 +45,8 @@ and whoever actually ships this decides both later.
 ## 2. Read what it wrote
 
 Read the generated `pkgs/<slug>/main.js` before changing anything — it is a
-complete worked pattern for the `bw` bridge (ready/setTitle/fs/alert, the
-CSS-in-JS chrome, the keydown handler) and the fastest way to see the shape
+complete worked pattern for the `bw` bridge (menus, file panels, unsaved work,
+`bw.ui`) and the fastest way to see the shape
 this format wants. You are about to gut its *content*, not its *structure*.
 
 ## 3. Replace the body with the actual purpose
@@ -57,30 +57,35 @@ constraints — they are load-bearing, not style:
 - **Plain ES2020, one file, no build step, no imports.** The browser runs
   exactly what is in the zip.
 - **Only `window.bw`** reaches outside the frame: `bw.ready()`, `bw.setTitle()`,
-  `bw.close()`, `bw.alert(text, kind, buttons)`, and — only with the `fs`
-  permission — `bw.fs.read/write/list/remove(path)`. Nothing else crosses the
-  boundary.
+  `bw.close()`, `bw.alert(text, kind, buttons)`, `bw.setMenus()`,
+  `bw.popupMenu()`, `bw.setDirty()`, `bw.onSave()`; with the `documents`
+  permission `bw.openPanel()` and `bw.savePanel()`; and with `fs`
+  `bw.fs.read/write/list/remove(path)` in its own folder. Nothing else crosses
+  the boundary.
 - **No `alert()`, `confirm()`, `prompt()`.** The sandbox has no `allow-modals`.
-  Any yes/no or text-entry moment the purpose needs has to be drawn by hand
-  (`iconedit`'s name sheet and file list in `pkgs/iconedit/main.js` are the
-  worked example) or asked through `bw.alert`, which only returns a button
-  index.
+  Ask a question with `bw.alert`, for one line of text with `ui.prompt`, and
+  for anything longer with `ui.sheet`.
 - **No `<form>`.** There is no `allow-forms` either, and a blocked
   submission never fires `submit`, so an `onsubmit` handler is dead code even
-  with `preventDefault()`. Use `type="button"` buttons and handle Enter in a
-  `keydown` listener (`pkgs/crm/main.js`'s `sheet()` is the example).
+  with `preventDefault()`. `ui.sheet` handles Enter and Esc.
 - **No network.** `connect-src 'none'` means `fetch` never leaves the frame.
   If the purpose implies calling out anywhere, that part of it cannot be built
   as a package; say so rather than writing a `fetch` that will silently fail.
-- **Draw its own chrome.** The frame has none of BeanWeb's CSS. A `<style>`
-  block in the R5 panel-grey palette (`#d8d8d8` panel, `#979797` hairline,
-  `#0000e5` focus) reads as native; anything wildly different reads as a
-  stranger's app inside the desktop, which is a fine choice too if the purpose
-  calls for it (a game, a colour tool).
-- **Only touch storage the manifest asks for.** Keep `permissions: ["fs"]`
-  only if the app actually persists something; drop it (and the `bw.fs` calls)
-  for a pure tool that holds no state, or state that only needs to last the
-  window's lifetime. A package is asked about its permissions before install,
+- **Look like the desktop, which is the easy way.** Keep `"format": 2`: the page
+  then has BeanWeb's own stylesheet, and `bw.ui` builds its buttons, fields,
+  lists, tabs, boxes and status line. Put every command in the menu bar with
+  `bw.setMenus` and a shortcut; the window's own buttons are for what is used
+  all the time. A `<style>` block is for layout only. Never write a colour for
+  chrome or its text -- use the tokens (`var(--panel)`, `var(--panel-text)`,
+  `var(--document)`…), or it breaks in dark mode. A colour of the app's own
+  needs a light and a `:root[data-theme="dark"]` value. Only artwork and a
+  game's playing surface keep fixed colours. A canvas asks `bw.theme()` and
+  redraws on `bw.onTheme()`.
+- **Ask only for what it uses.** `documents` (with its list of types) is for
+  files the user picks; `fs` is for what the app keeps for itself, like
+  settings or a high score. A pure tool needs neither: drop the fields.
+- **Say when there is unsaved work.** `bw.setDirty(true)` and `bw.onSave(fn)`
+  are what make closing the window ask first. A package is asked about its permissions before install,
   so don't request one for the sake of the scaffold's habit.
 - **If `extensions` is set**, use `bw.ready().path` for the opened document —
   it is the one file outside the package folder this app may read and write,
@@ -99,22 +104,24 @@ node pkgs/build.mjs <slug>            # rebuild after every edit
 npx vitest run tests/pkgs.test.ts     # the format itself still holds
 ```
 
-`tests/pkgs.test.ts` only exercises `iconedit` and the `init` scaffold, not
-this specific package — passing it proves the *build tool*, not the new app.
+`tests/pkgs.test.ts` checks of this package only that it is format 2 and has
+menus — passing it proves the *build tool*, not the new app.
 For the app itself, install and drive it in a real browser: the `run-beanweb`
 skill's driver can open Coffee Shop, feed it `pkgs/dist/<id>.pkg` through
 *File → Install from This computer…*'s file chooser, launch the app from the
 Deskbar, and drive `.sandbox-frame` with
 `page.frameLocator(...)`. This matters more here than almost anywhere else in
 the repo — jsdom never executes an iframe's scripts, so nothing about whether
-the entry script actually runs can be caught any other way. Do this rather
+the entry script actually runs can be caught any other way. Look at it in
+light and in dark (*Preferences → Appearance*), and switch with work in the
+window: nothing may be lost. Do this rather
 than reporting the package done on `node --check` and a build alone.
 
 ## Don't
 
-- Don't invent a second permission or bridge verb — `fs` is the only
-  permission `PERMISSIONS` in `src/lib/packages/types.ts` grants today, and a
-  package cannot ask its way to more (see `docs/packages.md` → Permissions).
+- Don't invent a permission or bridge verb. `PERMISSIONS` in
+  `src/lib/packages/types.ts` is the whole list, and a package cannot ask its
+  way to more (see `docs/packages.md` → Permissions).
 - Don't reach into `src/` from the package, or the reverse. The whole point of
   `pkgs/` is that it doesn't need to.
 - Don't ship the scaffold's placeholder id. Mention it in the summary you give

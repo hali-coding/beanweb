@@ -57,7 +57,7 @@ const BLOOM_MAX = 30
 /*
  * A game is a play surface, not chrome: like Tetris and Bean Challenge in
  * BeanWeb proper, it keeps a palette of its own instead of the R5 panel ramp.
- * The bar above it does not -- that part is chrome and is grey.
+ * The rest of the window is chrome, and follows the theme.
  */
 const C = {
   sky: '#0b1020',
@@ -86,47 +86,60 @@ const clamp = (v, lo, hi) => (v < lo ? lo : v > hi ? hi : v)
 
 /* --- markup and style ---------------------------------------------------
  *
- * The frame is a bare document with none of BeanWeb's CSS in it, so a package
- * draws its own chrome. These greys are the R5 panel ramp; the real ones and
- * the tint_color() arithmetic behind them are in src/styles/tokens.css.
+ * The window's own parts are `bw.ui`, the desktop's widgets. Only the well
+ * the field sits in has CSS of its own.
  */
 
-document.body.innerHTML = [
-  '<div class="bar">',
-  '  <button id="new">New Game</button>',
-  '  <button id="pause">Pause</button>',
-  '  <span class="stat">Score <b id="score">0</b></span>',
-  '  <span class="stat">Wave <b id="wave">1</b></span>',
-  '  <span class="stat high">Best <b id="high">0</b></span>',
-  '</div>',
-  '<div class="stage" id="stage"><canvas id="field" tabindex="0"></canvas></div>',
-].join('')
+const { ui } = bw
+
+const newButton = ui.button('New game', () => {
+  restart()
+  canvas.focus()
+})
+const pauseButton = ui.button('Pause', () => {
+  setPaused(!game.paused)
+  canvas.focus()
+}, { class: 'pause' })
+const scoreText = ui.el('b', null, '0')
+const waveText = ui.el('b', null, '1')
+const highText = ui.el('b', null, '0')
+const canvas = ui.el('canvas', { tabIndex: 0, 'aria-label': 'The field' })
+const stage = ui.el('div', { class: 'stage bevel-sunken' }, canvas)
+
+document.body.append(
+  ui.toolbar(
+    newButton,
+    pauseButton,
+    ui.el('span', { class: 'stat' }, 'Score ', scoreText),
+    ui.el('span', { class: 'stat' }, 'Wave ', waveText),
+    ui.spacer(),
+    ui.el('span', { class: 'stat' }, 'Best ', highText),
+  ),
+  stage,
+  ui.statusLine('Click or Space fires · 1 2 3 fire one gun · Arrows aim · P pause'),
+)
 
 const style = document.createElement('style')
 style.textContent = `
-html, body { height: 100%; }
-body { margin: 0; display: flex; flex-direction: column; overflow: hidden;
-       font: 12px/15px system-ui, sans-serif; color: #000; background: #d8d8d8; }
-.bar { display: flex; align-items: center; gap: 8px; padding: 5px 8px;
-       border-bottom: 1px solid #979797; flex: none; }
-.stat { color: #565656; white-space: nowrap; }
-.stat b { color: #000; font-weight: bold; font-variant-numeric: tabular-nums; }
-.high { margin-left: auto; }
-button { font: inherit; padding: 2px 12px; background: #d8d8d8; color: #000;
-         border: 1px solid #979797; border-radius: 3px;
-         box-shadow: inset 1px 1px 0 #fff, inset -1px -1px 0 #b0b0b0; }
-button:active { box-shadow: inset 1px 1px 0 #b0b0b0; }
-button:focus-visible { outline: 2px solid #0000e5; outline-offset: 1px; }
-.stage { flex: 1; min-height: 0; background: ${C.sky}; touch-action: none; }
+/* One row whatever the score is, or the field would move as it grew. */
+.b-toolbar { flex-wrap: nowrap; }
+.b-toolbar .b-button { flex: none; }
+.pause { width: 76px; }
+.stat { margin-left: 4px; color: var(--panel-text-dim); white-space: nowrap; }
+.stat b { color: var(--panel-text); font-weight: 400; font-variant-numeric: tabular-nums; }
+@media (max-width: 430px) {
+  .b-toolbar .b-button { min-width: 0; padding: 0 6px; }
+  .b-toolbar .pause { width: 58px; }
+  .stat { margin-left: 0; }
+}
+/* The padding is the bevel's: the canvas would cover it. */
+.stage { flex: 1; min-height: 0; margin: 6px; padding: 2px; background: #000; touch-action: none; }
 canvas { display: block; width: 100%; height: 100%; cursor: crosshair; }
 canvas:focus { outline: none; }
-canvas:focus-visible { outline: 2px solid #0000e5; outline-offset: -2px; }
+canvas:focus-visible { outline: 2px solid ${C.aim}; outline-offset: -2px; }
 `
 document.head.appendChild(style)
 
-const el = (id) => document.getElementById(id)
-const stage = el('stage')
-const canvas = el('field')
 const ctx = canvas.getContext('2d')
 
 /* --- the canvas -----------------------------------------------------------
@@ -134,15 +147,16 @@ const ctx = canvas.getContext('2d')
  * The field is letterboxed in JavaScript rather than with `aspect-ratio`, for
  * the reason BeanWeb's own BASIC screen does it: CSS cannot letterbox against
  * both axes without the used width collapsing, and flex then quietly shrinks
- * the frame back. Measure the stage and do the arithmetic.
+ * the frame back. Measure the canvas and do the arithmetic; the stage's own
+ * width would count its padding.
  */
 
 const view = { scale: 1, offX: 0, offY: 0 }
 
 function layout() {
   const dpr = window.devicePixelRatio || 1
-  const cssW = stage.clientWidth
-  const cssH = stage.clientHeight
+  const cssW = canvas.clientWidth
+  const cssH = canvas.clientHeight
   if (!cssW || !cssH) return
   canvas.width = Math.round(cssW * dpr)
   canvas.height = Math.round(cssH * dpr)
@@ -475,7 +489,7 @@ function step(dt) {
 
 function score(n) {
   game.score += n
-  el('score').textContent = String(game.score)
+  scoreText.textContent = String(game.score)
 }
 
 function endWave() {
@@ -508,6 +522,7 @@ function endWave() {
   } else {
     game.state = 'between'
   }
+  paintBar()
 }
 
 function advance() {
@@ -570,8 +585,8 @@ function banner(title, lines) {
 }
 
 function render() {
-  const cssW = stage.clientWidth
-  const cssH = stage.clientHeight
+  const cssW = canvas.clientWidth
+  const cssH = canvas.clientHeight
   ctx.save()
   ctx.fillStyle = '#000'
   ctx.fillRect(0, 0, cssW, cssH)
@@ -695,7 +710,7 @@ function render() {
     banner('MUSHROOM COMMAND', [
       'Spores are falling on the patch.',
       'Click to bloom a cap where you click; anything',
-      'it touches is done for. Keys 1 2 3 pick a gun,',
+      'it touches is done for. Keys 1 2 3 fire one gun,',
       'arrows and space aim by hand, P pauses.',
       '',
       'Click or press space to start',
@@ -732,17 +747,6 @@ canvas.addEventListener('pointermove', (ev) => {
 })
 
 canvas.addEventListener('pointerdown', (ev) => {
-  /*
-   * Click-to-focus, the same shape BeanWeb's own Terminal needs: `.focus()`
-   * from a pointerdown is undone by the browser's default action, so it takes
-   * the preventDefault as well. Getting this wrong is quiet -- the mouse keeps
-   * firing and every key silently stops working, because a click that focuses
-   * nothing inside the frame leaves the *frame itself* unfocused and the
-   * keydown goes to the desktop instead. Which is why the canvas is
-   * `tabindex="0"` and this runs before anything else.
-   */
-  ev.preventDefault()
-  canvas.focus()
   if (game.state !== 'playing') {
     advance()
     return
@@ -755,15 +759,13 @@ canvas.addEventListener('pointerdown', (ev) => {
 })
 
 window.addEventListener('keydown', (ev) => {
-  const k = ev.key
-  // R5 used Alt where other systems use Ctrl, and BeanWeb keeps that.
-  if (ev.altKey && k.toLowerCase() === 'n') {
-    ev.preventDefault()
-    restart()
-    return
-  }
-  if (ev.altKey || ev.ctrlKey || ev.metaKey) return
+  // Alt+N and P are the menu's, and arrive here already answered.
+  if (ev.defaultPrevented || ev.altKey || ev.ctrlKey || ev.metaKey) return
+  if (document.querySelector('.b-sheet-scrim')) return
 
+  const k = ev.key
+  // These two press a button that was reached with Tab.
+  if ((k === ' ' || k === 'Enter') && ev.target.closest('button')) return
   const nudge = ev.shiftKey ? 16 : 6
   if (k === 'ArrowLeft') game.aim.x = clamp(game.aim.x - nudge, 0, W)
   else if (k === 'ArrowRight') game.aim.x = clamp(game.aim.x + nudge, 0, W)
@@ -775,16 +777,14 @@ window.addEventListener('keydown', (ev) => {
     else shootAt(game.aim)
   } else if (k === '1' || k === '2' || k === '3') {
     if (game.state === 'playing' && !game.paused) fire(game.aim.x, game.aim.y, Number(k) - 1)
-  } else if (k.toLowerCase() === 'p' || k === 'Escape') {
-    setPaused(!game.paused)
+  } else if (k === 'Escape' || k === 'P') {
+    // The menu's P is without Shift, which someone aiming fast is holding.
+    if (!ev.repeat) setPaused(!game.paused)
   } else {
     return
   }
   ev.preventDefault()
 })
-
-el('new').addEventListener('click', restart)
-el('pause').addEventListener('click', () => setPaused(!game.paused))
 
 function setPaused(on) {
   if (game.state !== 'playing') return
@@ -800,11 +800,52 @@ function restart() {
 }
 
 function paintBar() {
-  el('score').textContent = String(game.score)
-  el('wave').textContent = String(Math.max(1, game.wave))
-  el('high').textContent = String(high)
-  el('pause').disabled = game.state !== 'playing'
-  el('pause').textContent = game.paused ? 'Resume' : 'Pause'
+  scoreText.textContent = String(game.score)
+  waveText.textContent = String(Math.max(1, game.wave))
+  highText.textContent = String(high)
+  pauseButton.disabled = game.state !== 'playing'
+  pauseButton.textContent = game.paused ? 'Resume' : 'Pause'
+  paintMenus()
+}
+
+/* --- menus --------------------------------------------------------------- */
+
+let menusFor = ''
+
+function paintMenus() {
+  const label = game.paused ? 'Resume' : 'Pause'
+  const disabled = game.state !== 'playing'
+  // Only when an item changes: the bar is painted far more often than that.
+  if (menusFor === label + disabled) return
+  menusFor = label + disabled
+  bw.setMenus([
+    { title: 'Game', items: [
+      { label: 'New game', shortcut: 'Alt+N', onSelect: restart },
+      { label, shortcut: 'P', disabled, onSelect: () => setPaused(!game.paused) },
+      { separator: true },
+      { label: 'Close', shortcut: 'Alt+W', onSelect: () => bw.close() },
+    ] },
+    { title: 'Help', items: [{ label: 'How to play…', onSelect: showHelp }] },
+  ])
+}
+
+async function showHelp() {
+  const says = [
+    'Spores fall on your six mushroom patches. The game is over when a wave ends with no patch left.',
+    'Click to fire from the nearest gun. The cap that opens destroys every spore it touches.',
+    'Or aim with the arrow keys and fire with Space. 1, 2 and 3 fire the left, middle and right gun.',
+    'Lost guns are back with the next wave. A lost patch can grow back every 5000 points.',
+  ]
+  // The spores would go on falling behind it.
+  const playing = game
+  const stopped = game.state === 'playing' && !game.paused
+  if (stopped) setPaused(true)
+  await ui.sheet({
+    title: 'How to play',
+    content: says.map((text) => ui.el('div', null, text)),
+    cancel: null,
+  })
+  if (stopped && game === playing) setPaused(false)
 }
 
 /* --- the high score -------------------------------------------------------
@@ -860,7 +901,6 @@ async function boot() {
   await bw.setTitle('Mushroom Command')
 
   layout()
-  canvas.focus()
   if (window.ResizeObserver) new ResizeObserver(layout).observe(stage)
   window.addEventListener('resize', layout)
 

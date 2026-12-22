@@ -14,9 +14,9 @@
  *
  *   - `alert()`, `confirm()` and `prompt()` are blocked. The iframe is
  *     sandboxed with `allow-scripts` and nothing else, so there is no
- *     `allow-modals`. Nothing here needs to ask a question mid-game; the one
- *     thing worth saying out loud -- a best time that could not be written --
- *     goes through `bw.alert`, which resolves the index of a button.
+ *     `allow-modals`. The rules are a `ui.sheet`, and the one thing worth
+ *     saying out loud -- a best time that could not be written -- goes
+ *     through `bw.alert`.
  *   - `fetch()` never leaves. The document carries `connect-src 'none'`, so
  *     the best times are this machine's and there is no board to post them to.
  *
@@ -44,21 +44,24 @@ const FLAG = 2
 
 /*
  * The board is a play surface rather than chrome, so like Tetris and Bean
- * Challenge in BeanWeb proper it keeps a palette of its own. The numbers are
- * the 1990 set -- blue, green, red, navy, maroon, teal, black, grey -- because
- * anyone who has played this reads them without looking at a legend. The bar
- * around the board *is* chrome, and is the R5 panel ramp.
+ * Challenge in BeanWeb proper it keeps a palette of its own, the same in both
+ * themes. The numbers are the 1990 set -- blue, green, red, navy, maroon,
+ * teal, black, grey -- because anyone who has played this reads them without
+ * looking at a legend; a few are a shade deeper, to be read easily on the
+ * opened square. Navy on the dark theme's panel could not be read at all,
+ * which is why the squares do not follow the theme. Everything around the
+ * board *is* chrome, and does.
  */
 const NUMBER = [
   '',
   '#0000d7',
-  '#1a7a1a',
-  '#d4382f',
+  '#14641a',
+  '#a82218',
   '#00007a',
   '#7a1a1a',
-  '#0e7a7a',
+  '#0a6060',
   '#1a1a1a',
-  '#6a6a6a',
+  '#575757',
 ]
 
 /* --- glyphs -------------------------------------------------------------
@@ -107,81 +110,63 @@ function faceSvg(kind) {
 
 /* --- markup and style ---------------------------------------------------
  *
- * The frame is a bare document with none of BeanWeb's CSS in it, so a package
- * draws its own chrome. These greys are the R5 panel ramp; the real ones and
- * the tint_color() arithmetic behind them are in src/styles/tokens.css.
+ * The window's own parts are `bw.ui`, the desktop's widgets. Only the board
+ * and the counters over it have CSS of their own.
  */
 
-document.body.innerHTML = [
-  '<div class="bar">',
-  '  <select id="level" title="Field size"></select>',
-  '  <button id="mark" aria-pressed="false" title="Mark squares instead of turning them over">Flag</button>',
-  '  <span class="spacer"></span>',
-  '  <span class="best">Best <b id="best">--</b></span>',
-  '</div>',
-  '<div class="stage">',
-  '  <div class="frame">',
-  '    <div class="head">',
-  '      <span class="led" id="beans">010</span>',
-  '      <button class="face" id="face" title="New game"></button>',
-  '      <span class="led" id="clock">000</span>',
-  '    </div>',
-  '    <div class="grid" id="grid" tabindex="0"></div>',
-  '  </div>',
-  '</div>',
-].join('')
+const { ui } = bw
+
+const flagButton = ui.button('Flag', () => setMarking(!marking), {
+  pressed: false,
+  title: 'Mark squares instead of turning them over',
+})
+const bestLabel = ui.el('span', { class: 'best' })
+const face = ui.button('', () => newGame(), {
+  tool: true,
+  class: 'face',
+  title: 'New game',
+  'aria-label': 'New game',
+})
+const beansLed = ui.el('span', { class: 'led', title: 'Beans left' }, '010')
+const clockLed = ui.el('span', { class: 'led', title: 'Seconds' }, '000')
+const gridEl = ui.el('div', { class: 'grid' })
+const status = ui.statusLine()
+
+document.body.append(
+  ui.toolbar(flagButton, ui.spacer(), bestLabel),
+  ui.el('div', { class: 'stage b-scroll' },
+    ui.el('div', { class: 'frame bevel-raised' },
+      ui.el('div', { class: 'head bevel-thin-sunken' }, beansLed, face, clockLed),
+      gridEl)),
+  status,
+)
 
 const style = document.createElement('style')
 style.textContent = `
-html, body { height: 100%; }
-body { margin: 0; display: flex; flex-direction: column; overflow: hidden;
-       font: 12px/15px system-ui, sans-serif; color: #000; background: #d8d8d8;
-       -webkit-user-select: none; user-select: none; }
-
-.bar { display: flex; align-items: center; gap: 8px; padding: 5px 8px; flex: none;
-       border-bottom: 1px solid #979797; }
-.spacer { margin-left: auto; }
-.best { color: #565656; white-space: nowrap; }
-.best b { color: #000; font-variant-numeric: tabular-nums; }
-
-button, select { font: inherit; padding: 2px 10px; background: #d8d8d8; color: #000;
-                 border: 1px solid #979797; border-radius: 3px;
-                 box-shadow: inset 1px 1px 0 #fff, inset -1px -1px 0 #b0b0b0; }
-button:active { box-shadow: inset 1px 1px 0 #b0b0b0; }
-button[aria-pressed="true"] { background: #c6c6c6;
-                              box-shadow: inset 1px 1px 0 #b0b0b0, inset -1px -1px 0 #fff; }
-button:focus-visible, select:focus-visible { outline: 2px solid #0000e5; outline-offset: 1px; }
+.best { color: var(--panel-text-dim); white-space: nowrap; }
+.best b { color: var(--panel-text); font-weight: 400; font-variant-numeric: tabular-nums; }
 
 /* The board is centred and the stage scrolls: an Expert field is 30 squares
    across and there is no bridge verb for resizing our own window. */
-.stage { flex: 1; min-height: 0; overflow: auto; padding: 10px; display: flex; }
+.stage { flex: 1; min-height: 0; padding: 6px; display: flex; }
 /* An auto margin rather than align-items: center, which on a board bigger
    than the stage would push the top out of reach of the scrollbar. */
-.frame { margin: auto; padding: 5px; background: #d8d8d8; flex: none;
-         box-shadow: inset 1px 1px 0 #fff, inset -1px -1px 0 #979797; }
+.frame { margin: auto; padding: 6px; flex: none; }
 
 .head { display: flex; align-items: center; justify-content: space-between;
-        padding: 4px 5px; margin-bottom: 5px;
-        box-shadow: inset 1px 1px 0 #979797, inset -1px -1px 0 #fff; }
-.led { font: bold 15px/17px ui-monospace, monospace; letter-spacing: 1px;
+        padding: 4px 5px; margin-bottom: 5px; }
+.led { font: bold 15px/17px var(--font-fixed); letter-spacing: 1px;
        padding: 1px 4px; color: #ff3b30; background: #1a1a1a;
        font-variant-numeric: tabular-nums; }
-.face { width: 28px; height: 28px; padding: 0; display: grid; place-items: center; }
-.face svg { width: 22px; height: 22px; display: block; }
-
-/* The board takes focus, and that is not decoration: the host does not focus
-   a package's frame, so until something in here holds focus a keystroke goes
-   to the desktop and F2 never arrives. The tabindex is the whole mechanism --
-   the browser's own mousedown default focuses it, where BeanWeb's Terminal
-   needs an explicit focus() because its own root is not focusable. */
-.grid:focus { outline: none; }
-.grid:focus-visible { outline: 2px solid #0000e5; outline-offset: 2px; }
+.b-button.face { width: 28px; height: 28px; padding: 0; display: grid; place-items: center; }
+/* Redrawn between the press and the click, so the click has to be the
+   button's: one that began on the old drawing is never delivered. */
+.face svg { width: 22px; height: 22px; display: block; pointer-events: none; }
 
 /* --cell is the one place a square's size is written, so (pointer: coarse)
    grows the whole board the way BeanWeb's own media query grows its hit
    targets. The column count is the only thing set from JavaScript. */
-.grid { --cell: 18px; display: grid; gap: 0;
-        box-shadow: inset 1px 1px 0 #979797, inset -1px -1px 0 #fff; padding: 3px; }
+.grid { --cell: 18px; display: grid; gap: 0; padding: 2px; background: #838383; }
 @media (pointer: coarse) { .grid { --cell: 24px; } }
 
 /* The bevel is 2px where every widget in BeanWeb proper is one device pixel:
@@ -189,8 +174,8 @@ button:focus-visible, select:focus-visible { outline: 2px solid #0000e5; outline
    disappears into the numbers. A game keeps its own metrics for the same
    reason it keeps its own palette. */
 .cell { width: var(--cell); height: var(--cell); padding: 0; margin: 0;
-        display: grid; place-items: center; background: #d8d8d8;
-        font: bold calc(var(--cell) * 0.62)/1 ui-monospace, monospace;
+        display: grid; place-items: center; background: #dcdcdc;
+        font: bold calc(var(--cell) * 0.62)/1 var(--font-fixed);
         box-shadow: inset 2px 2px 0 #fff, inset -2px -2px 0 #9d9d9d; }
 /* All in one grid area: a wrong flag is crossed where it stands, which means
    the flag and the cross are two glyphs in the same square. */
@@ -200,9 +185,6 @@ button:focus-visible, select:focus-visible { outline: 2px solid #0000e5; outline
 .cell .cross { width: 100%; height: 100%; }
 `
 document.head.appendChild(style)
-
-const el = (id) => document.getElementById(id)
-const gridEl = el('grid')
 
 /* --- the game -----------------------------------------------------------
  *
@@ -249,6 +231,7 @@ function newGame() {
   stopClock()
   setFace('idle')
   paintHead()
+  paintStatus()
 }
 
 /** The eight squares around `i`, bounds-checked. */
@@ -383,6 +366,7 @@ function checkWin() {
   }
   setFace('won')
   paintHead()
+  paintStatus()
   recordBest(game.elapsed)
 }
 
@@ -395,6 +379,7 @@ function lose() {
   }
   setFace('lost')
   paintHead()
+  paintStatus()
 }
 
 /* --- painting -------------------------------------------------------------
@@ -441,14 +426,21 @@ function led(n) {
 }
 
 function paintHead() {
-  el('beans').textContent = led(level.mines - game.flags)
-  el('clock').textContent = led(game.elapsed)
+  beansLed.textContent = led(level.mines - game.flags)
+  clockLed.textContent = led(game.elapsed)
   const time = best[level.id]
-  el('best').textContent = time ? `${time}s` : '--'
+  bestLabel.replaceChildren(`${level.name} best `, ui.el('b', null, time ? `${time}s` : '--'))
+}
+
+/** How it ended, in words: the face and the red square only show it. */
+function paintStatus() {
+  if (game.won) status.set(`Cleared in ${Math.max(1, game.elapsed)}s. F2 for a new game.`)
+  else if (game.over) status.set('You turned over a bean. F2 for a new game.')
+  else status.set('Right-click flags · F flag mode · F2 new game')
 }
 
 function setFace(kind) {
-  el('face').innerHTML = faceSvg(kind)
+  face.innerHTML = faceSvg(kind)
 }
 
 /* --- the clock ----------------------------------------------------------
@@ -464,7 +456,7 @@ function startClock() {
     const now = Math.min(999, Math.floor((Date.now() - game.t0) / 1000))
     if (now === game.elapsed) return
     game.elapsed = now
-    el('clock').textContent = led(now)
+    clockLed.textContent = led(now)
   }, 200)
 }
 
@@ -518,39 +510,71 @@ gridEl.addEventListener('pointerdown', (ev) => {
   if (!game || game.over || ev.button !== 0 || marking) return
   setFace('press')
 })
-window.addEventListener('pointerup', () => {
-  if (game && !game.over) setFace('idle')
-})
+/* `blur` too: a press the desktop interrupts never gets its pointerup. */
+for (const type of ['pointerup', 'pointercancel', 'blur']) {
+  window.addEventListener(type, () => {
+    if (game && !game.over) setFace('idle')
+  })
+}
 
-el('face').addEventListener('click', () => newGame())
+function setMarking(on) {
+  marking = on
+  flagButton.setAttribute('aria-pressed', String(on))
+  paintMenus()
+}
 
-el('mark').addEventListener('click', () => {
-  marking = !marking
-  el('mark').setAttribute('aria-pressed', String(marking))
-})
-
-el('level').addEventListener('change', () => {
-  level = LEVELS[Number(el('level').value)] || LEVELS[0]
+function setLevel(next) {
+  // Picking the level already being played must not throw the game away.
+  if (next === level) return
+  level = next
   newGame()
-})
+  paintMenus()
+}
 
-/* On `window`, so it hears the board, the toolbar and the level menu alike --
-   what it cannot hear is a keystroke sent while this frame has no focus. */
+/* --- menus --------------------------------------------------------------- */
+
+function paintMenus() {
+  bw.setMenus([
+    { title: 'Game', items: [
+      { label: 'New game', shortcut: 'F2', onSelect: newGame },
+      // A trackpad with no second button can play with this alone.
+      { label: 'Flag mode', shortcut: 'F', checked: marking, onSelect: () => setMarking(!marking) },
+      { separator: true },
+      { label: 'Close', shortcut: 'Alt+W', onSelect: () => bw.close() },
+    ] },
+    { title: 'Level', items: LEVELS.map((l) => ({
+      label: `${l.name}: ${l.w}x${l.h}, ${l.mines} beans`,
+      checked: l === level,
+      onSelect: () => setLevel(l),
+    })) },
+    { title: 'Help', items: [{ label: 'How to play…', onSelect: showHelp }] },
+  ])
+}
+
+function showHelp() {
+  const says = [
+    'Turn over every square that does not hide a bean. A number counts the beans in the squares around it.',
+    'Click to turn a square over; the first click is always safe. Right-click to flag a bean, or turn on flag mode and click.',
+    'Click a number with that many flags around it to turn over the rest. If a flag is wrong, you lose.',
+  ]
+  ui.sheet({
+    title: 'How to play',
+    content: says.map((text) => ui.el('div', null, text)),
+    cancel: null,
+  })
+}
+
+/* The menu binds F2 and F, and they arrive here already answered. These are
+   the second keys for the same two, which an item has no room to name: Alt+N
+   is what the desktop's own games use, and F works with Shift down too. */
 window.addEventListener('keydown', (ev) => {
-  // R5 used Alt where other systems use Ctrl, and BeanWeb keeps that. F2 is
-  // here as well for the same reason BASIC keeps F5: it is this game's own
-  // key, and the app is imitating the game rather than the Tracker.
-  if (ev.key === 'F2' || (ev.altKey && ev.key.toLowerCase() === 'n')) {
-    ev.preventDefault()
-    newGame()
-  }
-  // Holding a modifier-free F toggles marking, so a trackpad with no second
-  // button can still play without reaching for the toolbar.
-  const onMenu = ev.target && ev.target.tagName === 'SELECT'
-  if (!onMenu && !ev.altKey && !ev.ctrlKey && !ev.metaKey && ev.key.toLowerCase() === 'f') {
-    ev.preventDefault()
-    el('mark').click()
-  }
+  if (ev.defaultPrevented || ev.ctrlKey || ev.metaKey) return
+  const key = ev.key.toLowerCase()
+  if (!(ev.altKey ? key === 'n' : key === 'f')) return
+  ev.preventDefault()
+  if (!game || ev.repeat || document.querySelector('.b-sheet-scrim')) return
+  if (ev.altKey) newGame()
+  else setMarking(!marking)
 })
 
 /* --- the best times -------------------------------------------------------
@@ -605,16 +629,9 @@ async function boot() {
   await bw.ready()
   await bw.setTitle('Bean Sweeper')
 
-  el('level').replaceChildren()
-  LEVELS.forEach((l, i) => {
-    const option = document.createElement('option')
-    option.value = String(i)
-    option.textContent = `${l.name}  ${l.w}x${l.h}, ${l.mines} beans`
-    el('level').appendChild(option)
-  })
-
   await loadBest()
   newGame()
+  paintMenus()
 }
 
 boot().catch((err) => {

@@ -99,7 +99,7 @@ describe('the package', () => {
       expect(errorsIn(validatePackage(contents))).toEqual([])
       expect(contents.manifest.name).toBe('WireupCafe')
       expect(contents.manifest.extensions).toEqual(['.wireup'])
-      expect(contents.manifest.permissions).toEqual(['fs'])
+      expect(contents.manifest.permissions).toEqual(['fs', 'documents'])
     } finally {
       rmSync(dist, { recursive: true, force: true })
     }

@@ -74,8 +74,8 @@ never carries a scheme, `//`, `..` or a backslash. Bodies are text, at most
 The frame keeps every sandbox rule a plain package has. On top of `prompt()`
 and `confirm()` being blocked, **a `<form>` never submits**: without
 `allow-forms`, the browser blocks the submission before the `submit` event
-fires, so an `onsubmit` handler never runs. Wire buttons and Enter by hand,
-as `pkgs/crm/main.js` does.
+fires, so an `onsubmit` handler never runs. Use `bw.ui.sheet`, which handles
+Enter, Esc and an error from the service, as `pkgs/crm/main.js` does.
 
 ### The service
 
