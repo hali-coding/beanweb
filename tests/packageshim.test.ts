@@ -141,6 +141,28 @@ describe('menus', () => {
     expect([save, redo, off].map((f) => f.mock.calls.length)).toEqual([2, 1, 0])
   })
 
+  it('runs the enabled one of two that share a key, and keeps a disabled one from the browser', () => {
+    const on = vi.fn()
+    const off = vi.fn()
+    void bw.setMenus([{ title: 'Edit', items: [
+      { label: 'Cut row', shortcut: 'Alt+K', disabled: true, onSelect: off },
+      { label: 'Cut cell', shortcut: 'Alt+K', onSelect: on },
+      { label: 'Save', shortcut: 'Alt+S', disabled: true, onSelect: off },
+    ] }])
+    press({ key: 'k', altKey: true })
+    expect(press({ key: 's', altKey: true }).defaultPrevented).toBe(true)
+    expect([on, off].map((f) => f.mock.calls.length)).toEqual([1, 0])
+  })
+
+  it('neither shows nor binds a shortcut with Ctrl, which is the browser\'s', () => {
+    const save = vi.fn()
+    void bw.setMenus([{ title: 'File', items: [{ label: 'Save', shortcut: 'Ctrl+S', onSelect: save }] }])
+    expect(last('menu.set').menus[0].items[0].shortcut).toBeUndefined()
+    press({ key: 's' })
+    press({ key: 's', ctrlKey: true })
+    expect(save).not.toHaveBeenCalled()
+  })
+
   it('leaves Delete to a field being typed in', () => {
     const remove = vi.fn()
     void bw.setMenus([{ title: 'Edit', items: [{ label: 'Delete', shortcut: 'Del', onSelect: remove }] }])

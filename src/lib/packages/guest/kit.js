@@ -333,10 +333,11 @@
     return new Promise(function (resolve) {
       var before = document.activeElement
       var busy = false
+      var first = null
       var error = el('p', { class: 'b-sheet-error', role: 'alert', hidden: true })
       var ok = button(options.ok || 'OK', go, { isDefault: true })
       var body = add(el('div', { class: 'b-sheet-body' }), [options.content])
-      var panel = el('div', { class: 'b-sheet', role: 'dialog', 'aria-modal': 'true', 'aria-label': options.title },
+      var panel = el('div', { class: 'b-sheet', tabindex: '-1', role: 'dialog', 'aria-modal': 'true', 'aria-label': options.title },
         options.title ? el('h2', { class: 'b-sheet-title' }, options.title) : null,
         body,
         error,
@@ -352,6 +353,12 @@
         if (before && before.isConnected && before.focus) before.focus()
         resolve(value)
       }
+      function again() {
+        busy = false
+        ok.disabled = false
+        // A button loses the keyboard when it is disabled.
+        if (!scrim.contains(document.activeElement)) (first || ok).focus()
+      }
       function go() {
         if (busy) return
         busy = true
@@ -360,15 +367,16 @@
         Promise.resolve()
           .then(function () { return options.submit ? options.submit() : true })
           .then(
-            function (value) { busy = false; ok.disabled = false; if (value !== false) finish(value === undefined ? true : value) },
+            function (value) { again(); if (value !== false) finish(value === undefined ? true : value) },
             function (err) {
-              busy = false
-              ok.disabled = false
+              again()
               error.textContent = String((err && err.message) || err)
               error.hidden = false
             },
           )
       }
+      // The keys are heard here, so a press outside must not take them away.
+      scrim.addEventListener('mousedown', function (e) { if (e.target === scrim) e.preventDefault() })
       scrim.addEventListener('keydown', function (e) {
         if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); finish(null) }
         else if (e.key === 'Enter' && !e.isComposing && !e.defaultPrevented && !e.target.closest('textarea, button, select, a')) {
@@ -379,7 +387,7 @@
       })
       covered.forEach(function (n) { n.inert = true })
       document.body.append(scrim)
-      var first = body.querySelector('input:not([disabled]), textarea, select, [tabindex="0"]')
+      first = body.querySelector('input:not([disabled]), textarea, select, [tabindex="0"]')
       ;(first || ok).focus()
       if (first && first.select) first.select()
     })

@@ -498,6 +498,7 @@ textarea.b-textcontrol { height: auto; min-height: 48px; padding: 4px; resize: n
   background: var(--scrim);
 }
 .b-sheet {
+  outline: none;
   display: flex;
   flex-direction: column;
   gap: 10px;
@@ -513,7 +514,10 @@ textarea.b-textcontrol { height: auto; min-height: 48px; padding: 4px; resize: n
     3px 3px 0 0 var(--shadow-cast);
 }
 .b-sheet-title { margin: 0; font-size: var(--fs-plain); line-height: var(--lh-plain); font-weight: 700; }
-.b-sheet-body { display: flex; flex-direction: column; gap: 8px; min-height: 0; }
+/* In a short window this scrolls and the buttons stay. Its padding is room for
+   a focus ring, which scrolling would clip. */
+.b-sheet-body { display: flex; flex-direction: column; gap: 8px; min-height: 40px; margin: -3px; padding: 3px; overflow: auto; }
+.b-sheet-body > * { flex-shrink: 0; }
 /* The panel's own text colour with a mark, not red: red on the dark panel
    cannot be read. */
 .b-sheet-error { margin: 0; padding-left: 8px; border-left: 4px solid var(--alert-stop); }

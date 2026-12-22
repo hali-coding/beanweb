@@ -95,6 +95,16 @@ describe('being a window', () => {
   })
 })
 
+describe('the keyboard', () => {
+  it('is taken from a field left behind in another window', async () => {
+    act(() => void launchApp('terminal'))
+    await waitFor(() => expect($('.b-window--active input')).toBeTruthy())
+    $<HTMLInputElement>('.b-window--active input')!.focus()
+    act(() => useDesktop.getState().focusWindow(windowOf(PKG)!.id))
+    await waitFor(() => expect(document.activeElement).toBe(frame()))
+  })
+})
+
 describe('menus', () => {
   const items = [{ id: 'open', label: 'Open…', shortcut: 'Alt+O' }]
 
@@ -106,7 +116,25 @@ describe('menus', () => {
     expect($('.b-menu-item-shortcut')!.textContent).toBe('Alt+O')
     fireEvent.click($('.b-menu-item')!)
     expect(posted).toContainEqual({ event: 'menu', item: 'open' })
-    expect(document.activeElement).toBe(frame())
+    await waitFor(() => expect(document.activeElement).toBe(frame()))
+  })
+
+  it('close when their own title is pressed again', async () => {
+    await say('menu.set', { menus: [{ title: 'File', items }] })
+    fireEvent.pointerDown($('.sandbox .b-menubar-item')!)
+    expect($('.b-menu')).toBeTruthy()
+    fireEvent.pointerDown($('.sandbox .b-menubar-item')!)
+    expect($('.b-menu')).toBeNull()
+    await waitFor(() => expect(document.activeElement).toBe(frame()))
+  })
+
+  it('go with the window they belong to', async () => {
+    await say('menu.set', { menus: [{ title: 'File', items }] })
+    fireEvent.pointerDown($('.sandbox .b-menubar-item')!)
+    act(() => useDesktop.getState().focusWindow(windowOf('tracker')!.id))
+    expect($('.b-menu')).toBeNull()
+    await act(async () => void (await new Promise((r) => setTimeout(r, 5))))
+    expect(document.activeElement).not.toBe(frame())
   })
 
   it('survive being replaced by fewer while one is open', async () => {
@@ -115,6 +143,14 @@ describe('menus', () => {
     await say('menu.set', { menus: [{ title: 'File', items }] })
     expect($$('.sandbox .b-menubar-item')).toHaveLength(1)
     expect($('.b-menu')).toBeNull()
+    await waitFor(() => expect(document.activeElement).toBe(frame()))
+    // Closed, not hidden: the next set does not bring it back.
+    await say('menu.set', { menus: [{ title: 'File', items }, { title: 'Edit', items }] })
+    expect($('.b-menu')).toBeNull()
+
+    fireEvent.pointerDown($$('.sandbox .b-menubar-item')[0])
+    await say('menu.set', { menus: [] })
+    await waitFor(() => expect(document.activeElement).toBe(frame()))
   })
 
   it('open where the package was right-clicked, and only while it has the focus', async () => {
@@ -217,6 +253,35 @@ describe('unsaved work', () => {
     await say('window.saved', { token: posted.find((m) => m.event === 'save')!.token, ok })
     await act(async () => {})
     expect(Boolean(windowOf(PKG))).toBe(stays)
+  })
+
+  it('comes to the front to save, when closed from behind', async () => {
+    await say('window.dirty', { dirty: true, canSave: true })
+    act(() => useDesktop.getState().focusWindow(windowOf('tracker')!.id))
+    close()
+    await waitFor(() => expect(button('Save')).toBeTruthy())
+    fireEvent.click(button('Save'))
+    await waitFor(() => expect(posted.some((m) => m.event === 'save')).toBe(true))
+    expect(useDesktop.getState().activeId).toBe(windowOf(PKG)!.id)
+    expect(document.activeElement).toBe(frame())
+  })
+
+  it('keeps the version it is in, and what that was allowed, through an update', async () => {
+    const update = (permissions: InstalledPackage['manifest']['permissions'], version: string) =>
+      act(async () => {
+        usePackages.setState({ installed: [{ ...pkg, manifest: { ...pkg.manifest, version, permissions } }] })
+        await new Promise((r) => setTimeout(r, 20))
+      })
+    await say('window.dirty', { dirty: true, canSave: true })
+    await update(['fs'], '2.0.0')
+    const old = await say('fs.list', { path: '.' })
+    await waitFor(() => expect(reply(old)).toMatchObject({ ok: false }))
+
+    // With nothing to lose the window starts again as the new one.
+    await say('window.dirty', { dirty: false, canSave: true })
+    await update(['fs'], '2.0.1')
+    const now = await say('fs.list', { path: '.' })
+    await waitFor(() => expect(reply(now)).toMatchObject({ ok: true }))
   })
 
   it('offers no Save to a package that cannot', async () => {
