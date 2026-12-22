@@ -1,15 +1,47 @@
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 
 import { buildDocument, buildErrorDocument } from '@/lib/packages/document'
 import { createBridge, isGuestMessage, packageRoot, type BridgeHost } from '@/lib/packages/bridge'
+import type { GuestMenu, GuestMenuItem } from '@/lib/packages/menus'
+import { createSaveRequests } from '@/lib/packages/saveRequest'
 import type { PackageManifest } from '@/lib/packages/types'
 import { getAppTransport } from '@/lib/packages/transport'
 import { useFs } from '@/store/fs'
 import { packagesReady, readPayload, usePackages } from '@/store/packages'
 import { useDesktop } from '@/store/desktop'
+import { useCloseGuard } from '@/lib/closeGuards'
 import { saveDocument, versionOf } from '@/lib/documents'
+import { desktopShortcut } from '@/shell/useShortcuts'
+import { MenuBar, MenuPanel, type MenuDef, type MenuItem } from '@/widgets/Menu'
 import type { AppProps } from './registry'
 import './sandboxhost.css'
+
+/** A window title without the package's own mark for unsaved work. */
+const plainTitle = (title: string) => title.replace(/^\*\s*|\s*\*$/g, '')
+
+/**
+ * Run `then` once the frame has the focus, giving up after a few frames.
+ *
+ * A press in a frame focuses it, but the frame may be another process: its
+ * message and its focus arrive separately, and not always in that order. What
+ * the desktop does on a package's word it does only for the frame the user is
+ * actually in, so the check cannot simply be skipped.
+ */
+function whenFocused(frame: HTMLIFrameElement | null, then: () => void): Promise<void> {
+  return new Promise((resolve) => {
+    let tries = 0
+    const look = () => {
+      if (!frame?.isConnected) return resolve()
+      if (document.activeElement === frame) {
+        then()
+        return resolve()
+      }
+      if (++tries > 10) return resolve()
+      requestAnimationFrame(look)
+    }
+    look()
+  })
+}
 
 /**
  * The window an installed package runs in.
@@ -29,30 +61,45 @@ import './sandboxhost.css'
  */
 export function SandboxHost({ windowId, args, pkgId }: AppProps & { pkgId: string }) {
   const frame = useRef<HTMLIFrameElement>(null)
+  const root = useRef<HTMLDivElement>(null)
   const [doc, setDoc] = useState<string | null>(null)
+  const [menus, setMenus] = useState<GuestMenu[]>([])
+  const [popup, setPopup] = useState<Popup | null>(null)
+  const work = useRef({ dirty: false, canSave: false, title: '' })
 
   const pkg = usePackages((s) => s.installed.find((p) => p.manifest.id === pkgId))
-  const manifest: PackageManifest | undefined = pkg?.manifest
+  const installed: PackageManifest | undefined = pkg?.manifest
+  /** The version in the frame, which an update may have left behind. */
+  const [running, setRunning] = useState<PackageManifest | null>(null)
+  const manifest = installed && (running ?? installed)
 
   /* Load the payload. Deliberately awaits `packagesReady` first, so "no code
      stored" is never reported while IndexedDB simply has not answered yet. */
   useEffect(() => {
     let cancelled = false
     void (async () => {
-      if (!manifest) return
+      if (!installed) return
       await packagesReady
       const files = await readPayload(pkgId)
       if (cancelled) return
+      // Updated under an open window: the frame starts again with the new
+      // version. One with unsaved work keeps the old, and what the old was
+      // allowed, until it is closed: restarting it at some later save would
+      // be a surprise of its own.
+      if (work.current.dirty) return
+      setMenus([])
+      work.current = { dirty: false, canSave: false, title: '' }
+      setRunning(installed)
       setDoc(
         files
-          ? buildDocument(manifest, files)
+          ? buildDocument(installed, files)
           : buildErrorDocument('This package’s files are missing. Reinstall it to run it again.'),
       )
     })()
     return () => {
       cancelled = true
     }
-  }, [pkgId, manifest])
+  }, [pkgId, installed])
 
   /* The package's own folder, created lazily so a package that never writes
      does not leave an empty directory behind. */
@@ -66,6 +113,118 @@ export function SandboxHost({ windowId, args, pkgId }: AppProps & { pkgId: strin
     }
   }, [pkgId, manifest])
 
+  const post = useCallback((message: object) => {
+    frame.current?.contentWindow?.postMessage(message, '*')
+  }, [])
+
+  const saves = useMemo(
+    () =>
+      createSaveRequests(
+        (token) => post({ event: 'save', token }),
+        () => {
+          const s = useDesktop.getState()
+          return s.alerts.length + s.savePanels.length > 0
+        },
+      ),
+    [post],
+  )
+  useEffect(() => () => saves.dispose(), [saves])
+
+  /*
+   * The keyboard follows the front window, as it does for every other app.
+   *
+   * A frame has the keyboard only while it holds the page's focus, and it
+   * loses that to anything clicked in the desktop -- this window's own tab or
+   * menu included. So it is handed back whenever the window is in front and
+   * nothing else is using it, and taken away when the window is not: without
+   * that, Alt+Tab would raise another window and leave the typing in here.
+   */
+  const active = useDesktop((s) => s.activeId === windowId)
+  const modal = useDesktop((s) => s.alerts.length + s.savePanels.length + s.keyPrompts.length > 0)
+
+  const claimFocus = useCallback(
+    (answered = false) => {
+      const el = frame.current
+      const s = useDesktop.getState()
+      if (!el || s.activeId !== windowId) return
+      if (s.alerts.length || s.savePanels.length || s.keyPrompts.length) return
+      // One that has just been answered is still on the page as it closes.
+      if (!answered && document.querySelector('.b-menu')) return
+      const held = document.activeElement
+      const free =
+        answered ||
+        !held ||
+        held === document.body ||
+        held.tagName === 'IFRAME' ||
+        // This window's own chrome, or a field left behind in another window.
+        !!held.closest('.b-window')
+      if (free && held !== el) el.focus()
+    },
+    [windowId],
+  )
+
+  useEffect(() => {
+    if (!active) {
+      if (root.current?.contains(document.activeElement)) {
+        // By way of this page: `blur()` on a frame alone does not reliably
+        // bring the keyboard back out of it.
+        root.current?.focus()
+        root.current?.blur()
+      }
+      return
+    }
+    // After the click that raised it, whose own default moves the focus.
+    const later = () => setTimeout(claimFocus, 0)
+    const timer = later()
+    window.addEventListener('pointerup', later)
+    return () => {
+      clearTimeout(timer)
+      window.removeEventListener('pointerup', later)
+    }
+  }, [active, modal, doc, claimFocus])
+
+  /** The window's title, marked as every other editor marks unsaved work. */
+  const showTitle = useCallback(() => {
+    const { dirty, title } = work.current
+    const name = title || manifest?.name || ''
+    useDesktop.getState().setTitle(windowId, dirty ? `${plainTitle(name)} *` : name)
+  }, [manifest?.name, windowId])
+
+  /*
+   * Closing a window with unsaved work in it asks, in the words StyledEdit
+   * uses, on every route that closes one. The question is the desktop's own
+   * and *Don't save* never involves the package, so one that has hung cannot
+   * keep its window open or stop Shut Down.
+   */
+  useCloseGuard(windowId, async () => {
+    const { dirty, canSave, title } = work.current
+    if (!dirty || !manifest) return true
+    const { showAlert } = useDesktop.getState()
+    const text = `Save changes to "${plainTitle(title || manifest.name)}" before closing?`
+    const answer = canSave
+      ? await showAlert('warn', manifest.name, text, ['Cancel', "Don't save", 'Save'], 2)
+      : await showAlert('warn', manifest.name, `${plainTitle(title || manifest.name)} has unsaved changes. Close it anyway?`, ['Cancel', "Don't save"], 0)
+    if (answer === 1) return true
+    if (answer !== 2) return false
+
+    // Its save may want something of the user, which it can only ask for in
+    // front, and a window can be closed from behind.
+    useDesktop.getState().focusWindow(windowId)
+    claimFocus(true)
+    const outcome = await saves.request()
+    if (outcome === 'saved') return true
+    if (outcome === 'refused') return false
+    return (
+      (await showAlert(
+        'stop',
+        manifest.name,
+        `${manifest.name} is not answering, so its changes may not have been saved.`,
+        ['Cancel', 'Close anyway'],
+        0,
+      )) === 1
+    )
+  })
+
   /*
    * The bridge, and the one identity check that matters.
    *
@@ -75,8 +234,10 @@ export function SandboxHost({ windowId, args, pkgId }: AppProps & { pkgId: strin
    * against this frame's own `contentWindow` and anything else is dropped.
    * Replying goes out with `'*'`, which is unavoidable for an opaque origin and
    * costs nothing, because the frame being posted to is one we built.
+   *
+   * A layout effect, so it is listening before the frame can say anything.
    */
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!manifest) return
     const desktop = useDesktop.getState()
 
@@ -86,10 +247,62 @@ export function SandboxHost({ windowId, args, pkgId }: AppProps & { pkgId: strin
     let version = args?.path ? versionOf(args.path) : 0
     let writing: Promise<unknown> = Promise.resolve()
 
+    // A press still waiting for the focus: a menu it opens has to come after.
+    let pressing: Promise<void> = Promise.resolve()
+
     const host: BridgeHost = {
-      setTitle: (title) => desktop.setTitle(windowId, title || manifest.name),
+      setTitle: (title) => {
+        work.current.title = title
+        showTitle()
+      },
       close: () => void desktop.requestClose(windowId),
-      alert: (kind, text, buttons) => desktop.showAlert(kind, manifest.name, text, buttons),
+      alert: async (kind, text, buttons) => {
+        const answer = await desktop.showAlert(kind, manifest.name, text, buttons)
+        claimFocus(true)
+        return answer
+      },
+      setMenus,
+      popupMenu: async (items, x, y) => {
+        await pressing
+        const el = frame.current
+        if (!el || document.activeElement !== el) return null
+        const box = el.getBoundingClientRect()
+        // Kept inside the frame: a menu over somebody else's window would
+        // read as that window's.
+        const anchor = new DOMRect(
+          box.left + Math.max(0, Math.min(x, box.width)),
+          box.top + Math.max(0, Math.min(y, box.height)),
+          0,
+          0,
+        )
+        // Esc has to reach the menu, and it is not in the frame.
+        root.current?.focus()
+        return new Promise<string | null>((resolve) => {
+          setPopup((open) => {
+            open?.resolve(null)
+            return { items, anchor, resolve }
+          })
+        })
+      },
+      pressed: () => {
+        // Played again on the frame itself, where the desktop's own listeners
+        // are: it raises the window and closes an open menu, like any press.
+        pressing = whenFocused(frame.current, () => {
+          frame.current?.dispatchEvent(new Event('pointerdown', { bubbles: true }))
+        })
+      },
+      key: (key, shift) => {
+        if (document.activeElement !== frame.current) return
+        if (useDesktop.getState().activeId !== windowId) return
+        desktopShortcut(key, shift)
+      },
+      setDirty: (dirty, canSave) => {
+        work.current.dirty = dirty
+        work.current.canSave = canSave
+        showTitle()
+      },
+      saving: saves.heard,
+      saved: saves.finished,
       readFile: (path) => {
         if (path === args?.path) version = versionOf(path)
         return useFs.getState().read(path)
@@ -119,21 +332,59 @@ export function SandboxHost({ windowId, args, pkgId }: AppProps & { pkgId: strin
     const onMessage = (event: MessageEvent) => {
       if (event.source !== frame.current?.contentWindow) return
       if (!isGuestMessage(event.data)) return
-      void handle(event.data).then((reply) => {
-        frame.current?.contentWindow?.postMessage(reply, '*')
-      })
+      void handle(event.data).then(post)
     }
 
     window.addEventListener('message', onMessage)
     return () => window.removeEventListener('message', onMessage)
-  }, [pkgId, manifest, windowId, args?.path])
+  }, [pkgId, manifest, windowId, args?.path, claimFocus, post, saves, showTitle])
+
+  // Whoever asked for the menu is still waiting when the window goes.
+  const popupRef = useRef(popup)
+  popupRef.current = popup
+  useEffect(() => () => popupRef.current?.resolve(null), [])
+
+  const closePopup = useCallback(() => {
+    const open = popupRef.current
+    setPopup(null)
+    claimFocus(true)
+    // MenuPanel closes before it reports the pick; this must lose to that.
+    setTimeout(() => open?.resolve(null), 0)
+  }, [claimFocus])
+
+  const menuDefs = useMemo<MenuDef[]>(
+    () =>
+      menus.map((menu) => ({
+        title: menu.title,
+        items: toItems(menu.items, (item) => post({ event: 'menu', item })),
+      })),
+    [menus, post],
+  )
+  const popupItems = useMemo(
+    () => (popup ? toItems(popup.items, (id) => popup.resolve(id)) : []),
+    [popup],
+  )
+  // At once: the next key may be for what the menu's item opened.
+  const menuClosed = useCallback(() => claimFocus(true), [claimFocus])
+  // Taken away with one open, the bar is not there to say it closed.
+  const hasMenus = menus.length > 0
+  useEffect(() => {
+    if (!hasMenus && root.current === document.activeElement) menuClosed()
+  }, [hasMenus, menuClosed])
 
   if (!manifest) {
     return <div className="sandbox sandbox--empty">This package is no longer installed.</div>
   }
 
   return (
-    <div className="sandbox">
+    <div className="sandbox" ref={root} tabIndex={-1}>
+      {menuDefs.length ? (
+        // Esc closes a menu only if this page hears it, not the frame.
+        <div onPointerDownCapture={() => root.current?.focus()}>
+          <MenuBar menus={menuDefs} onClose={menuClosed} />
+        </div>
+      ) : null}
+      {popup ? <MenuPanel items={popupItems} anchor={popup.anchor} onClose={closePopup} /> : null}
       {doc === null ? (
         <div className="sandbox--empty">Loading {manifest.name}…</div>
       ) : (
@@ -143,9 +394,34 @@ export function SandboxHost({ windowId, args, pkgId }: AppProps & { pkgId: strin
           // NEVER add allow-same-origin: see the note above.
           sandbox="allow-scripts"
           srcDoc={doc}
+          onLoad={() => {
+            // Focus given to the empty page that was here first went with it.
+            if (document.activeElement === frame.current) root.current?.focus()
+            claimFocus()
+          }}
           title={manifest.name}
         />
       )}
     </div>
+  )
+}
+
+interface Popup {
+  items: GuestMenuItem[]
+  anchor: DOMRect
+  resolve: (id: string | null) => void
+}
+
+function toItems(items: GuestMenuItem[], pick: (id: string) => void): MenuItem[] {
+  return items.map((item) =>
+    item.separator
+      ? { separator: true }
+      : {
+          label: item.label,
+          shortcut: item.shortcut,
+          disabled: item.disabled,
+          checked: item.checked,
+          onSelect: () => pick(item.id!),
+        },
   )
 }

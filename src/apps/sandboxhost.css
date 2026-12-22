@@ -8,15 +8,19 @@
   flex: 1 1 auto;
   min-height: 0;
   display: flex;
+  flex-direction: column;
   background: var(--document);
+  outline: none;
 }
 .sandbox-frame {
   flex: 1 1 auto;
   border: 0;
   width: 100%;
-  height: 100%;
+  min-height: 0;
   background: #fff;
 }
+/* See wm/dragging.ts: a frame would swallow a drag that crosses it. */
+.b-dragging .sandbox-frame { pointer-events: none; }
 .sandbox--empty {
   margin: auto;
   padding: 16px;

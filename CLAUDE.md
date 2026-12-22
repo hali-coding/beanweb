@@ -727,6 +727,26 @@ protocol inside the jsdom suite.
   proves nothing. Compare against the frame's own `contentWindow`. Replies go
   out with `'*'`, which is unavoidable and costs nothing, because the frame
   being posted to is one we built.
+- **A frame's events never reach the page, so the window has to be told.** The
+  shim (`lib/packages/guest/shim.js`, plain browser JavaScript imported with
+  `?raw`) reports every press and the desktop's own keys. `SandboxHost` acts
+  on them only for the frame that holds the focus, and replays a press as a
+  `pointerdown` on the iframe element, which raises the window and closes open
+  menus through the listeners already there. `desktopShortcut` is the one
+  implementation of `Alt+W`/`Alt+Tab` for both routes. The keyboard follows
+  the front window: `claimFocus` hands it to the frame when nothing else in
+  the desktop is using it.
+- **A drag switches frames' pointer events off** (`wm/dragging.ts`), because
+  pointer capture alone does not hold them off a frame in another process.
+  `useWindowGesture` captures as well, for another reason: without it the
+  tab's double-click lands on the window and never zooms.
+- **A package's menus are data, drawn by our `MenuBar`.** `lib/packages/menus.ts`
+  caps and strips what arrives. `onSelect` stays in the guest, which binds the
+  shortcuts too; the host only ever sends back an id.
+- **`setDirty` puts a close guard on the window, and *Don't save* never asks
+  the package.** *Save* does, through `lib/packages/saveRequest.ts`, which
+  gives up on silence but not while the user has a panel or an alert open. A
+  hung package must not be able to hold up Shut Down.
 - **The entry script is emitted inside `<body>`, last.** Without an explicit
   `<body>` the parser leaves every leading `<script>` in the head and a package
   whose first line touches `document.body` gets null. Found by running one in a

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef } from 'react'
 import type { RefObject } from 'react'
 import type { Rect } from '@/lib/types'
 import { useDesktop } from '@/store/desktop'
+import { setDragging } from './dragging'
 
 /**
  * Drag and resize for a window.
@@ -123,6 +124,7 @@ export function useWindowGesture({
     const s = g.current
     if (!s.active) return
     s.active = false
+    setDragging(false)
     if (s.frame) {
       cancelAnimationFrame(s.frame)
       s.frame = 0
@@ -172,6 +174,15 @@ export function useWindowGesture({
       window.addEventListener('pointermove', onPointerMove, { passive: true })
       window.addEventListener('pointerup', onPointerUp)
       window.addEventListener('pointercancel', onPointerUp)
+      setDragging(true)
+      /* While dragging, nothing inside the window takes the pointer (wm.css),
+         so without capture a plain click on the tab lands on the window
+         instead and its double-click never zooms. jsdom has no capture. */
+      try {
+        e.currentTarget.setPointerCapture?.(e.pointerId)
+      } catch {
+        // The pointer is already gone.
+      }
       e.preventDefault()
     },
     [elRef, focusWindow, id, onPointerMove, onPointerUp, tabOffsetRef],
@@ -180,6 +191,7 @@ export function useWindowGesture({
   // A window unmounting mid-drag must not leave listeners behind.
   useEffect(
     () => () => {
+      if (g.current.active) setDragging(false)
       window.removeEventListener('pointermove', onPointerMove)
       window.removeEventListener('pointerup', onPointerUp)
       window.removeEventListener('pointercancel', onPointerUp)

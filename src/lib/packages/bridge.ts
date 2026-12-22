@@ -21,6 +21,7 @@
 import { resolvePath } from '@/store/fs'
 import type { AlertKind } from '@/lib/types'
 import type { Permission } from './types'
+import { readMenuItems, readMenus, type GuestMenu, type GuestMenuItem } from './menus'
 import {
   API_METHODS,
   MAX_API_BODY,
@@ -47,6 +48,19 @@ export interface BridgeHost {
   writeFile(path: string, content: string): void | Promise<void>
   listDir(path: string): string[]
   removeFile(path: string): boolean
+  /** Draw these as the window's menu bar. */
+  setMenus(menus: GuestMenu[]): void
+  /** Open a menu at a point in the frame. Resolves to the id picked, or null. */
+  popupMenu(items: GuestMenuItem[], x: number, y: number): Promise<string | null>
+  /** The pointer went down inside the frame, where the desktop cannot see it. */
+  pressed(): void
+  /** One of the desktop's own keys, pressed inside the frame. */
+  key(key: 'w' | 'tab', shift: boolean): void
+  /** Whether closing the window would lose work, and whether it can save it. */
+  setDirty(dirty: boolean, canSave: boolean): void
+  /** The package heard the close prompt's *Save*. */
+  saving(token: unknown): void
+  saved(token: unknown, ok: boolean): void
   /**
    * Send a request to the package's own service. Absent in the desktop
    * edition, which has no server to send it to -- see `./transport.ts`.
@@ -152,6 +166,7 @@ export function normaliseApiPath(raw: unknown): string | null {
 }
 
 const str = (v: unknown): string | null => (typeof v === 'string' ? v : null)
+const num = (v: unknown): number => (typeof v === 'number' && Number.isFinite(v) ? v : 0)
 
 /**
  * Build the handler for one package's frame.
@@ -199,6 +214,38 @@ export function createBridge(ctx: BridgeContext, host: BridgeHost) {
         case 'close':
           host.close()
           return { id, ok: true }
+
+        case 'window.press':
+          host.pressed()
+          return { id, ok: true }
+
+        case 'window.key':
+          if (message.key !== 'w' && message.key !== 'tab') return denied(id, 'That is not one of the desktop\'s keys.')
+          host.key(message.key, message.shift === true)
+          return { id, ok: true }
+
+        case 'window.dirty':
+          host.setDirty(message.dirty === true, message.canSave === true)
+          return { id, ok: true }
+
+        case 'window.saving':
+          host.saving(message.token)
+          return { id, ok: true }
+
+        case 'window.saved':
+          host.saved(message.token, message.ok === true)
+          return { id, ok: true }
+
+        case 'menu.set':
+          if (!Array.isArray(message.menus)) return denied(id, 'setMenus needs a list of menus.')
+          host.setMenus(readMenus(message.menus))
+          return { id, ok: true }
+
+        case 'menu.popup': {
+          const items = readMenuItems(message.items)
+          if (!items.some((item) => !item.separator)) return { id, ok: true, value: null }
+          return { id, ok: true, value: await host.popupMenu(items, num(message.x), num(message.y)) }
+        }
 
         case 'alert': {
           const text = str(message.text)

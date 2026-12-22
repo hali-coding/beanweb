@@ -11,6 +11,7 @@
  */
 
 import { decodeText } from './archive'
+import SHIM from './guest/shim.js?raw'
 import type { PackageFiles, PackageManifest } from './types'
 
 /**
@@ -49,82 +50,6 @@ const escapeHtml = (s: string): string =>
  */
 const escapeScript = (s: string): string => s.replace(/<\/(script)/gi, '<\\/$1')
 
-/**
- * The API a package author writes against.
- *
- * A promise per call over `postMessage`, so a package never sees the wire
- * format. Kept deliberately small: every verb here is one the host has to
- * defend, and `lib/packages/bridge.ts` is the list of what it will answer.
- */
-const SHIM = `
-(function () {
-  var seq = 0
-  var pending = new Map()
-
-  window.addEventListener('message', function (e) {
-    // The host is the only thing that can reach this frame, but a reply
-    // without a matching request is still dropped rather than guessed at.
-    var m = e.data
-    if (!m || typeof m.id !== 'number') return
-    var entry = pending.get(m.id)
-    if (!entry) return
-    pending.delete(m.id)
-    if (m.ok) entry.resolve(m.value)
-    else entry.reject(new Error(m.error || 'refused'))
-  })
-
-  function call(verb, args) {
-    var id = ++seq
-    return new Promise(function (resolve, reject) {
-      pending.set(id, { resolve: resolve, reject: reject })
-      parent.postMessage(Object.assign({ id: id, verb: verb }, args || {}), '*')
-    })
-  }
-
-  window.bw = {
-    ready: function () { return call('ready') },
-    setTitle: function (title) { return call('setTitle', { title: title }) },
-    close: function () { return call('close') },
-    alert: function (text, kind, buttons) {
-      return call('alert', { text: text, kind: kind, buttons: buttons })
-    },
-    fs: {
-      read: function (path) { return call('fs.read', { path: path }) },
-      write: function (path, content) { return call('fs.write', { path: path, content: content }) },
-      list: function (path) { return call('fs.list', { path: path }) },
-      remove: function (path) { return call('fs.remove', { path: path }) },
-    },
-    // BeanWeb Pro only: the package's own service, reached through the Pro
-    // server's gateway signed in as the user. A guest cannot fetch() -- its
-    // CSP says connect-src 'none' -- so this is the only way out.
-    api: {
-      request: function (method, path, body, contentType) {
-        return call('api.request', { method: method, path: path, body: body, contentType: contentType })
-      },
-      json: function (method, path, data) {
-        var body = data === undefined ? undefined : JSON.stringify(data)
-        return call('api.request', { method: method, path: path, body: body, contentType: 'application/json' })
-          .then(function (res) {
-            var parsed = null
-            try { parsed = res.body ? JSON.parse(res.body) : null } catch (e) { parsed = null }
-            if (res.status >= 400) {
-              var err = new Error((parsed && parsed.error) || ('The service said ' + res.status + '.'))
-              err.status = res.status
-              throw err
-            }
-            return parsed
-          })
-      },
-      get: function (path) { return window.bw.api.json('GET', path) },
-      post: function (path, data) { return window.bw.api.json('POST', path, data) },
-      put: function (path, data) { return window.bw.api.json('PUT', path, data) },
-      patch: function (path, data) { return window.bw.api.json('PATCH', path, data) },
-      del: function (path) { return window.bw.api.json('DELETE', path) },
-    },
-  }
-})()
-`
-
 /** A plain page for a package whose entry script is missing or unreadable. */
 export function buildErrorDocument(message: string): string {
   return `<!doctype html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${CSP}">
@@ -149,7 +74,7 @@ export function buildDocument(manifest: PackageManifest, files: PackageFiles): s
     `<meta http-equiv="Content-Security-Policy" content="${CSP}">` +
     `<title>${escapeHtml(manifest.name)}</title>` +
     `<style>html,body{margin:0;height:100%}body{font:12px system-ui,sans-serif}</style>` +
-    `<script>${SHIM}</script></head>`
+    `<script>${escapeScript(SHIM)}</script></head>`
 
   /*
    * A package's own markup goes in unsanitised, and that is correct: it is

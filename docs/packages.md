@@ -126,10 +126,11 @@ the switch the bridge checks before it will answer a verb at all.
 
 ### Granted without asking
 
-`ready`, `setTitle`, `close` and `alert` need no permission, and a package that
-declares none still gets all four. None of them reaches anything of the user's:
-they report what the host already told the guest, retitle or close the guest's
-own window, or draw a modal the user answers themselves.
+`ready`, `setTitle`, `close`, `alert`, `setMenus`, `popupMenu`, `setDirty` and
+`onSave` need no permission, and a package that declares none still gets them
+all. None reaches anything of the user's: they report what the host already told
+the guest, act on the guest's own window, or draw a menu or a modal the user
+answers themselves.
 
 There is no permission for the network, and there is not going to be one. The
 guest document carries `connect-src 'none'`, so *may this app go online* is not
@@ -222,6 +223,53 @@ await bw.close()                       // asks the window to close
 await bw.alert(text, kind, buttons)    // kind: 'info' | 'warn' | 'stop'
                                        // resolves the index of the button pressed
 ```
+
+### Menus
+
+```js
+await bw.setMenus([
+  { title: 'File', items: [
+    { label: 'Open…', shortcut: 'Alt+O', onSelect: open },
+    { label: 'Save', shortcut: 'Alt+S', disabled: !dirty, onSelect: save },
+    { separator: true },
+    { label: 'Close', shortcut: 'Alt+W', onSelect: () => bw.close() },
+  ] },
+  { title: 'View', items: [{ label: 'Grid', checked: grid, onSelect: toggleGrid }] },
+])
+element.oncontextmenu = (e) => bw.popupMenu([{ label: 'Delete', onSelect: remove }], e)
+```
+
+The desktop draws both, above the frame and over it, so they are its own menus.
+Call `setMenus` again whenever something in them changes; it replaces the lot.
+`popupMenu` takes the event that asked for it (or anything with `clientX` and
+`clientY`), resolves to the item picked or `null`, and opens only while the
+frame has the keyboard.
+
+**A `shortcut` is bound as well as shown**, so do not handle the key again. It
+may use Alt and Shift; one with Ctrl is the browser's and is dropped.
+`Alt+S`, `Alt+Shift+Z`, `F2` and `Del` are the forms. One without `Alt` is left
+to a text field that is being typed in, `F` keys excepted. `Alt+W` and
+`Alt+Tab` are the desktop's: it closes and switches windows with them whatever
+the package does, and the package never sees them.
+
+Labels are plain text, cut at 64 characters; a window has at most 8 menus of 40
+items. A package that may meet an older BeanWeb should check for
+`bw.setMenus` first.
+
+### Unsaved work
+
+```js
+bw.onSave(async () => { … })   // return false, or throw, if it was not saved
+await bw.setDirty(true)        // and setDirty(false) once it is saved
+```
+
+While dirty, the title carries BeanWeb's ` *` (leave your own out) and closing
+the window asks *Cancel / Don't save / Save*, on every route: the close box,
+`Alt+W`, `bw.close()`, Shut Down and uninstalling. *Save* runs the `onSave`
+function; without one it is not offered. *Don't save* never asks the package
+anything. A package that has not answered *Save* after some eight seconds, not
+counting time a panel or an alert is up, is reported as not answering and can be
+closed anyway.
 
 With the `fs` permission, and **only** inside `/boot/home/packages/<id>/`:
 
