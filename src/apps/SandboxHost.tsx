@@ -179,7 +179,8 @@ export function SandboxHost({ windowId, args, pkgId }: AppProps & { pkgId: strin
       const s = useDesktop.getState()
       if (!el || s.activeId !== windowId) return
       if (s.alerts.length || s.savePanels.length || s.keyPrompts.length) return
-      if (document.querySelector('.b-menu')) return
+      // One that has just been answered is still on the page as it closes.
+      if (!answered && document.querySelector('.b-menu')) return
       const held = document.activeElement
       const free =
         answered ||
@@ -423,7 +424,7 @@ export function SandboxHost({ windowId, args, pkgId }: AppProps & { pkgId: strin
   const closePopup = useCallback(() => {
     const open = popupRef.current
     setPopup(null)
-    setTimeout(() => claimFocus(true), 0)
+    claimFocus(true)
     // MenuPanel closes before it reports the pick; this must lose to that.
     setTimeout(() => open?.resolve(null), 0)
   }, [claimFocus])
@@ -440,8 +441,8 @@ export function SandboxHost({ windowId, args, pkgId }: AppProps & { pkgId: strin
     () => (popup ? toItems(popup.items, (id) => popup.resolve(id)) : []),
     [popup],
   )
-  // The menu is still on the page while it closes, which `claimFocus` minds.
-  const menuClosed = useCallback(() => void setTimeout(() => claimFocus(true), 0), [claimFocus])
+  // At once: the next key may be for what the menu's item opened.
+  const menuClosed = useCallback(() => claimFocus(true), [claimFocus])
   // Taken away with one open, the bar is not there to say it closed.
   const hasMenus = menus.length > 0
   useEffect(() => {

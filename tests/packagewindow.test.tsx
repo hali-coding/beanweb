@@ -116,7 +116,7 @@ describe('menus', () => {
     expect($('.b-menu-item-shortcut')!.textContent).toBe('Alt+O')
     fireEvent.click($('.b-menu-item')!)
     expect(posted).toContainEqual({ event: 'menu', item: 'open' })
-    await waitFor(() => expect(document.activeElement).toBe(frame()))
+    expect(document.activeElement).toBe(frame())
   })
 
   it('close when their own title is pressed again', async () => {
