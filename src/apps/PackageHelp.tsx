@@ -65,8 +65,9 @@ export function PackageHelp({ windowId }: AppProps) {
         <dl className="pkghelp-grants">
           <dt>Always</dt>
           <dd>
-            Retitle its own window, close it, and raise an alert you answer. None of these reaches
-            anything of yours.
+            Retitle its own window, close it, give it menus, say that it holds unsaved work, and
+            raise an alert you answer. None of these reaches anything of yours, and it can never
+            stop you closing its window.
           </dd>
           <dt>With Access</dt>
           <dd>

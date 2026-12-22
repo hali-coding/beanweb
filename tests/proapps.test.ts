@@ -165,6 +165,13 @@ function hostWithApi(answer = { status: 200, contentType: 'application/json', bo
     writeFile: () => undefined,
     listDir: () => [],
     removeFile: () => false,
+    setMenus: () => undefined,
+    popupMenu: async () => null,
+    pressed: () => undefined,
+    key: () => undefined,
+    setDirty: () => undefined,
+    saving: () => undefined,
+    saved: () => undefined,
     apiRequest: async (pkgId, request) => {
       requests.push({ pkgId, request })
       return answer

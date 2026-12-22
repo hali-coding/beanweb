@@ -10,6 +10,7 @@ import { useDesktop } from '@/store/desktop'
 import { useFs } from '@/store/fs'
 import { useSettings } from '@/store/settings'
 import { useViewport } from '@/wm/useViewport'
+import { setDragging } from '@/wm/dragging'
 
 interface DeskIcon {
   id: string
@@ -256,8 +257,11 @@ export function DesktopIcons() {
       const move = (ev: PointerEvent) => {
         const dx = ev.clientX - d.startX
         const dy = ev.clientY - d.startY
-        if (!d.moved && Math.abs(dx) + Math.abs(dy) < 4) return
-        d.moved = true
+        if (!d.moved) {
+          if (Math.abs(dx) + Math.abs(dy) < 4) return
+          d.moved = true
+          setDragging(true)
+        }
         d.x = Math.max(0, d.baseX + dx)
         d.y = Math.max(0, d.baseY + dy)
         el.style.transform = `translate3d(${d.x}px, ${d.y}px, 0)`
@@ -267,6 +271,7 @@ export function DesktopIcons() {
         window.removeEventListener('pointermove', move)
         window.removeEventListener('pointerup', up)
         window.removeEventListener('pointercancel', up)
+        setDragging(false)
         if (d.moved) {
           setMoved((prev) => ({ ...prev, [d.id]: { x: d.x, y: d.y } }))
         } else if (coarse) {

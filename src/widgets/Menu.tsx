@@ -141,7 +141,7 @@ export function useContextMenu() {
 }
 
 /** A window's menu bar. Once open, hovering a sibling title switches menus. */
-export function MenuBar({ menus }: { menus: MenuDef[] }) {
+export function MenuBar({ menus, onClose }: { menus: MenuDef[]; onClose?: () => void }) {
   const [open, setOpen] = useState<number | null>(null)
   const [anchor, setAnchor] = useState<DOMRect | null>(null)
   const barRef = useRef<HTMLDivElement>(null)
@@ -154,13 +154,14 @@ export function MenuBar({ menus }: { menus: MenuDef[] }) {
   const close = useCallback(() => {
     setOpen(null)
     setAnchor(null)
-  }, [])
+    onClose?.()
+  }, [onClose])
 
   return (
     <div className="b-menubar" ref={barRef} role="menubar">
       {menus.map((menu, i) => (
         <button
-          key={menu.title}
+          key={i}
           type="button"
           role="menuitem"
           aria-haspopup="menu"
@@ -179,7 +180,8 @@ export function MenuBar({ menus }: { menus: MenuDef[] }) {
           {menu.title}
         </button>
       ))}
-      {open !== null && anchor ? (
+      {/* A package can replace its menus while one is open. */}
+      {open !== null && anchor && menus[open] ? (
         <MenuPanel items={menus[open].items} anchor={anchor} onClose={close} />
       ) : null}
     </div>

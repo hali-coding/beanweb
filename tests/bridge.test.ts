@@ -10,6 +10,7 @@ import {
 } from '@/lib/packages/bridge'
 import { buildDocument } from '@/lib/packages/document'
 import { encodeText } from '@/lib/packages/archive'
+import { MAX_MENUS, MAX_MENU_ITEMS, readMenus } from '@/lib/packages/menus'
 import type { PackageManifest, Permission } from '@/lib/packages/types'
 
 const PKG = 'com.example.beanpaint'
@@ -37,6 +38,16 @@ function fakeHost(): BridgeHost & { calls: string[] } {
       calls.push(`remove:${p}`)
       return true
     },
+    setMenus: (menus) => void calls.push(`menus:${JSON.stringify(menus)}`),
+    popupMenu: async (items, x, y) => {
+      calls.push(`popup:${x},${y}`)
+      return items[0]?.id ?? null
+    },
+    pressed: () => void calls.push('pressed'),
+    key: (key, shift) => void calls.push(`key:${key}:${shift}`),
+    setDirty: (dirty, canSave) => void calls.push(`dirty:${dirty}:${canSave}`),
+    saving: (token) => void calls.push(`saving:${token}`),
+    saved: (token, ok) => void calls.push(`saved:${token}:${ok}`),
   }
 }
 
@@ -203,6 +214,54 @@ describe('the bridge', () => {
       ok: false,
       error: 'disk on fire',
     })
+  })
+
+  it('passes a menu on as capped plain text, dropping what is not an item', async () => {
+    const { host, handle } = bridge([])
+    await handle({
+      id: 1,
+      verb: 'menu.set',
+      menus: [
+        {
+          title: 'File\u202e\n',
+          items: [
+            { id: 'a', label: 'x'.repeat(500), shortcut: 'Alt+S', checked: 'yes', onSelect: 'evil' },
+            { id: 'b' },
+            { label: 'no id' },
+            { separator: true, label: 'ignored' },
+            null,
+          ],
+        },
+        { title: 7, items: [{ id: 'c', label: 'c' }] },
+        { title: 'Empty', items: [] },
+        'nonsense',
+      ],
+    })
+    expect(JSON.parse(host.calls[0].slice('menus:'.length))).toEqual([
+      { title: 'File', items: [{ id: 'a', label: 'x'.repeat(64), shortcut: 'Alt+S' }, { separator: true }] },
+    ])
+  })
+
+  it('caps how many menus and items a package can have', () => {
+    const items = Array.from({ length: 500 }, (_, i) => ({ id: `${i}`, label: `${i}` }))
+    const menus = readMenus(Array.from({ length: 50 }, () => ({ title: 'M', items })))
+    expect(menus).toHaveLength(MAX_MENUS)
+    expect(menus[0].items).toHaveLength(MAX_MENU_ITEMS)
+  })
+
+  it('answers a menu that has nothing to pick without opening it', async () => {
+    const { host, handle } = bridge([])
+    expect(await handle({ id: 1, verb: 'menu.popup', items: [{ separator: true }] })).toEqual({ id: 1, ok: true, value: null })
+    expect(host.calls).toEqual([])
+    await handle({ id: 2, verb: 'menu.popup', items: [{ id: 'a', label: 'A' }], x: NaN, y: 9 })
+    expect(host.calls).toEqual(['popup:0,9'])
+  })
+
+  it('takes only the desktop\'s own keys from a frame', async () => {
+    const { host, handle } = bridge([])
+    expect((await handle({ id: 1, verb: 'window.key', key: 'q' })).ok).toBe(false)
+    await handle({ id: 2, verb: 'window.key', key: 'w' })
+    expect(host.calls).toEqual(['key:w:false'])
   })
 
   it('recognises only well-formed messages', () => {
