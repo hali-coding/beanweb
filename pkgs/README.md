@@ -26,8 +26,8 @@ node pkgs/build.mjs init bean-paint --name "Bean Paint" --ext .bpaint
 ```
 
 That writes `pkgs/<dir>/` with a manifest, an entry script and an icon, and
-what it writes **already builds and runs** — install it and it saves a note in
-its own folder, and opens a document Tracker hands it. It is a working package
+what it writes **already builds and runs** — install it and it is a small text
+editor with the desktop's own menus, file panels and dark mode. It is a working package
 to change rather than a stub with holes in it, which is the only version of a
 scaffold that stays honest: it is built by `tests/pkgs.test.ts` and read back
 through Coffee Shop's own reader, so a change to the format that breaks the
@@ -42,10 +42,25 @@ starting point fails in CI.
 | `--ext .bpaint` | a file type this app opens, repeatable |
 | `--into <dir>` | write it somewhere other than `pkgs/` |
 
-The manifest it writes asks for the `fs` permission, because the starting app
-saves a note in its own folder. Delete the field if yours never writes — a
-package is asked about at install time and it should not ask for what it does
-not use. `docs/packages.md` has the list and what each entry grants.
+The manifest it writes asks for the `documents` permission, because the starting
+app opens and saves files, of the types in `documents`: the ones given with
+`--ext`, or `.txt`. Delete both fields if yours has none — a package is asked
+about at install time and it should not ask for what it does not use. Add `fs`
+for things of its own it keeps between runs, like settings. `docs/packages.md`
+has the list and what each entry grants.
+
+### Looking like part of the desktop
+
+Every package here is `"format": 2`: the page starts with the desktop's own
+stylesheet, and `bw.ui` builds its widgets. So a package holds only the styles
+that say where things go, and:
+
+- commands are in the menu bar (`bw.setMenus`), with their shortcuts
+- no colour is written for chrome or its text; a colour of its own has a light
+  and a dark version
+- unsaved work is told to the desktop (`bw.setDirty`, `bw.onSave`), which marks
+  the title and asks before closing
+- a file is opened and saved in the desktop's own panel
 
 **Change the `id` before anyone else sees it.** It is the install key, the
 application id and the folder name, so it is fixed for the life of the package
@@ -78,18 +93,20 @@ stdout and nothing else, with failures on stderr and a non-zero exit.
 ## iconedit
 
 **IconEdit** — a pixel editor for icons on the same 32-unit grid BeanWeb draws
-its own on. It is the worked example: 600-odd lines of plain ES2020 with no
-build step, exercising most of what a package can do.
+its own on. It is the worked example: plain ES2020 with no build step, and little
+in it but the editor.
 
-- `bw.fs` to save, open and list `.bicon` files in its own folder
-- `bw.setTitle` for the window tab, `bw.alert` for confirmations
+- `bw.openPanel` and `bw.savePanel` for `.bicon` files, wherever they are kept
+- `bw.setMenus` for the menu bar and every shortcut; `bw.ui` for the rest
+- `bw.setDirty` and `bw.onSave`, so closing asks and can save
 - `bw.ready().path` to load the document Tracker opened it on
-- *Export SVG* writes a drawing that opens in Draw
+- *Export SVG…* writes a drawing that opens in Draw, with the panel narrowed to
+  `.svg`
 
-It also shows the two things a sandboxed frame cannot do. There is no
-`allow-modals`, so `prompt()` and `confirm()` are blocked and the name sheet
-and file list are drawn by hand. And there is no network: the CSP is
-`connect-src 'none'`, so a `fetch` fails before it leaves the frame.
+It asks for `documents` and not `fs`, because it keeps nothing of its own: it
+reaches the files the user picks and no others. Icons saved by version 1.0 are
+in `/boot/home/packages/com.beanweb.iconedit/`, where *Open…* starts while
+there are any.
 
 ### The `.bicon` format
 
@@ -118,8 +135,13 @@ how to wire the same gear better.
 - The half of `main.js` between its `engine` markers is pure, and
   `tests/wireupcafe.test.ts` cuts it out and runs it. Nothing in there may use
   the DOM, `bw` or anything below the closing marker
-- A package cannot ask before its window closes, so every change is also
-  written to a draft in its own folder and picked up by the next window
+- Closing asks about unsaved work, but a tab that goes away does not, so every
+  change is also written to a draft in its own folder and picked up by the next
+  window. *Don't save* drops it (`bw.onDiscard`)
+- It opens and saves `.wireup` files anywhere through the desktop's panels. One
+  outside its own folder can only be reached while its window is open, so after
+  a restart that plan is back as a copy with no file of its own
+- The canvas has a light and a dark roast, as variables in `index.html`
 
 Which edge of a card a port is on is worked out from the plan and never saved:
 `sidesOf` puts a port on the edge that faces what its cable goes to, so uplinks
@@ -127,7 +149,7 @@ point up, the rest hang below, and two cards side by side are joined left to
 right. An edge with no room left hands its ports back to the usual one. *Tidy
 Up* lays a plan out the same way, with the internet lines along the top.
 
-Cables are *Curved* or *Straight*, a choice in the toolbar. It belongs to the
+Cables are *Curved* or *Straight*, a choice in the *View* menu. It belongs to the
 person and not the plan, so it is in `settings.json` in the package's folder
 and never in a `.wireup` file. Straight ones come from `routeSquare`: level and
 upright stretches with 90 degree corners, around the cards where there is room

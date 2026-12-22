@@ -63,7 +63,9 @@ describe('pkgs/iconedit', () => {
     build('iconedit')
     const { manifest } = readPackage(bytesOf(id))
     expect(manifest.extensions).toEqual(['.bicon'])
-    expect(manifest.permissions).toEqual(['fs'])
+    // Only what the user picks: it keeps nothing of its own.
+    expect(manifest.permissions).toEqual(['documents'])
+    expect(manifest.documents).toEqual(['.bicon', '.svg'])
   })
 })
 
@@ -126,7 +128,8 @@ describe('pkgs/build.mjs init', () => {
     expect(errorsIn(validatePackage(contents))).toEqual([])
     expect(contents.manifest.name).toBe('Bean Paint')
     expect(contents.manifest.extensions).toEqual(['.bpaint'])
-    expect(contents.manifest.permissions).toEqual(['fs'])
+    expect(contents.manifest.permissions).toEqual(['documents'])
+    expect(contents.manifest.documents).toEqual(['.bpaint'])
     expect(contents.manifest.description).toBe('A longer pitch.\nWith a second line.')
   })
 
@@ -165,6 +168,21 @@ describe('pkgs/build.mjs init', () => {
   it('refuses a directory name that is not one', () => {
     expect(() => init('Bean Paint', '--into', tmp)).toThrow()
     expect(() => init('../escape', '--into', tmp)).toThrow()
+  })
+})
+
+describe('every package here', () => {
+  const dirs = readdirSync(join(ROOT, 'pkgs'), { withFileTypes: true })
+    .filter((d) => d.isDirectory() && d.name !== 'dist')
+    .map((d) => d.name)
+
+  it.each(dirs)('%s wears the desktop\'s clothes', (dir) => {
+    const manifest = JSON.parse(readFileSync(join(ROOT, 'pkgs', dir, 'manifest.json'), 'utf8'))
+    expect(manifest.format).toBe(2)
+    const source = readFileSync(join(ROOT, 'pkgs', dir, 'main.js'), 'utf8')
+    expect(source).toContain('bw.setMenus(')
+    // The grey every one of them used to restate, and which stayed in the dark.
+    expect(source).not.toMatch(/#d8d8d8/i)
   })
 })
 
