@@ -47,8 +47,9 @@ export function PackageHelp({ windowId }: AppProps) {
         </p>
         <p className="pkghelp-p">
           The frame also carries <code>default-src 'none'; connect-src 'none'</code>, so it has no
-          network at all — nothing it is shown can be sent anywhere, and it cannot leave this page
-          for another one. There is no permission for
+          network at all — requests are blocked, and it cannot leave this page for another one. One
+          route, WebRTC, is not fully closed: a package written to do harm could use it to send out
+          what you let it read. Open your files only in packages you trust. There is no permission for
           the network, and there is not going to be one.
         </p>
         <p className="pkghelp-p">

@@ -96,11 +96,17 @@ breaks in it are kept. A package can carry either, neither, or both.
 In an `<iframe sandbox="allow-scripts">` with **no** `allow-same-origin`, which
 puts it on an opaque origin: it cannot read BeanWeb's `localStorage` or
 IndexedDB, and `parent.localStorage` throws. The frame's document also carries
-`default-src 'none'; connect-src 'none'`, so a package cannot send anywhere what
-it is allowed to read. Two ways round that policy are shut separately: BeanWeb's
-own page says `frame-src 'none'`, so a package cannot navigate its frame to an
-address with data in it, and `RTCPeerConnection` is removed before the package
-runs, because no policy covers WebRTC.
+`default-src 'none'; connect-src 'none'`, so what a package is allowed to read
+stays with it. That policy does not stop a frame navigating itself to an
+address with data in it, so BeanWeb's own page adds `frame-src 'none'`, which
+does.
+
+**One way out is still open: WebRTC**, which no policy covers.
+`RTCPeerConnection` is removed before a package runs, but one written to get
+round that can find it again in a frame of its own. So these rules keep an
+honest package honest, and a hostile one could still send out what it was
+allowed to read, though it can read nothing more for it. Give files only to
+packages you trust.
 
 The entry script runs at the end of `<body>`, so `document.body` exists.
 

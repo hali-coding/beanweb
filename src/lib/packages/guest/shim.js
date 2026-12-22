@@ -12,7 +12,10 @@
   var pending = new Map()
   var listeners = {}
 
-  /* The policy on this page has no say over WebRTC, which would be a way out. */
+  /*
+   * The policy on this page has no say over WebRTC, which is a way out. This
+   * stops an accident only: a frame inside this one starts with its own.
+   */
   ;['RTCPeerConnection', 'webkitRTCPeerConnection'].forEach(function (name) {
     try { delete window[name] } catch (e) { /* not there */ }
   })
