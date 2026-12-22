@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import SHIM from '@/lib/packages/guest/shim.js?raw'
 
 /**
@@ -35,7 +35,10 @@ const press = (init: KeyboardEventInit, target: EventTarget = document.body) => 
   return e
 }
 
+const nativeFocus = HTMLElement.prototype.focus
+
 function boot(): Bw {
+  HTMLElement.prototype.focus = nativeFocus
   // Each boot is a page of its own; the last one's listeners go with it.
   for (const [type, fn, opts] of listeners) window.removeEventListener(type, fn, opts)
   listeners = []
@@ -79,6 +82,25 @@ describe('what it listens to', () => {
     expect(own).not.toHaveBeenCalled()
     press({ key: 'Tab' })
     expect(own).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('the keyboard', () => {
+  afterEach(() => void vi.restoreAllMocks())
+
+  it('keeps the field a starting package asked for until it is given the keyboard', () => {
+    document.body.innerHTML = '<input id="a"><input id="b">'
+    const has = vi.spyOn(document, 'hasFocus').mockReturnValue(false)
+    document.getElementById('a')!.focus()
+    document.getElementById('b')!.focus()
+    expect(document.activeElement).toBe(document.body)
+    has.mockReturnValue(true)
+    window.dispatchEvent(new Event('focus'))
+    expect(document.activeElement!.id).toBe('b')
+    // Once: coming back to the window later leaves the caret where it was.
+    document.getElementById('a')!.focus()
+    window.dispatchEvent(new Event('focus'))
+    expect(document.activeElement!.id).toBe('a')
   })
 })
 

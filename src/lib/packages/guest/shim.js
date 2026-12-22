@@ -64,6 +64,24 @@
     tell('window.press')
   }, true)
 
+  /*
+   * The browser refuses `focus()` to a frame that has not got the keyboard,
+   * and a starting package has not: the desktop hands it over once the page
+   * has loaded. So the element waits for it, which also keeps a package in a
+   * window behind from taking the keyboard by accident.
+   */
+  var wanted = null
+  var focus = HTMLElement.prototype.focus
+  HTMLElement.prototype.focus = function (options) {
+    wanted = document.hasFocus() ? null : this
+    if (!wanted) focus.call(this, options)
+  }
+  window.addEventListener('focus', function () {
+    var el = wanted
+    wanted = null
+    if (el && el.isConnected) focus.call(el)
+  })
+
   window.addEventListener('keydown', function (e) {
     if (!e.altKey || e.ctrlKey || e.metaKey) return
     var key = letter(e)
