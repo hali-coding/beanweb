@@ -313,11 +313,11 @@ sites, that is the decision to make before turning it on. What stands in the
 way of an escape is gVisor, which gives each container a kernel of its own, and
 no container is given a mount, a device or an administrative capability.
 
-**Not yet tried on a host like sysweb1.** It needs the kernel's `xfs` module,
-and it was tested where `kernel.apparmor_restrict_unprivileged_userns` is 0.
-sysweb1 has 1, the setting that stops rootless appsd. The broker runs a
-container the way users' are run before it calls itself ready, so a host where
-that does not work fails the deploy rather than the users.
+It needs the kernel's `xfs` module, which is loaded when `shellsd` starts. It
+runs on sysweb1, where `kernel.apparmor_restrict_unprivileged_userns=1` stops
+rootless appsd. The broker runs a container the way users' are run before it
+calls itself ready, so a host where that does not work fails the deploy rather
+than the users.
 
 Turning it on: set the variable `PRO_SHELLS_ENABLED=true` on that **GitHub
 environment** and run its Pro server deploy. The workflow adds `shells` to

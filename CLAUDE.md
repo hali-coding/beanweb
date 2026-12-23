@@ -1363,6 +1363,9 @@ daemon of its own → the user's container. `proshell/README.md` is the referenc
   name.
 - **The loop device needs direct I/O** (`daemon/start.sh`). Without it a write
   larger than the memory limit gets the container killed, under runc as well.
+- **Mount it with `-t xfs`.** Without, busybox only tries filesystems the kernel has
+  loaded, which passes on a machine that uses XFS and fails on one that does not.
+  A loop device is the host's: give it back on every way out.
 - **`daemon.json` holds Docker to `overlay2`.** The size limit per container
   needs it, on XFS with project quotas; Docker 29's default store has none.
 - **Closing a connection does not end a Docker exec**, so its tmux client would
