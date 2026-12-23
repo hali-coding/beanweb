@@ -22,6 +22,8 @@ import { CONTAINER_APP } from './policy.mjs'
 
 /** The broker's 4000, 4002 and 4003 pass through; this one is ours. */
 export const CLOSE_NOT_ALLOWED = 4001
+const NOT_ALLOWED = 'Your account may not use BeanContainer.'
+const LOGGED_OUT = 'You have been logged out.'
 const RECHECK_MS = 30_000
 /** nginx drops a connection with nothing on it for 60 seconds. */
 const PING_MS = 25_000
@@ -93,7 +95,7 @@ export function createContainers({ config, context, recheckMs = RECHECK_MS }) {
         const now = await context(req, { touch: false }).catch(() => undefined)
         // A database that did not answer is not a sign-out.
         if (now === undefined || now?.policy.allowContainer) return
-        finish(CLOSE_NOT_ALLOWED, now ? 'Your account may no longer use BeanContainer.' : 'You have been logged out.')
+        finish(CLOSE_NOT_ALLOWED, now ? NOT_ALLOWED : LOGGED_OUT)
       }, recheckMs)
       const ping = setInterval(() => {
         if (!alive) return browser.terminate()
@@ -143,7 +145,21 @@ export function createContainers({ config, context, recheckMs = RECHECK_MS }) {
     /** The storage too, which a reset keeps. */
     erase: (user) => call(containerKey(user), 'POST', '/erase'),
     attach,
+    /**
+     * No shell for this one. Said on an open socket, because a page is not told
+     * why a handshake failed: it would look like a lost connection, and be
+     * tried again for ever.
+     */
+    refuse: (req, socket, head, ctx) =>
+      sockets.handleUpgrade(req, socket, head, (ws) => {
+        ws.on('error', () => ws.terminate())
+        ws.close(CLOSE_NOT_ALLOWED, ctx ? NOT_ALLOWED : LOGGED_OUT)
+      }),
     /** For a server that is stopping: a socket left open would hold it up. */
-    close: () => sockets.clients.forEach((ws) => ws.close(1012, 'BeanWeb is restarting.')),
+    close: () =>
+      sockets.clients.forEach((ws) => {
+        ws.resume() // as in finish(): a paused one would never let go
+        ws.close(1012, 'BeanWeb is restarting.')
+      }),
   }
 }

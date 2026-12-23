@@ -373,8 +373,7 @@ export function createApp({ config, pool, providers, recheckMs }) {
       if (req.headers.origin !== config.publicOrigin) return refuse('403 Forbidden')
       // Not a sign of life: a window left open reconnects by itself.
       const ctx = await context(req, { touch: false })
-      if (!ctx) return refuse('401 Unauthorized')
-      if (!ctx.policy.allowContainer) return refuse('403 Forbidden')
+      if (!ctx?.policy.allowContainer) return containers.refuse(req, socket, head, ctx)
       containers.attach(req, socket, head, ctx, url.searchParams)
     } catch (err) {
       console.error('[proserver] container attach:', err)

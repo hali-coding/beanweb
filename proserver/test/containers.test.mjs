@@ -1,11 +1,12 @@
 import { test, describe, before, after, beforeEach } from 'node:test'
 import assert from 'node:assert/strict'
 import { createServer } from 'node:http'
+import { createServer as createTcp } from 'node:net'
 import { createHmac, randomUUID } from 'node:crypto'
 import { WebSocket, WebSocketServer } from 'ws'
 import { needsDb, startApp } from './helpers.mjs'
 import * as store from '../store.mjs'
-import { containerKey } from '../containers.mjs'
+import { containerKey, createContainers } from '../containers.mjs'
 import { resolvePolicy } from '../policy.mjs'
 
 /** BeanContainer's gate, against a stand-in for the broker that echoes. */
@@ -134,14 +135,16 @@ describe('BeanContainer', needsDb, () => {
   })
 
   test('refuses everyone else, before the broker hears of it', async () => {
-    assert.equal(await attach(null), 401)
-    assert.equal(await attach('nonsense'), 401)
+    // Said on the socket, or a page would take it for a lost connection.
+    const told = async (cookie) => (await attach(cookie)).closed
+    assert.deepEqual(await told(null), [4001, 'You have been logged out.'])
+    assert.deepEqual(await told('nonsense'), [4001, 'You have been logged out.'])
     assert.equal(await attach(ada.token, 'https://other.halicode.com'), 403)
     assert.equal(await attach(ada.token, null), 403)
-    assert.equal(await attach(bob.token), 403)
+    assert.deepEqual(await told(bob.token), [4001, 'Your account may not use BeanContainer.'])
     // A guest, even one that keeps a desktop and is in an allowed group.
     await store.addMember(app.pool, power, (await store.listUsers(app.pool)).find((u) => u.provider === 'kiosk').id)
-    assert.equal(await attach(guest.cookies().get('beanweb_pro_session')), 403)
+    assert.equal((await told(guest.cookies().get('beanweb_pro_session')))[0], 4001)
     assert.equal((await guest.json('/api/pro/container')).status, 403)
     assert.equal((await bob.client.json('/api/pro/container/reset', { method: 'POST' })).status, 403)
     assert.equal((await ada.client.json('/api/pro/container/reset', { method: 'POST', headers: { origin: 'https://evil.example' } })).status, 403)
@@ -201,6 +204,28 @@ describe('BeanContainer', needsDb, () => {
     assert.equal((await bob.client.json('/api/pro/session')).body.policy.allowContainer, false)
     assert.equal((await store.listGroups(app.pool)).find((g) => g.name === 'power').policy.allowContainer, true)
   })
+})
+
+test('a shell still being opened does not hold up a server that is stopping', async () => {
+  const silent = createTcp((s) => s.on('error', () => undefined)) // a broker that never answers
+  await new Promise((r) => silent.listen(0, '127.0.0.1', r))
+  const containers = createContainers({
+    config: { containers: { url: `http://127.0.0.1:${silent.address().port}`, secret: SECRET } }, context: async () => null,
+  })
+  const server = createServer()
+  server.on('upgrade', (req, socket, head) =>
+    containers.attach(req, socket, head, { user: { id: 1, provider: 'local', subject: 'ada', username: 'ada' } }, new URLSearchParams()))
+  await new Promise((r) => server.listen(0, '127.0.0.1', r))
+  const ws = new WebSocket(`ws://127.0.0.1:${server.address().port}`)
+  await new Promise((r) => ws.on('open', r))
+  const closed = new Promise((r) => server.close(() => r(true)))
+  containers.close()
+  try {
+    assert.equal(await Promise.race([closed, new Promise((r) => setTimeout(r, 2000, false))]), true)
+  } finally {
+    ws.terminate()
+    silent.close()
+  }
 })
 
 describe('without BeanContainer', needsDb, () => {

@@ -41,6 +41,7 @@ function fakeDocker() {
       async exec(body) {
         const exec = { name, body, sizes: [], stream: new PassThrough(), start: async () => exec.stream, resize: async (s) => void exec.sizes.push(s) }
         execs.push(exec)
+        if (body.Cmd[0] === 'tmux') exec.stream.end()
         return exec
       },
     }),
@@ -156,6 +157,17 @@ test('a container found running after a restart gets its full idle time', async 
   clock.now += 1000
   await again.stopIdle()
   assert.equal((await again.status(A)).state, 'stopped')
+})
+
+test('after a restart the first window back clears the old ones, once', async () => {
+  const { docker, containers } = setup()
+  await containers.open(A, 'w1', 80, 24)
+  await containers.open(A, 'w2', 80, 24)
+  const cmds = () => docker.execs.map((e) => e.body.Cmd[0])
+  assert.deepEqual(cmds(), ['bean-attach', 'bean-attach'], 'nothing to clear in one just started')
+  const again = createContainers({ docker, image: () => 'x', limits, maxRunning: 2, idleMs: 1000 })
+  await Promise.all([again.open(A, 'w3', 80, 24), again.open(A, 'w4', 80, 24)])
+  assert.deepEqual(cmds().slice(2), ['tmux', 'bean-attach', 'bean-attach'])
 })
 
 test('a full server makes room from the idle, and otherwise says so', async () => {

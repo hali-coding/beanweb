@@ -8,7 +8,8 @@ import { containerBody, containerName, execBody, LABEL_USER, longestIdle, SHELL_
  *
  * What is known about windows is in memory. After a restart of this process
  * every window has been cut off and reconnects, and a container found running
- * counts as idle from that moment.
+ * counts as idle from that moment. The windows' ends inside it are still there,
+ * though, so the first to come back clears them away.
  *
  * Docker is injected (a dockerode instance), so this tests against a fake.
  */
@@ -34,6 +35,8 @@ export function createContainers({ docker, image, limits, maxRunning, idleMs, ma
   const windows = new Map()
   /** user -> when their last window went */
   const idleSince = new Map()
+  /** Whose container has had its left-over windows cleared, or started since this process did. */
+  const clean = new Set()
   /** What must not overlap: one user's start, stop and reset; and all starts, which share the limit. */
   const queues = new Map()
 
@@ -65,7 +68,11 @@ export function createContainers({ docker, image, limits, maxRunning, idleMs, ma
 
   async function ensureRunning(user, username) {
     const info = await inspect(user)
-    if (info?.State.Running) return
+    if (info?.State.Running) {
+      if (!clean.has(user)) await detachAll(user).catch((err) => log(`[proshell] detach ${user}: ${err.message}`))
+      clean.add(user)
+      return
+    }
     const tag = image()
     if (!info && !tag) throw new Refused('BeanContainer is still being set up. This takes a few minutes the first time.', { retry: true })
     await queued('*starts', async () => {
@@ -79,6 +86,7 @@ export function createContainers({ docker, image, limits, maxRunning, idleMs, ma
       if (!info) await docker.createContainer(containerBody({ user, username, image: tag, limits }))
       await docker.getContainer(containerName(user)).start().catch(already)
     })
+    clean.add(user)
     log(`[proshell] started ${user}`)
   }
 
@@ -96,6 +104,20 @@ export function createContainers({ docker, image, limits, maxRunning, idleMs, ma
       .getContainer(containerName(user))
       .exec({ Cmd: ['bean-detach', id], User: SHELL_USER })
     await exec.start({ Detach: true })
+  }
+
+  /** Waited for, so that it cannot catch the window about to be opened. */
+  async function detachAll(user) {
+    const exec = await docker
+      .getContainer(containerName(user))
+      .exec({ Cmd: ['tmux', '-L', 'beancontainer', 'detach-client', '-s', 'main'], User: SHELL_USER, AttachStdout: true, Tty: true })
+    const stream = await exec.start({ hijack: true, stdin: false, Tty: true })
+    await new Promise((resolve) => {
+      const timer = setTimeout(resolve, 5000)
+      const done = () => (clearTimeout(timer), resolve())
+      stream.on('end', done).on('close', done).on('error', done).resume()
+    })
+    stream.destroy()
   }
 
   async function remove(user) {
