@@ -9,7 +9,7 @@
 
 import type { DrawDoc, PathNode, PathShape, Point, Shape, Style } from './types'
 import { isEditable, shapeId } from './types'
-import { bounds, translate } from './geom'
+import { isStraight, translate, worldBounds } from './geom'
 
 export function addShape(doc: DrawDoc, shape: Shape): DrawDoc {
   return { ...doc, shapes: [...doc.shapes, shape] }
@@ -228,6 +228,60 @@ export function insertNode(shape: PathShape, index: number, t = 0.5): PathShape 
   return { ...shape, nodes }
 }
 
+/**
+ * Pull the segment leaving node `index` by `dx`,`dy`, holding it at `t`.
+ *
+ * The two handles share the pull so that the point under the pointer moves by
+ * exactly that much. A straight segment is given handles a third of the way
+ * along first -- the same line, but one that can bend, which makes this the
+ * short way from a polygon to a curve.
+ */
+export function bendSegment(shape: PathShape, index: number, t: number, dx: number, dy: number): PathShape {
+  const n = shape.nodes
+  const nextIndex = index + 1 < n.length ? index + 1 : shape.closed ? 0 : -1
+  if (nextIndex < 0 || !n[index] || (!dx && !dy)) return shape
+  const a = n[index]
+  const b = n[nextIndex]
+  // Near either end a small pull would need an enormous handle.
+  const at = Math.min(0.85, Math.max(0.15, t))
+  const s = 1 - at
+  const k = 3 * at * s * (s * s + at * at)
+  const third = { x: (b.p.x - a.p.x) / 3, y: (b.p.y - a.p.y) / 3 }
+  const line = isStraight(a, b)
+  const out0 = line ? third : a.out
+  const in0 = line ? { x: -third.x, y: -third.y } : b.in
+  const out = { x: out0.x + (dx * s) / k, y: out0.y + (dy * s) / k }
+  const inn = { x: in0.x + (dx * at) / k, y: in0.y + (dy * at) / k }
+  const nodes = n.map((node, i) => {
+    let next = node
+    if (i === index) next = { ...next, out, in: opposite(next, next.in, out) }
+    if (i === nextIndex) next = { ...next, in: inn, out: opposite(next, next.out, inn) }
+    return next
+  })
+  return { ...shape, nodes }
+}
+
+/** A smooth node's other handle, turned to stay in line and no longer. */
+function opposite(node: PathNode, other: Point, moved: Point): Point {
+  const len = Math.hypot(other.x, other.y)
+  const mag = Math.hypot(moved.x, moved.y)
+  if (!node.smooth || !len || mag < 1e-6) return other
+  return { x: (-moved.x / mag) * len, y: (-moved.y / mag) * len }
+}
+
+/**
+ * Take a node's handles away, for a plain sharp corner. Making it a cusp does
+ * not do this -- a cusp keeps its handles -- so without it there was no way
+ * back from a curve to a straight line.
+ */
+export function cornerNode(shape: PathShape, index: number): PathShape {
+  const node = shape.nodes[index]
+  if (!node) return shape
+  if (!node.smooth && !node.in.x && !node.in.y && !node.out.x && !node.out.y) return shape
+  const bare: PathNode = { p: node.p, in: { x: 0, y: 0 }, out: { x: 0, y: 0 }, smooth: false }
+  return { ...shape, nodes: shape.nodes.map((n, i) => (i === index ? bare : n)) }
+}
+
 /** Removing a node below the minimum would leave a shape with no path at all. */
 export function deleteNode(shape: PathShape, index: number): PathShape {
   const min = shape.closed ? 3 : 2
@@ -241,7 +295,7 @@ export function fitPage(doc: DrawDoc): DrawDoc {
   let height = doc.height
   for (const s of doc.shapes) {
     if (!isEditable(s)) continue
-    const b = bounds(s)
+    const b = worldBounds(s)
     width = Math.max(width, Math.ceil(b.x + b.w))
     height = Math.max(height, Math.ceil(b.y + b.h))
   }

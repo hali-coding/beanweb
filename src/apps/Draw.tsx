@@ -11,8 +11,12 @@ import { exportText } from '@/lib/transfer'
 import {
   addShape,
   anchorPoints,
+  bakeRotation,
+  bendSegment,
   bounds,
   centreOf,
+  corner as cornerAt,
+  cornerNode,
   corners,
   deleteNode,
   duplicateShape,
@@ -20,21 +24,25 @@ import {
   fillRef,
   findShape,
   fitPage,
+  fitLoop,
+  fitStroke,
   gradientDefs,
   gradientIds,
   insertNode,
   isEditable,
   isGradient,
+  isStraight,
   lower,
   moveHandle,
   moveNode,
   nearestAnchor,
+  nearestT,
   parseSVG,
   pathData,
   raise,
   removeShape,
   replaceShape,
-  resizeTo,
+  resizeBy,
   samePoint,
   setNodeSmooth,
   setStyle,
@@ -46,14 +54,14 @@ import {
   toSVG,
   translate,
 } from '@/lib/draw'
-import type { Bounds, DrawDoc, Gradient, PathShape, Point, Shape, Style, TextShape } from '@/lib/draw'
+import type { DrawDoc, EditableShape, Gradient, PathNode, PathShape, Point, Shape, Style, TextShape } from '@/lib/draw'
 import { registerApp } from './registry'
 import type { AppProps } from './registry'
 import './draw.css'
 
 const DIR = '/boot/home/drawings'
 
-type Tool = 'pick' | 'node' | 'rect' | 'ellipse' | 'line' | 'polyline' | 'freehand' | 'text'
+type Tool = 'pick' | 'node' | 'rect' | 'ellipse' | 'line' | 'curve' | 'freehand' | 'text'
 
 /**
  * The toolbox. `hint` is the tooltip; `status` is the line the status bar
@@ -66,32 +74,38 @@ const TOOLS: { id: Tool; label: string; hint: string; status?: string }[] = [
   {
     id: 'node',
     label: 'Node',
-    hint: 'Node — drag the nodes of a curve; double-click a rectangle or ellipse to convert it',
+    hint: 'Node — drag the nodes of a curve, or the curve itself; double-click a rectangle or ellipse to convert it',
   },
-  { id: 'rect', label: 'Rectangle', hint: 'Rectangle — drag to draw', status: 'Drag to draw a rectangle.' },
-  { id: 'ellipse', label: 'Ellipse', hint: 'Ellipse — drag to draw', status: 'Drag to draw an ellipse.' },
+  { id: 'rect', label: 'Rectangle', hint: 'Rectangle — drag to draw; Shift for a square', status: 'Drag to draw a rectangle. Hold Shift for a square.' },
+  { id: 'ellipse', label: 'Ellipse', hint: 'Ellipse — drag to draw; Shift for a circle', status: 'Drag to draw an ellipse. Hold Shift for a circle.' },
   {
     id: 'line',
     label: 'Line',
-    hint: 'Line — drag from one end to the other; both ends snap to nearby points',
-    status: 'Drag from one end to the other. Both ends snap to nearby points.',
+    hint: 'Line — drag from one end to the other; both ends snap to nearby points; Shift for 45° steps',
+    status: 'Drag from one end to the other. Both ends snap; hold Shift for 45° steps.',
   },
   {
-    id: 'polyline',
-    label: 'Polyline',
+    id: 'curve',
+    label: 'Curve',
     hint:
-      'Polyline — click each corner; points snap to nearby ends and corners. ' +
+      'Curve — click for a corner, or press and drag for a curve; points snap to nearby ends and corners. ' +
       'Double-click or Enter finishes, the first point closes, Backspace takes one back',
-    // The status bar is one line and clips, so it carries the two endings a
-    // user cannot guess; the rest is in the tooltip above.
-    status: 'Click each corner — points snap to nearby ends. Double-click to finish, first point to close.',
+    // The status bar is one line and clips, so it carries what a user cannot
+    // guess; the rest is in the tooltip above.
+    status: 'Click for a corner, drag for a curve. Double-click to finish, first point to close.',
   },
-  { id: 'freehand', label: 'Freehand', hint: 'Freehand — drag to draw', status: 'Drag to draw a freehand line.' },
+  { id: 'freehand', label: 'Freehand', hint: 'Freehand — drag to draw; end where you began to close it', status: 'Drag to draw. End where you began to close the shape.' },
   { id: 'text', label: 'Text', hint: 'Text — click to place a line of text', status: 'Click to place a line of text.' },
 ]
 
 /** How near, in *screen* pixels, a click has to land before it is a snap. */
 const SNAP_PX = 9
+
+/** How far, in screen pixels, a press has to travel before it is a drag. */
+const DRAG_PX = 3
+
+/** How closely, in screen pixels, a fitted curve follows a freehand stroke. */
+const FIT_PX = 1.5
 
 /**
  * The faces offered for text.
@@ -121,6 +135,13 @@ const PALETTE = [
   '#c04a2b', '#ffc900', '#3d7a2f', '#2f6ea8', '#336698', '#6b3a8f',
 ]
 
+/** Selection handles and nodes, in screen pixels. */
+const HANDLE_PX = 7
+
+const ARROWS: Record<string, [number, number]> = {
+  ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1],
+}
+
 const ZOOMS = [0.25, 0.5, 0.75, 1, 1.5, 2, 4]
 
 /** The eight resize handles, as fractions of the shape's own box. */
@@ -147,11 +168,25 @@ type Gesture =
   /** `snap` is the line tool's: a rectangle dragged onto a corner is rarely meant. */
   | { kind: 'draw'; start: Point; cur: Point; snap: boolean; snapped: boolean }
   | { kind: 'free'; points: Point[] }
-  | { kind: 'poly'; points: Point[]; cur: Point; snapped: boolean }
-  | { kind: 'move'; id: string; start: Point; cur: Point }
-  | { kind: 'resize'; id: string; handle: string; start: Point; cur: Point; box: Bounds }
-  | { kind: 'rotate'; id: string; centre: Point; from: number; cur: number }
-  | { kind: 'node'; id: string; index: number; part: 'p' | 'in' | 'out'; start: Point; cur: Point }
+  /** `pulling` while the press that placed the last node is still down. */
+  | { kind: 'poly'; nodes: PathNode[]; cur: Point; snapped: boolean; pulling: boolean }
+  | EditGesture
+
+/**
+ * A gesture on a shape that already exists. `live` turns true once the pointer
+ * has travelled `DRAG_PX`: a click must not edit, and neither may the two
+ * presses inside a double-click. `shift` is the key's state as of the last move.
+ */
+type EditGesture = { id: string; start: Point; cur: Point; live: boolean; shift: boolean } & (
+  | { kind: 'move' }
+  | { kind: 'resize'; handle: string }
+  | { kind: 'rotate'; centre: Point }
+  /** `base` is the path as the press found it, its rotation baked in. */
+  | { kind: 'node'; base: PathShape; index: number; part: 'p' | 'in' | 'out' }
+  | { kind: 'bend'; base: PathShape; index: number; t: number }
+)
+
+const isEdit = (m: Gesture): m is EditGesture => 'live' in m
 
 const angleOf = (from: Point, to: Point) => (Math.atan2(to.y - from.y, to.x - from.x) * 180) / Math.PI
 
@@ -160,31 +195,6 @@ function restTransform(shape: Shape): string | undefined {
   if (!isEditable(shape) || !shape.rotation) return undefined
   const c = centreOf(shape)
   return `rotate(${shape.rotation} ${c.x} ${c.y})`
-}
-
-/** The box a resize handle drag produces, in the shape's own unrotated frame. */
-function resizedBox(box: Bounds, handle: string, dx: number, dy: number): Bounds {
-  let { x, y, w, h } = box
-  if (handle.includes('w')) {
-    x += dx
-    w -= dx
-  }
-  if (handle.includes('e')) w += dx
-  if (handle.includes('n')) {
-    y += dy
-    h -= dy
-  }
-  if (handle.includes('s')) h += dy
-  // A box dragged through itself flips rather than inverting its dimensions.
-  if (w < 0) {
-    x += w
-    w = -w
-  }
-  if (h < 0) {
-    y += h
-    h = -h
-  }
-  return { x, y, w: Math.max(1, w), h: Math.max(1, h) }
 }
 
 export function Draw({ windowId, args }: AppProps) {
@@ -454,14 +464,18 @@ export function Draw({ windowId, args }: AppProps) {
    * fire pointer events with plain client coordinates and assert on the shape
    * that lands in the model.
    */
+  const zoomRef = useRef(zoom)
+  zoomRef.current = zoom
   const toDocPoint = useCallback(
     (e: { clientX: number; clientY: number }): Point => {
       const svg = surfaceRef.current
       if (!svg) return { x: 0, y: 0 }
       const r = svg.getBoundingClientRect()
-      return { x: (e.clientX - r.left) / zoom, y: (e.clientY - r.top) / zoom }
+      // Through a ref: a curve being clicked out outlives a change of zoom.
+      const z = zoomRef.current
+      return { x: (e.clientX - r.left) / z, y: (e.clientY - r.top) / z }
     },
-    [zoom],
+    [],
   )
 
   /**
@@ -481,7 +495,7 @@ export function Draw({ windowId, args }: AppProps) {
 
   /**
    * `extra` is offered ahead of the document's own anchors and so wins a tie.
-   * It carries the points of the polyline being clicked out, and landing back
+   * It carries the points of the curve being clicked out, and landing back
    * on its first point -- which is how the shape closes -- has to beat any
    * corner that happens to lie under it.
    */
@@ -496,13 +510,20 @@ export function Draw({ windowId, args }: AppProps) {
 
   const shape = findShape(doc, selected)
   const editable = shape && isEditable(shape) ? shape : undefined
-  const selBounds = editable ? bounds(editable) : null
+  /** The path the node tool is on, as drawn: see `bakeRotation`. */
+  const nodePath = useMemo(
+    () => (editable?.kind === 'path' ? bakeRotation(editable) : undefined),
+    [editable],
+  )
 
   // ------------------------------------------------------------------ gestures
 
   const gesture = useRef<{ mode: Gesture; raf: number; detach: (() => void) | null }>({
     mode: { kind: 'none' }, raf: 0, detach: null,
   })
+
+  /** The path the overlay was last laid out from, while a node is dragged. */
+  const laid = useRef<PathShape | undefined>(undefined)
 
   /** The one place a live gesture touches the DOM. */
   const flush = useCallback(() => {
@@ -560,34 +581,39 @@ export function Draw({ windowId, args }: AppProps) {
         break
       case 'poly':
         showPreview(
-          [...mode.points, mode.cur].map((p, i) => `${i ? 'L' : 'M'} ${p.x} ${p.y}`).join(' '),
+          sketch(mode.pulling ? mode.nodes : [...mode.nodes, cornerAt(mode.cur.x, mode.cur.y)]) +
+            (mode.pulling ? stems(mode.nodes[mode.nodes.length - 1]) : ''),
         )
         showSnap(mode.snapped ? mode.cur : null)
         break
       case 'move':
       case 'resize':
       case 'rotate':
-      case 'node': {
+      case 'node':
+      case 'bend': {
+        if (!mode.live) break
         const el = surfaceRef.current?.querySelector<SVGGElement>(`[data-id="${mode.id}"]`)
-        const target = findShape(doc, mode.id)
+        const target = findShape(docRef.current, mode.id)
         if (!el || !target || !isEditable(target)) break
-        if (mode.kind === 'node') {
+        const next = edited(target, mode)
+        if (next.kind === 'path' && (mode.kind === 'node' || mode.kind === 'bend')) {
           // The node tool edits the geometry itself, so the exact path is
-          // cheap to recompute and looks right rather than merely close.
-          const next = applyNodeDrag(target as PathShape, mode)
-          el.querySelector('path')?.setAttribute('d', pathData(next))
+          // cheap to recompute and looks right rather than merely close. The
+          // path is baked, so the shape's own rotation has to come off.
+          el.removeAttribute('transform')
+          el.querySelectorAll('path').forEach((n) => n.setAttribute('d', pathData(next)))
+          if (overlay) layNodes(overlay, next, HANDLE_PX / zoomRef.current, laid.current)
+          laid.current = next
           break
         }
-        const t = previewTransform(target, mode)
-        el.setAttribute('transform', t)
-        // The handles ride the same transform, so all nine follow for free.
-        if (overlay) overlay.setAttribute('transform', mode.kind === 'move' ? t : '')
+        el.setAttribute('transform', previewTransform(target, next))
+        if (overlay) layHandles(overlay, next, HANDLE_PX / zoomRef.current)
         break
       }
       case 'none':
         break
     }
-  }, [doc, tool])
+  }, [tool])
 
   const schedule = useCallback(() => {
     if (gesture.current.raf) return
@@ -597,26 +623,48 @@ export function Draw({ windowId, args }: AppProps) {
   const hidePreview = useCallback(() => {
     previewRef.current?.setAttribute('display', 'none')
     snapMarkRef.current?.setAttribute('display', 'none')
-    overlayRef.current?.removeAttribute('transform')
   }, [])
 
-  /** Undo the direct DOM writes, so React's own attributes are showing again. */
+  /**
+   * Undo the direct DOM writes, so React's own attributes are showing again.
+   * React compares props, not the DOM: an attribute whose prop did not change
+   * is never rewritten, so whatever a gesture wrote stays until this does.
+   */
   const resetElement = useCallback((id: string) => {
+    const target = findShape(docRef.current, id)
     const el = surfaceRef.current?.querySelector<SVGGElement>(`[data-id="${id}"]`)
-    if (!el) return
-    const target = findShape(doc, id)
-    const rest = target ? restTransform(target) : undefined
+    if (!el || !target || !isEditable(target)) return
+    const rest = restTransform(target)
     if (rest) el.setAttribute('transform', rest)
     else el.removeAttribute('transform')
-  }, [doc])
+    if (target.kind === 'path') {
+      el.querySelectorAll('path').forEach((n) => n.setAttribute('d', pathData(target)))
+    }
+    const overlay = overlayRef.current
+    if (!overlay) return
+    const size = HANDLE_PX / zoomRef.current
+    layHandles(overlay, target, size)
+    if (target.kind === 'path') layNodes(overlay, bakeRotation(target), size)
+  }, [])
+
+  /** Drop whatever gesture is under way, leaving the drawing as it was. */
+  const abandon = useCallback(() => {
+    const mode = gesture.current.mode
+    gesture.current.mode = { kind: 'none' }
+    hidePreview()
+    if (isEdit(mode)) resetElement(mode.id)
+  }, [hidePreview, resetElement])
 
   const finish = useCallback(() => {
     const mode = gesture.current.mode
-    gesture.current.mode = { kind: 'none' }
     if (gesture.current.raf) {
       cancelAnimationFrame(gesture.current.raf)
       gesture.current.raf = 0
     }
+    // The last frame, now: the DOM has to hold the very values React is about
+    // to be given, for the reason in `resetElement`.
+    if (isEdit(mode)) flush()
+    gesture.current.mode = { kind: 'none' }
     hidePreview()
 
     switch (mode.kind) {
@@ -639,9 +687,7 @@ export function Draw({ windowId, args }: AppProps) {
               style: { ...style, fill: null },
               rotation: 0,
               closed: false,
-              nodes: [start, cur].map((q) => ({
-                p: { ...q }, in: { x: 0, y: 0 }, out: { x: 0, y: 0 }, smooth: false,
-              })),
+              nodes: [start, cur].map((q) => cornerAt(q.x, q.y)),
             }),
           )
           setSelected(id)
@@ -666,70 +712,70 @@ export function Draw({ windowId, args }: AppProps) {
       }
       case 'free': {
         if (mode.points.length < 2) return
+        const tolerance = FIT_PX / zoomRef.current
+        const { points } = mode
+        const first = points[0]
+        const last = points[points.length - 1]
+        const reach = SNAP_PX / zoomRef.current
+        // Back where it began, having been somewhere: a closed shape.
+        const closed =
+          Math.hypot(last.x - first.x, last.y - first.y) < reach &&
+          points.some((p) => Math.hypot(p.x - first.x, p.y - first.y) > reach * 2)
+        const nodes = closed ? fitLoop(points, tolerance) : fitStroke(points, tolerance)
+        if (nodes.length < 2) return
         const id = shapeId()
-        const next: PathShape = {
-          kind: 'path', id, style, rotation: 0, closed: false,
-          nodes: mode.points.map((p) => ({ p, in: { x: 0, y: 0 }, out: { x: 0, y: 0 }, smooth: false })),
-        }
-        commit((d) => addShape(d, next))
+        commit((d) =>
+          addShape(d, {
+            kind: 'path', id, rotation: 0, closed, nodes,
+            style: closed ? style : { ...style, fill: null },
+          }),
+        )
         setSelected(id)
         return
       }
-      case 'move': {
-        resetElement(mode.id)
-        const target = findShape(doc, mode.id)
+      case 'move':
+      case 'resize':
+      case 'rotate':
+      case 'node':
+      case 'bend': {
+        // A click is not an edit, and must not cost an undo step.
+        if (!mode.live) return
+        const target = findShape(docRef.current, mode.id)
         if (!target || !isEditable(target)) return
-        const dx = mode.cur.x - mode.start.x
-        const dy = mode.cur.y - mode.start.y
-        if (!dx && !dy) return
-        commit((d) => replaceShape(d, translate(target, dx, dy)))
-        return
-      }
-      case 'resize': {
-        resetElement(mode.id)
-        const target = findShape(doc, mode.id)
-        if (!target || !isEditable(target)) return
-        const next = resizedBox(mode.box, mode.handle, mode.cur.x - mode.start.x, mode.cur.y - mode.start.y)
-        commit((d) => replaceShape(d, resizeTo(target, next)))
-        return
-      }
-      case 'rotate': {
-        resetElement(mode.id)
-        const target = findShape(doc, mode.id)
-        if (!target || !isEditable(target)) return
-        const deg = Math.round(target.rotation + (mode.cur - mode.from))
-        commit((d) => replaceShape(d, { ...target, rotation: ((deg % 360) + 360) % 360 }))
-        return
-      }
-      case 'node': {
-        const target = findShape(doc, mode.id)
-        if (!target || target.kind !== 'path') return
-        // Clicking a node to select it must not also nudge it to the exact
-        // pixel clicked -- and leave an undo step behind for doing so. The
-        // `move` gesture has always refused a zero-distance drag; this one
-        // did not, so merely choosing a node moved it a pixel or two.
-        if (samePoint(mode.cur, mode.start)) return
-        commit((d) => replaceShape(d, applyNodeDrag(target, mode)))
+        // React owns `transform`, and a preview's is not a value it will ever
+        // be given, so put back the one it last wrote.
+        const el = surfaceRef.current?.querySelector(`[data-id="${mode.id}"]`)
+        const rest = restTransform(target)
+        if (rest) el?.setAttribute('transform', rest)
+        else el?.removeAttribute('transform')
+        const next = edited(target, mode)
+        if (next !== target) commit((d) => replaceShape(d, next))
         return
       }
       default:
         return
     }
-  }, [commit, corner, doc, hidePreview, resetElement, style, tool])
+  }, [commit, corner, flush, hidePreview, style, tool])
 
   const beginDrag = useCallback(
     (mode: Gesture) => {
+      laid.current = 'base' in mode ? mode.base : undefined
       gesture.current.mode = mode
       const move = (ev: PointerEvent) => {
         const p = toDocPoint(ev)
         const m = gesture.current.mode
         if (m.kind === 'draw') {
-          const s = m.snap ? snapPoint(p) : { p, hit: false }
+          const s = ev.shiftKey
+            ? { p: constrained(m.start, p, m.snap), hit: false }
+            : m.snap ? snapPoint(p) : { p, hit: false }
           m.cur = s.p
           m.snapped = s.hit
-        } else if (m.kind === 'move' || m.kind === 'resize' || m.kind === 'node') m.cur = p
-        else if (m.kind === 'free') m.points.push(p)
-        else if (m.kind === 'rotate') m.cur = angleOf(m.centre, p)
+        } else if (m.kind === 'free') m.points.push(p)
+        else if (isEdit(m)) {
+          m.cur = p
+          m.shift = ev.shiftKey
+          m.live ||= Math.hypot(p.x - m.start.x, p.y - m.start.y) * zoomRef.current >= DRAG_PX
+        }
         schedule()
       }
       const up = () => {
@@ -748,21 +794,30 @@ export function Draw({ windowId, args }: AppProps) {
   )
 
   /**
-   * Commit the polyline being clicked out. `closed` comes from the last click
+   * Commit the curve being clicked out. `closed` comes from the last click
    * having landed back on the first point -- every drawing program closes a
    * shape that way, and *Object -> Close curve* afterwards is the long road to
-   * the same place.
+   * the same place. Left open it encloses nothing, so it is born unfilled.
    */
-  const endPolyline = useCallback(
-    (points: Point[], closed: boolean) => {
+  const endCurve = useCallback(
+    (nodes: PathNode[], closed: boolean) => {
       gesture.current.mode = { kind: 'none' }
+      gesture.current.detach?.()
       hidePreview()
-      if (points.length < 2) return
+      if (nodes.length < 2) return
       const id = shapeId()
+      const last = nodes.length - 1
+      const none = { x: 0, y: 0 }
       commit((d) =>
         addShape(d, {
-          kind: 'path', id, style, rotation: 0, closed,
-          nodes: points.map((p) => ({ p, in: { x: 0, y: 0 }, out: { x: 0, y: 0 }, smooth: false })),
+          kind: 'path', id, rotation: 0, closed,
+          style: closed ? style : { ...style, fill: null },
+          // The outer handles of an open curve bend nothing.
+          nodes: closed
+            ? nodes
+            : nodes.map((n, i) =>
+                i === 0 ? { ...n, in: none } : i === last ? { ...n, out: none } : n,
+              ),
         }),
       )
       setSelected(id)
@@ -770,6 +825,21 @@ export function Draw({ windowId, args }: AppProps) {
     },
     [commit, hidePreview, style],
   )
+
+  /** Backspace, and Undo, while a curve is being clicked out. */
+  const takeBackPoint = useCallback(() => {
+    const m = gesture.current.mode
+    if (m.kind !== 'poly') return
+    m.nodes.pop()
+    m.pulling = false
+    if (!m.nodes.length) {
+      abandon()
+      return
+    }
+    m.cur = m.nodes[m.nodes.length - 1].p
+    m.snapped = false
+    schedule()
+  }, [abandon, schedule])
 
   /**
    * Type into a text object where it sits on the page.
@@ -817,14 +887,16 @@ export function Draw({ windowId, args }: AppProps) {
    */
   const convertToCurves = useCallback(() => {
     if (!editable) return
+    if (editable.kind === 'path') {
+      setTool('node')
+      return
+    }
     const p = toPath(editable)
     if (!p) return
     commit((d) => replaceShape(d, { ...p, id: editable.id }))
     setTool('node')
   }, [commit, editable])
 
-  /** The path and node the node tool is on, or nothing. */
-  const nodePath = editable?.kind === 'path' ? editable : undefined
   const activeNode =
     nodePath && selectedNode !== null ? nodePath.nodes[selectedNode] : undefined
 
@@ -877,38 +949,52 @@ export function Draw({ windowId, args }: AppProps) {
   const onPointerDown = useCallback(
     (e: React.PointerEvent) => {
       if (e.button !== 0) return
-      const p = toDocPoint(e)
       const target = e.target as Element
+      // Inside the line being typed, the press is the caret's.
+      if (target.closest('.draw-textedit')) return
+      // Most of what follows prevents the default, which is also what would
+      // have moved the focus: a field in the panel kept it, and Delete went on
+      // editing its number instead of deleting the shape just clicked.
+      const focused = document.activeElement
+      if (focused instanceof HTMLInputElement && rootRef.current?.contains(focused)) focused.blur()
+      const p = toDocPoint(e)
 
-      // The polyline tool is click-by-click, so it is settled before anything
+      // The curve tool is click-by-click, so it is settled before anything
       // else looks at the event.
-      if (tool === 'polyline') {
+      if (tool === 'curve') {
+        e.preventDefault()
         const m = gesture.current.mode
         if (m.kind === 'poly') {
-          const snap = snapPoint(p, m.points)
+          const snap = snapPoint(p, m.nodes.map((n) => n.p))
           // Back on the first point: close the shape and finish, rather than
           // leaving the user to find *Object -> Close curve*.
-          if (m.points.length >= 2 && samePoint(snap.p, m.points[0])) {
-            endPolyline(m.points, true)
+          if (m.nodes.length >= 2 && samePoint(snap.p, m.nodes[0].p)) {
+            endCurve(m.nodes, true)
             return
           }
           // A double-click's own first press lands on the point just placed,
           // and so does a second click on the same snap. Neither is a node.
-          if (!samePoint(snap.p, m.points[m.points.length - 1])) m.points.push(snap.p)
+          if (!samePoint(snap.p, m.nodes[m.nodes.length - 1].p)) {
+            m.nodes.push(cornerAt(snap.p.x, snap.p.y))
+            m.pulling = true
+          }
           m.cur = snap.p
           m.snapped = snap.hit
           schedule()
         } else {
           const snap = snapPoint(p)
-          gesture.current.mode = { kind: 'poly', points: [snap.p], cur: snap.p, snapped: snap.hit }
+          gesture.current.mode = {
+            kind: 'poly', nodes: [cornerAt(snap.p.x, snap.p.y)], cur: snap.p, snapped: snap.hit, pulling: true,
+          }
           // The rubber band has to follow the pointer *between* clicks, so
-          // this listener cannot end on the pointerup after its own press the
-          // way `beginDrag`'s does -- it lives as long as the line does. That
-          // leaves three ways off the window, and it needs all three: it drops
-          // itself the moment the gesture stops being a poly, `detach` in the
-          // ref is how the unmount cleanup gets it when no move ever comes,
-          // and starting a second line detaches the first rather than leaving
-          // two listeners writing the same `cur`.
+          // these listeners cannot end on the pointerup after their own press
+          // the way `beginDrag`'s do -- they live as long as the line does.
+          // That leaves four ways off the window, and it needs them all: they
+          // drop themselves the moment the gesture stops being a poly,
+          // finishing the line detaches them, `detach` in the ref is how the
+          // unmount cleanup gets them when no move ever comes, and starting a
+          // second line detaches the first rather than leaving two listeners
+          // writing the same `cur`.
           gesture.current.detach?.()
           const move = (ev: PointerEvent) => {
             const mm = gesture.current.mode
@@ -916,16 +1002,36 @@ export function Draw({ windowId, args }: AppProps) {
               gesture.current.detach?.()
               return
             }
-            const s = snapPoint(toDocPoint(ev), mm.points)
-            mm.cur = s.p
-            mm.snapped = s.hit
+            const at = toDocPoint(ev)
+            if (mm.pulling) {
+              // Still down on the node just placed: the drag is its handle,
+              // and the one behind it mirrors.
+              const i = mm.nodes.length - 1
+              const n = mm.nodes[i]
+              const out = { x: at.x - n.p.x, y: at.y - n.p.y }
+              if (Math.hypot(out.x, out.y) * zoomRef.current < DRAG_PX) mm.nodes[i] = cornerAt(n.p.x, n.p.y)
+              else mm.nodes[i] = { p: n.p, out, in: { x: -out.x, y: -out.y }, smooth: true }
+              mm.snapped = false
+            } else {
+              const s = snapPoint(at, mm.nodes.map((n) => n.p))
+              mm.cur = s.p
+              mm.snapped = s.hit
+            }
             schedule()
+          }
+          const up = () => {
+            const mm = gesture.current.mode
+            if (mm.kind === 'poly') mm.pulling = false
           }
           const detach = () => {
             window.removeEventListener('pointermove', move)
+            window.removeEventListener('pointerup', up)
+            window.removeEventListener('pointercancel', up)
             gesture.current.detach = null
           }
           window.addEventListener('pointermove', move)
+          window.addEventListener('pointerup', up)
+          window.addEventListener('pointercancel', up)
           gesture.current.detach = detach
         }
         return
@@ -978,35 +1084,45 @@ export function Draw({ windowId, args }: AppProps) {
 
       // Pick and node share their hit-testing, and all of it is DOM: the
       // handles and nodes are real elements, so there is no geometry here.
+      const press = { start: p, cur: p, live: false, shift: e.shiftKey }
       const handle = target.closest('[data-handle]')
       if (handle && editable) {
         e.preventDefault()
         const id = handle.getAttribute('data-handle')!
         if (id === 'rot') {
-          const c = centreOf(editable)
-          beginDrag({ kind: 'rotate', id: editable.id, centre: c, from: angleOf(c, p), cur: angleOf(c, p) })
+          beginDrag({ kind: 'rotate', id: editable.id, centre: centreOf(editable), ...press })
         } else {
-          beginDrag({ kind: 'resize', id: editable.id, handle: id, start: p, cur: p, box: bounds(editable) })
+          beginDrag({ kind: 'resize', id: editable.id, handle: id, ...press })
         }
         return
       }
 
       const nodeEl = target.closest('[data-node]')
-      if (nodeEl && editable?.kind === 'path') {
+      if (nodeEl && nodePath) {
         e.preventDefault()
         const [index, part] = nodeEl.getAttribute('data-node')!.split(':')
         setSelectedNode(Number(index))
         beginDrag({
-          kind: 'node', id: editable.id, index: Number(index),
-          part: part as 'p' | 'in' | 'out', start: p, cur: p,
+          kind: 'node', id: nodePath.id, base: nodePath, index: Number(index),
+          part: part as 'p' | 'in' | 'out', ...press,
+        })
+        return
+      }
+
+      // The curve itself, between its nodes: drag to bend it.
+      const segEl = target.closest('[data-seg]')
+      if (segEl && nodePath) {
+        e.preventDefault()
+        const index = Number(segEl.getAttribute('data-seg'))
+        beginDrag({
+          kind: 'bend', id: nodePath.id, base: nodePath, index, t: nearestT(nodePath, index, p), ...press,
         })
         return
       }
 
       /*
        * The overlay is the selected shape's own chrome and it paints *over*
-       * the artwork -- the node tool's segment stripes are seven document
-       * units wide and lie along the curve. A press on one is a press on the
+       * the artwork. A press on one is a press on the
        * shape it belongs to, never on the background behind it. Letting it
        * fall through to the deselect below is what made clicking your own
        * curve throw the nodes away, and what stopped a double-click from ever
@@ -1015,7 +1131,7 @@ export function Draw({ windowId, args }: AppProps) {
        */
       if (target.closest('.draw-overlay') && editable) {
         e.preventDefault()
-        if (tool === 'pick') beginDrag({ kind: 'move', id: editable.id, start: p, cur: p })
+        if (tool === 'pick') beginDrag({ kind: 'move', id: editable.id, ...press })
         return
       }
 
@@ -1028,17 +1144,17 @@ export function Draw({ windowId, args }: AppProps) {
       setSelected(id)
       if (tool === 'pick') {
         e.preventDefault()
-        beginDrag({ kind: 'move', id, start: p, cur: p })
+        beginDrag({ kind: 'move', id, ...press })
       }
     },
     [
-      beginDrag, beginTextEdit, commit, doc, editable, endPolyline, schedule, snapPoint, style,
-      textStyle, toDocPoint, tool,
+      beginDrag, beginTextEdit, commit, doc, editable, endCurve, nodePath, schedule,
+      snapPoint, style, textStyle, toDocPoint, tool,
     ],
   )
 
   /**
-   * Double-click ends a polyline, splits a segment under the node tool, and --
+   * Double-click ends a curve, splits a segment under the node tool, and --
    * on a shape that has no nodes to split -- converts it to curves, which is
    * what a double-click with the shape tool means in CorelDRAW too. Without
    * that last one the node tool does nothing at all to the two shapes people
@@ -1048,7 +1164,7 @@ export function Draw({ windowId, args }: AppProps) {
     (e: React.MouseEvent) => {
       const m = gesture.current.mode
       if (m.kind === 'poly') {
-        endPolyline(m.points, false)
+        endCurve(m.nodes, false)
         return
       }
       // Double-click is "edit this" everywhere else here, and on a line of
@@ -1057,8 +1173,14 @@ export function Draw({ windowId, args }: AppProps) {
         beginTextEdit(editable)
         return
       }
+      // Under the pick tool a curve opens for editing. Only a curve: turning
+      // a rectangle into one is not something to do to a stray double-click.
+      if (tool === 'pick' && editable?.kind === 'path') {
+        setTool('node')
+        return
+      }
       if (tool !== 'node' || !editable) return
-      if (editable.kind === 'path') {
+      if (nodePath) {
         // A node double-clicked is a node made smooth, or made a cusp again --
         // the gesture that pairs with double-clicking a segment to add one.
         const nodeEl = (e.target as Element).closest('[data-node]')
@@ -1069,7 +1191,10 @@ export function Draw({ windowId, args }: AppProps) {
         const seg = (e.target as Element).closest('[data-seg]')
         if (!seg) return
         const at = Number(seg.getAttribute('data-seg'))
-        commit((d) => replaceShape(d, insertNode(editable, at)))
+        // Where it was clicked, not halfway along -- but never on top of the
+        // node at either end.
+        const t = Math.min(0.95, Math.max(0.05, nearestT(nodePath, at, toDocPoint(e))))
+        commit((d) => replaceShape(d, insertNode(nodePath, at, t)))
         // `insertNode` puts the new node just after the segment it split, and
         // it is the one you now want to drag.
         setSelectedNode(at + 1)
@@ -1077,7 +1202,7 @@ export function Draw({ windowId, args }: AppProps) {
       }
       convertToCurves()
     },
-    [beginTextEdit, commit, convertToCurves, editable, endPolyline, toggleSmooth, tool],
+    [beginTextEdit, commit, convertToCurves, editable, endCurve, nodePath, toDocPoint, toggleSmooth, tool],
   )
 
   useEffect(() => () => {
@@ -1112,10 +1237,31 @@ export function Draw({ windowId, args }: AppProps) {
     if (created) setSelected(created)
   }, [commit, selected])
 
+  /** The arrow keys: the chosen node under the node tool, else the object. */
+  const nudge = useCallback(
+    (dx: number, dy: number) => {
+      if (!editable) return
+      if (tool === 'node' && nodePath && selectedNode !== null) {
+        const n = nodePath.nodes[selectedNode]
+        if (!n) return
+        const next = moveNode(nodePath, selectedNode, { x: n.p.x + dx, y: n.p.y + dy })
+        commit((d) => replaceShape(d, next), `nudge:${editable.id}:${selectedNode}`)
+        return
+      }
+      commit((d) => replaceShape(d, translate(editable, dx, dy)), `nudge:${editable.id}`)
+    },
+    [commit, editable, nodePath, selectedNode, tool],
+  )
+
+  const toggleClosed = useCallback(() => {
+    if (nodePath) commit((d) => replaceShape(d, { ...nodePath, closed: !nodePath.closed }))
+  }, [commit, nodePath])
+
   const setSelectedStyle = useCallback(
-    (patch: Partial<Style>) => {
+    /** `key` for a number field: a value typed or spun is one undo step. */
+    (patch: Partial<Style>, key?: string) => {
       setStyleState((s) => ({ ...s, ...patch }))
-      if (selected) commit((d) => setStyle(d, selected, patch))
+      if (selected) commit((d) => setStyle(d, selected, patch), key && `${key}:${selected}`)
     },
     [commit, selected],
   )
@@ -1196,10 +1342,19 @@ export function Draw({ windowId, args }: AppProps) {
     (n: number) => {
       const v = Math.max(0, Number.isFinite(n) ? n : 0)
       setCorner(v)
-      if (editable?.kind === 'rect') commit((d) => replaceShape(d, { ...editable, rx: v }))
+      if (editable?.kind === 'rect') commit((d) => replaceShape(d, { ...editable, rx: v }), `corner:${editable.id}`)
     },
     [commit, editable],
   )
+
+  // Mid-curve, Undo is about the curve and not the shape before it.
+  const undoStep = useCallback(() => {
+    if (gesture.current.mode.kind === 'poly') takeBackPoint()
+    else undo()
+  }, [takeBackPoint, undo])
+  const redoStep = useCallback(() => {
+    if (gesture.current.mode.kind !== 'poly') redo()
+  }, [redo])
 
   // ------------------------------------------------------------------- menus
 
@@ -1222,8 +1377,8 @@ export function Draw({ windowId, args }: AppProps) {
       {
         title: 'Edit',
         items: [
-          { label: 'Undo', shortcut: 'Alt+Z', disabled: !depth.undo, onSelect: undo },
-          { label: 'Redo', shortcut: 'Alt+Shift+Z', disabled: !depth.redo, onSelect: redo },
+          { label: 'Undo', shortcut: 'Alt+Z', disabled: !depth.undo, onSelect: undoStep },
+          { label: 'Redo', shortcut: 'Alt+Shift+Z', disabled: !depth.redo, onSelect: redoStep },
           { separator: true },
           { label: 'Duplicate', shortcut: 'Alt+D', disabled: !editable, onSelect: duplicate },
           { label: 'Delete', shortcut: 'Del', disabled: !selected, onSelect: remove },
@@ -1240,7 +1395,7 @@ export function Draw({ windowId, args }: AppProps) {
           },
           { separator: true },
           /*
-           * All three act on the node the node tool has selected, and are
+           * All four act on the node the node tool has selected, and are
            * disabled until there is one. They used to act on a hardcoded index
            * -- the last node for delete, the first for smooth -- so they moved
            * a node nobody had pointed at.
@@ -1262,13 +1417,16 @@ export function Draw({ windowId, args }: AppProps) {
               if (selectedNode !== null) toggleSmooth(selectedNode)
             },
           },
+          {
+            label: 'Corner node',
+            disabled: !nodeOpApplies(cornerNode),
+            onSelect: () => editNode(cornerNode),
+          },
           { separator: true },
           {
             label: editable?.kind === 'path' && editable.closed ? 'Open curve' : 'Close curve',
             disabled: editable?.kind !== 'path',
-            onSelect: () => {
-              if (editable?.kind === 'path') commit((d) => replaceShape(d, { ...editable, closed: !editable.closed }))
-            },
+            onSelect: toggleClosed,
           },
         ],
       },
@@ -1291,9 +1449,9 @@ export function Draw({ windowId, args }: AppProps) {
       },
     ],
     [
-      activeNode, convertToCurves, commit, depth, dirty, duplicate, editNode, editable, exportToHost,
-      newDrawing, nodeOpApplies, open, path, redo, remove, requestClose, save, saveAs, selected,
-      selectedNode, toggleSmooth, undo, windowId, withSelected, zoom,
+      activeNode, convertToCurves, depth, dirty, duplicate, editNode, editable, exportToHost,
+      newDrawing, nodeOpApplies, open, path, redoStep, remove, requestClose, save, saveAs, selected,
+      selectedNode, toggleClosed, toggleSmooth, undoStep, windowId, withSelected, zoom,
     ],
   )
 
@@ -1314,7 +1472,7 @@ export function Draw({ windowId, args }: AppProps) {
           n: () => void newDrawing(),
           d: duplicate,
           q: convertToCurves,
-          z: () => (e.shiftKey ? redo() : undo()),
+          z: e.shiftKey ? redoStep : undoStep,
         }
         if (bound[key]) {
           e.preventDefault()
@@ -1326,20 +1484,10 @@ export function Draw({ windowId, args }: AppProps) {
 
       if (e.key === 'Delete' || e.key === 'Backspace') {
         e.preventDefault()
-        const m = gesture.current.mode
-        // While a polyline is being clicked out, Backspace takes back the last
-        // point. Deleting the selected object instead would be a surprise, and
-        // there is no other way to undo a mis-aimed click mid-line.
-        if (m.kind === 'poly') {
-          m.points.pop()
-          if (!m.points.length) {
-            gesture.current.mode = { kind: 'none' }
-            hidePreview()
-            return
-          }
-          m.cur = m.points[m.points.length - 1]
-          m.snapped = false
-          schedule()
+        // While a curve is being clicked out, Backspace takes back the last
+        // point. Deleting the selected object instead would be a surprise.
+        if (gesture.current.mode.kind === 'poly') {
+          takeBackPoint()
           return
         }
         // Under the node tool a chosen node is the smaller thing to delete,
@@ -1350,20 +1498,29 @@ export function Draw({ windowId, args }: AppProps) {
         }
         remove()
       } else if (e.key === 'Escape') {
-        // Abandons a polyline in progress; otherwise just drops the selection.
-        gesture.current.mode = { kind: 'none' }
-        hidePreview()
+        // One step back at a time: the gesture under way, or else the
+        // selection and the tool.
+        if (gesture.current.mode.kind !== 'none') {
+          abandon()
+          return
+        }
         setSelected(null)
+        setTool('pick')
       } else if (e.key === 'Enter' && gesture.current.mode.kind === 'poly') {
         e.preventDefault()
-        endPolyline(gesture.current.mode.points, false)
+        endCurve(gesture.current.mode.nodes, false)
+      } else if (e.key in ARROWS && selected && gesture.current.mode.kind === 'none') {
+        e.preventDefault()
+        const [x, y] = ARROWS[e.key]
+        const by = e.shiftKey ? 10 : 1
+        nudge(x * by, y * by)
       }
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
   }, [
-    convertToCurves, duplicate, editNode, endPolyline, hidePreview, isActive, newDrawing, nodePath,
-    open, redo, remove, save, schedule, selectedNode, tool, undo,
+    abandon, convertToCurves, duplicate, editNode, endCurve, isActive, newDrawing, nodePath, nudge,
+    open, redoStep, remove, save, selected, selectedNode, takeBackPoint, tool, undoStep,
   ])
 
   // ------------------------------------------------------------------ status
@@ -1373,7 +1530,7 @@ export function Draw({ windowId, args }: AppProps) {
    * is not already a render's worth of state.
    *
    * A drawing tool says what to do with it, because until the first click
-   * there is nothing else worth showing and the polyline's several endings
+   * there is nothing else worth showing and the curve tool's several endings
    * have to be written down somewhere. Pick and the node tool describe the
    * selection instead, since that is what they act on -- and the node tool
    * adds the one sentence that turns "this tool does nothing" into an
@@ -1399,7 +1556,7 @@ export function Draw({ windowId, args }: AppProps) {
           `${activeNode.smooth ? 'smooth' : 'a cusp'} — double-click it to change that`
         )
       }
-      return `${geometry}   —   click a node, or double-click the curve to add one`
+      return `${geometry}   —   drag the curve to bend it, double-click it to add a node`
     }
     if (tool !== 'node') return geometry
     return editable.kind === 'text'
@@ -1423,7 +1580,7 @@ export function Draw({ windowId, args }: AppProps) {
     return { x: b.x, y: b.y, w: wide + editingText.fontSize * 2, h: editingText.fontSize * 1.6 }
   }, [draft, editingText])
 
-  const handleSize = 7 / zoom
+  const handleSize = HANDLE_PX / zoom
   // The very markup `toSVG` writes, so the gradient on screen and the gradient
   // in the file cannot drift apart.
   const defs = useMemo(() => gradientDefs(doc), [doc])
@@ -1445,8 +1602,10 @@ export function Draw({ windowId, args }: AppProps) {
               title={t.hint}
               aria-label={t.label}
               onClick={() => {
-                gesture.current.mode = { kind: 'none' }
-                hidePreview()
+                // A curve half clicked out is finished, not thrown away.
+                const m = gesture.current.mode
+                if (m.kind === 'poly') endCurve(m.nodes, false)
+                else abandon()
                 setTool(t.id)
               }}
             >
@@ -1472,16 +1631,15 @@ export function Draw({ windowId, args }: AppProps) {
               <g dangerouslySetInnerHTML={{ __html: doc.preamble.join('') }} />
             )}
             {doc.shapes.map((s) => (
-              <ShapeView key={s.id} shape={s} gradId={gradIds[s.id]} muted={editing === s.id} />
+              <ShapeView key={s.id} shape={s} gradId={gradIds[s.id]} zoom={zoom} muted={editing === s.id} />
             ))}
 
             <g className="draw-overlay" ref={overlayRef}>
               {editable &&
-                selBounds &&
                 (tool !== 'node' ? (
                   <SelectionHandles shape={editable} size={handleSize} />
-                ) : editable.kind === 'path' ? (
-                  <NodeHandles shape={editable} size={handleSize} active={selectedNode} />
+                ) : nodePath ? (
+                  <NodeHandles shape={nodePath} size={handleSize} active={selectedNode} />
                 ) : (
                   /*
                    * The node tool has nothing to edit on a rect, an ellipse or
@@ -1579,7 +1737,7 @@ export function Draw({ windowId, args }: AppProps) {
                       onChange={(e) => {
                         const n = Number(e.target.value)
                         if (Number.isFinite(n)) {
-                          setSelectedStyle({ fill: { ...fill, angle: ((n % 360) + 360) % 360 } })
+                          setSelectedStyle({ fill: { ...fill, angle: ((n % 360) + 360) % 360 } }, 'angle')
                         }
                       }}
                     />
@@ -1588,6 +1746,51 @@ export function Draw({ windowId, args }: AppProps) {
               </>
             )}
           </Box>
+          {tool === 'node' && nodePath && (
+            <Box label="Node">
+              <div className="draw-nodeops" role="group" aria-label="Node">
+                <button
+                  type="button"
+                  className="b-button draw-mode"
+                  disabled={!activeNode}
+                  title={activeNode?.smooth ? 'Let the two handles move apart' : 'Curve through this node'}
+                  onClick={() => selectedNode !== null && toggleSmooth(selectedNode)}
+                >
+                  {activeNode?.smooth ? 'Cusp' : 'Smooth'}
+                </button>
+                <button
+                  type="button"
+                  className="b-button draw-mode"
+                  disabled={!nodeOpApplies(cornerNode)}
+                  title="Take the handles away"
+                  onClick={() => editNode(cornerNode)}
+                >
+                  Corner
+                </button>
+                <button
+                  type="button"
+                  className="b-button draw-mode"
+                  disabled={!nodeOpApplies(insertNode)}
+                  title="Add a node after this one"
+                  onClick={() => editNode(insertNode, (selectedNode ?? 0) + 1)}
+                >
+                  Add
+                </button>
+                <button
+                  type="button"
+                  className="b-button draw-mode"
+                  disabled={!nodeOpApplies(deleteNode)}
+                  title="Delete this node"
+                  onClick={() => editNode(deleteNode, null)}
+                >
+                  Remove
+                </button>
+                <button type="button" className="b-button draw-mode draw-mode--wide" onClick={toggleClosed}>
+                  {nodePath.closed ? 'Open curve' : 'Close curve'}
+                </button>
+              </div>
+            </Box>
+          )}
           {(editable?.kind === 'rect' || tool === 'rect') && (
             <Box label="Corners">
               <label className="draw-field">
@@ -1616,7 +1819,7 @@ export function Draw({ windowId, args }: AppProps) {
                 aria-label="Outline width"
                 onChange={(e) => {
                   const n = Number(e.target.value)
-                  if (Number.isFinite(n)) setSelectedStyle({ strokeWidth: Math.max(0, n) })
+                  if (Number.isFinite(n)) setSelectedStyle({ strokeWidth: Math.max(0, n) }, 'width')
                 }}
               />
             </label>
@@ -1713,13 +1916,13 @@ function ToolGlyph({ id }: { id: Tool }) {
         </svg>
       )
     case 'node':
-      // A curve with a node at each end: what the tool acts on, and what it
-      // gives you the moment a shape is converted.
+      // The arrow on a node of a curve: this one edits, where the curve tool
+      // below draws. Without the arrow the two glyphs say the same thing.
       return (
         <svg {...box}>
-          <path className="draw-glyph-line" d="M3 12.4 C3 5.4 13 10.6 13 3.6" />
-          <rect className="draw-glyph-solid" x="1.4" y="10.8" width="3.2" height="3.2" />
-          <rect className="draw-glyph-solid" x="11.4" y="2" width="3.2" height="3.2" />
+          <path className="draw-glyph-line" d="M1.6 13.4 C1.6 7.4 4 4.2 10 3.4" />
+          <rect className="draw-glyph-solid" x="3" y="4" width="3.6" height="3.6" />
+          <path className="draw-glyph-solid" d="M7 6.6 L7 14.4 L9 12.6 L10.3 15.2 L11.8 14.5 L10.6 11.9 L13.2 11.6 Z" />
         </svg>
       )
     case 'rect':
@@ -1735,8 +1938,6 @@ function ToolGlyph({ id }: { id: Tool }) {
         </svg>
       )
     case 'line':
-      // Straight, against the polyline's bend: that is the whole difference
-      // between the two, so it is the whole difference between the glyphs.
       return (
         <svg {...box}>
           <path className="draw-glyph-line" d="M3.4 12.6 L12.6 3.4" />
@@ -1744,14 +1945,15 @@ function ToolGlyph({ id }: { id: Tool }) {
           <circle className="draw-glyph-solid" cx="12.6" cy="3.4" r="1.7" />
         </svg>
       )
-    case 'polyline':
-      // The vertices are drawn, because they are also what a click snaps to.
+    case 'curve':
+      // A corner and a bend, because it draws both; the vertices are drawn
+      // because they are also what a click snaps to.
       return (
         <svg {...box}>
-          <path className="draw-glyph-line" d="M2.9 12.6 L6.9 4.3 L13.1 9.2" />
-          <circle className="draw-glyph-solid" cx="2.9" cy="12.6" r="1.7" />
-          <circle className="draw-glyph-solid" cx="6.9" cy="4.3" r="1.7" />
-          <circle className="draw-glyph-solid" cx="13.1" cy="9.2" r="1.7" />
+          <path className="draw-glyph-line" d="M2.7 12.8 L5.4 4.2 C9.4 1.6 13.3 5.4 13.1 11.6" />
+          <circle className="draw-glyph-solid" cx="2.7" cy="12.8" r="1.7" />
+          <circle className="draw-glyph-solid" cx="5.4" cy="4.2" r="1.7" />
+          <circle className="draw-glyph-solid" cx="13.1" cy="11.6" r="1.7" />
         </svg>
       )
     case 'freehand':
@@ -1773,9 +1975,11 @@ function ToolGlyph({ id }: { id: Tool }) {
 function ShapeView({
   shape,
   gradId,
+  zoom,
   muted,
 }: {
   shape: Shape
+  zoom: number
   gradId?: string
   /** Being typed into: the editor stands in for it, so it is not drawn twice. */
   muted?: boolean
@@ -1811,17 +2015,17 @@ function ShapeView({
       )}
       {/* An unfilled outline has to be grabbable by its interior too. */}
       {shape.kind !== 'text' && shape.style.fill === null && (
-        <Hitbox shape={shape} />
+        <Hitbox shape={shape} zoom={zoom} />
       )}
     </g>
   )
 }
 
-/** How wide a click target an unfilled path gets, in document units. */
+/** How wide a click target an unfilled path gets, in screen pixels. */
 const HIT_WIDTH = 8
 
 /** An invisible, filled copy of the shape, purely so clicks land on it. */
-function Hitbox({ shape }: { shape: Shape }) {
+function Hitbox({ shape, zoom }: { shape: Shape; zoom: number }) {
   if (shape.kind === 'rect') {
     return <rect x={shape.x} y={shape.y} width={shape.w} height={shape.h} fill="transparent" stroke="none" />
   }
@@ -1840,7 +2044,7 @@ function Hitbox({ shape }: { shape: Shape }) {
         d={pathData(shape)}
         fill="transparent"
         stroke="transparent"
-        strokeWidth={Math.max(HIT_WIDTH, shape.style.strokeWidth)}
+        strokeWidth={Math.max(HIT_WIDTH / zoom, shape.style.strokeWidth)}
         strokeLinecap="round"
         strokeLinejoin="round"
       />
@@ -1849,58 +2053,95 @@ function Hitbox({ shape }: { shape: Shape }) {
   return null
 }
 
+/*
+ * The overlay is laid out by functions that both the render and a live
+ * gesture call, so the handles follow a drag and land exactly where the
+ * committed shape puts them.
+ */
+
+const outlinePath = (shape: Shape) =>
+  `M ${corners(shape).map((p) => `${p.x} ${p.y}`).join(' L ')} Z`
+
 /** The marching-ants outline on its own, with no handles around it. */
 function SelectionOutline({ shape }: { shape: Shape }) {
-  const pts = corners(shape)
-  return (
-    <path
-      className="draw-marchers"
-      d={`M ${pts.map((p) => `${p.x} ${p.y}`).join(' L ')} Z`}
-      fill="none"
-    />
-  )
+  return <path className="draw-marchers" d={outlinePath(shape)} fill="none" />
 }
 
-function SelectionHandles({ shape, size }: { shape: Shape; size: number }) {
+/** Where the eight handles and the rotate grip go. */
+function handlePoints(shape: Shape, size: number): { at: Record<string, Point>; grip: Point } {
   const pts = corners(shape)
-  const at = (u: number, v: number): Point => {
+  const at: Record<string, Point> = {}
+  for (const { id, u, v } of HANDLES) {
     // Bilinear across the (possibly rotated) corners, so an edge handle sits
     // on the edge rather than on the axis-aligned box around it.
     const top = { x: pts[0].x + (pts[1].x - pts[0].x) * u, y: pts[0].y + (pts[1].y - pts[0].y) * u }
     const bottom = { x: pts[3].x + (pts[2].x - pts[3].x) * u, y: pts[3].y + (pts[2].y - pts[3].y) * u }
-    return { x: top.x + (bottom.x - top.x) * v, y: top.y + (bottom.y - top.y) * v }
+    at[id] = { x: top.x + (bottom.x - top.x) * v, y: top.y + (bottom.y - top.y) * v }
   }
-  const north = at(0.5, 0)
   const centre = centreOf(shape)
-  const away = Math.hypot(north.x - centre.x, north.y - centre.y) || 1
-  const grip = {
-    x: north.x + ((north.x - centre.x) / away) * size * 3,
-    y: north.y + ((north.y - centre.y) / away) * size * 3,
-  }
+  // Straight up from the box, turned with it. Not measured from the centre to
+  // the edge: on a flat line that distance is zero and the grip had no way out.
+  const deg = isEditable(shape) ? shape.rotation : 0
+  const rad = ((deg - 90) * Math.PI) / 180
+  const reach = bounds(shape).h / 2 + size * 3
+  return { at, grip: { x: centre.x + Math.cos(rad) * reach, y: centre.y + Math.sin(rad) * reach } }
+}
+
+function SelectionHandles({ shape, size }: { shape: Shape; size: number }) {
+  const { at, grip } = handlePoints(shape, size)
   return (
     <>
       <SelectionOutline shape={shape} />
-      <line className="draw-rotstem" x1={north.x} y1={north.y} x2={grip.x} y2={grip.y} />
+      <line className="draw-rotstem" x1={at.n.x} y1={at.n.y} x2={grip.x} y2={grip.y} />
       <circle className="draw-handle" data-handle="rot" cx={grip.x} cy={grip.y} r={size / 1.6} />
-      {HANDLES.map((h) => {
-        const p = at(h.u, h.v)
-        return (
-          <rect
-            key={h.id}
-            className="draw-handle"
-            data-handle={h.id}
-            style={{ cursor: h.cursor }}
-            x={p.x - size / 2}
-            y={p.y - size / 2}
-            width={size}
-            height={size}
-          />
-        )
-      })}
+      {HANDLES.map((h) => (
+        <rect
+          key={h.id}
+          className="draw-handle"
+          data-handle={h.id}
+          style={{ cursor: h.cursor }}
+          x={at[h.id].x - size / 2}
+          y={at[h.id].y - size / 2}
+          width={size}
+          height={size}
+        />
+      ))}
     </>
   )
 }
 
+const setAttrs = (el: Element | null | undefined, attrs: Record<string, string | number>) => {
+  if (el) for (const [k, v] of Object.entries(attrs)) el.setAttribute(k, String(v))
+}
+
+/** `SelectionHandles`, written onto the elements it already rendered. */
+function layHandles(overlay: Element, shape: Shape, size: number) {
+  const { at, grip } = handlePoints(shape, size)
+  setAttrs(overlay.querySelector('.draw-marchers'), { d: outlinePath(shape) })
+  setAttrs(overlay.querySelector('.draw-rotstem'), { x1: at.n.x, y1: at.n.y, x2: grip.x, y2: grip.y })
+  setAttrs(overlay.querySelector('[data-handle="rot"]'), { cx: grip.x, cy: grip.y })
+  for (const { id } of HANDLES) {
+    setAttrs(overlay.querySelector(`[data-handle="${id}"]`), { x: at[id].x - size / 2, y: at[id].y - size / 2 })
+  }
+}
+
+function segmentPath(shape: PathShape, i: number): string {
+  const a = shape.nodes[i]
+  const b = shape.nodes[(i + 1) % shape.nodes.length]
+  const from = `M ${a.p.x} ${a.p.y}`
+  if (isStraight(a, b)) return `${from} L ${b.p.x} ${b.p.y}`
+  return (
+    `${from} C ${a.p.x + a.out.x} ${a.p.y + a.out.y}` +
+    ` ${b.p.x + b.in.x} ${b.p.y + b.in.y} ${b.p.x} ${b.p.y}`
+  )
+}
+
+const HANDLE_ENDS = ['in', 'out'] as const
+
+/**
+ * Every node has both of its stems and grips in the DOM, a collapsed one
+ * hidden, so that bending a straight segment has something to show.
+ */
 function NodeHandles({
   shape,
   size,
@@ -1914,46 +2155,68 @@ function NodeHandles({
   const segs = shape.closed ? n.length : n.length - 1
   return (
     <>
-      {/* One invisible stripe per segment, so a double-click can name which. */}
-      {Array.from({ length: Math.max(0, segs) }, (_, i) => {
-        const a = n[i]
-        const b = n[(i + 1) % n.length]
-        const d =
-          !a.out.x && !a.out.y && !b.in.x && !b.in.y
-            ? `M ${a.p.x} ${a.p.y} L ${b.p.x} ${b.p.y}`
-            : `M ${a.p.x} ${a.p.y} C ${a.p.x + a.out.x} ${a.p.y + a.out.y} ${b.p.x + b.in.x} ${b.p.y + b.in.y} ${b.p.x} ${b.p.y}`
-        return <path key={`s${i}`} className="draw-seg" data-seg={i} d={d} strokeWidth={size} />
-      })}
-      {n.map((node, i) => (
-        <g key={i}>
-          {(node.in.x || node.in.y) && (
-            <>
-              <line className="draw-hstem" x1={node.p.x} y1={node.p.y} x2={node.p.x + node.in.x} y2={node.p.y + node.in.y} />
-              <circle className="draw-grip" data-node={`${i}:in`} cx={node.p.x + node.in.x} cy={node.p.y + node.in.y} r={size / 2} />
-            </>
-          )}
-          {(node.out.x || node.out.y) && (
-            <>
-              <line className="draw-hstem" x1={node.p.x} y1={node.p.y} x2={node.p.x + node.out.x} y2={node.p.y + node.out.y} />
-              <circle className="draw-grip" data-node={`${i}:out`} cx={node.p.x + node.out.x} cy={node.p.y + node.out.y} r={size / 2} />
-            </>
-          )}
-          {/* The chosen node is drawn larger as well as marked, because the
-              menu and the Delete key act on it and nothing else says which. */}
-          <rect
-            className="draw-node"
-            data-node={`${i}:p`}
-            data-smooth={node.smooth}
-            data-active={i === active}
-            x={node.p.x - (i === active ? size * 0.7 : size / 2)}
-            y={node.p.y - (i === active ? size * 0.7 : size / 2)}
-            width={i === active ? size * 1.4 : size}
-            height={i === active ? size * 1.4 : size}
-          />
-        </g>
+      {/* One invisible stripe per segment, so a press can name which. */}
+      {Array.from({ length: Math.max(0, segs) }, (_, i) => (
+        <path key={`s${i}`} className="draw-seg" data-seg={i} d={segmentPath(shape, i)} />
       ))}
+      {n.map((node, i) => {
+        // The chosen node is drawn larger as well as marked, because the menu
+        // and the Delete key act on it and nothing else says which.
+        const side = i === active ? size * 1.4 : size
+        return (
+          <g key={i}>
+            {HANDLE_ENDS.map((end) => {
+              const h = node[end]
+              const on = h.x || h.y
+              const tip = { x: node.p.x + h.x, y: node.p.y + h.y }
+              return (
+                <g key={end} data-arm={`${i}:${end}`} display={on ? undefined : 'none'}>
+                  <line className="draw-hstem" x1={node.p.x} y1={node.p.y} x2={tip.x} y2={tip.y} />
+                  <circle className="draw-grip" data-node={on ? `${i}:${end}` : undefined} cx={tip.x} cy={tip.y} r={size / 2} />
+                </g>
+              )
+            })}
+            <rect
+              className="draw-node"
+              data-node={`${i}:p`}
+              data-smooth={node.smooth}
+              data-active={i === active}
+              x={node.p.x - side / 2}
+              y={node.p.y - side / 2}
+              width={side}
+              height={side}
+            />
+          </g>
+        )
+      })}
     </>
   )
+}
+
+/**
+ * `NodeHandles`, written onto the elements it already rendered. Given what is
+ * showing now, only what differs is touched: an old freehand line can have
+ * hundreds of nodes, and a drag moves one or two.
+ */
+function layNodes(overlay: Element, shape: PathShape, size: number, showing?: PathShape) {
+  const n = shape.nodes
+  const same = (i: number) => showing?.nodes[i] === n[i]
+  n.forEach((node, i) => {
+    if (same(i) && same((i + 1) % n.length)) return
+    setAttrs(overlay.querySelector(`[data-seg="${i}"]`), { d: segmentPath(shape, i) })
+    const square = overlay.querySelector(`[data-node="${i}:p"]`)
+    const side = square?.getAttribute('data-active') === 'true' ? size * 1.4 : size
+    setAttrs(square, { x: node.p.x - side / 2, y: node.p.y - side / 2 })
+    for (const end of HANDLE_ENDS) {
+      const arm = overlay.querySelector(`[data-arm="${i}:${end}"]`)
+      const h = node[end]
+      const tip = { x: node.p.x + h.x, y: node.p.y + h.y }
+      if (h.x || h.y) arm?.removeAttribute('display')
+      else arm?.setAttribute('display', 'none')
+      setAttrs(arm?.querySelector('line'), { x1: node.p.x, y1: node.p.y, x2: tip.x, y2: tip.y })
+      setAttrs(arm?.querySelector('circle'), { cx: tip.x, cy: tip.y })
+    }
+  })
 }
 
 function Swatches({
@@ -1995,36 +2258,81 @@ function Swatches({
 
 // ------------------------------------------------------------------- helpers
 
-/** The transform that previews a move, resize or rotate without a re-render. */
-function previewTransform(
-  shape: Shape,
-  mode: Extract<Gesture, { kind: 'move' | 'resize' | 'rotate' }>,
-): string {
-  const rest = isEditable(shape) ? shape.rotation : 0
-  if (mode.kind === 'move') {
-    const c = centreOf(shape)
-    const spin = rest ? ` rotate(${rest} ${c.x} ${c.y})` : ''
-    return `translate(${mode.cur.x - mode.start.x} ${mode.cur.y - mode.start.y})${spin}`
+const turn = (deg: number) => ((deg % 360) + 360) % 360
+
+/**
+ * The shape an edit gesture has made so far. The preview, the handles and the
+ * commit all ask this one function, so what is let go of is what was shown.
+ */
+function edited(shape: EditableShape, mode: EditGesture): Shape {
+  const dx = mode.cur.x - mode.start.x
+  const dy = mode.cur.y - mode.start.y
+  switch (mode.kind) {
+    case 'move':
+      return translate(shape, dx, dy)
+    case 'resize':
+      return resizeBy(shape, mode.handle, dx, dy, mode.shift)
+    case 'rotate': {
+      const by = angleOf(mode.centre, mode.cur) - angleOf(mode.centre, mode.start)
+      const deg = shape.rotation + by
+      return { ...shape, rotation: turn(mode.shift ? Math.round(deg / 15) * 15 : Math.round(deg)) }
+    }
+    case 'node': {
+      // By how far the pointer went, not to where it is: the press is rarely
+      // on the exact middle of a node, which used to jump to meet it.
+      const n = mode.base.nodes[mode.index]
+      const from = mode.part === 'p' ? n.p : { x: n.p.x + n[mode.part].x, y: n.p.y + n[mode.part].y }
+      const to = { x: from.x + dx, y: from.y + dy }
+      return mode.part === 'p'
+        ? moveNode(mode.base, mode.index, to)
+        : moveHandle(mode.base, mode.index, mode.part, to)
+    }
+    case 'bend':
+      return bendSegment(mode.base, mode.index, mode.t, dx, dy)
   }
-  if (mode.kind === 'rotate') {
-    const c = centreOf(shape)
-    return `rotate(${rest + (mode.cur - mode.from)} ${c.x} ${c.y})`
-  }
-  const box = mode.box
-  const next = resizedBox(box, mode.handle, mode.cur.x - mode.start.x, mode.cur.y - mode.start.y)
-  const sx = box.w === 0 ? 1 : next.w / box.w
-  const sy = box.h === 0 ? 1 : next.h / box.h
-  const tx = next.x - box.x * sx
-  const ty = next.y - box.y * sy
-  // Rotation is about the *new* centre, because the box moved under it.
-  const spin = rest ? `rotate(${rest} ${next.x + next.w / 2} ${next.y + next.h / 2}) ` : ''
-  return `${spin}translate(${tx} ${ty}) scale(${sx} ${sy})`
 }
 
-function applyNodeDrag(shape: PathShape, mode: Extract<Gesture, { kind: 'node' }>): PathShape {
-  if (mode.part === 'p') return moveNode(shape, mode.index, mode.cur)
-  return moveHandle(shape, mode.index, mode.part, mode.cur)
+/** The transform that makes the element drawn for `shape` look like `next`. */
+function previewTransform(shape: Shape, next: Shape): string {
+  const a = bounds(shape)
+  const b = bounds(next)
+  const sx = a.w ? b.w / a.w : 1
+  const sy = a.h ? b.h / a.h : 1
+  const deg = isEditable(next) ? next.rotation : 0
+  const c = centreOf(next)
+  return (
+    (deg ? `rotate(${deg} ${c.x} ${c.y}) ` : '') +
+    `translate(${b.x - a.x * sx} ${b.y - a.y * sy})` +
+    (sx === 1 && sy === 1 ? '' : ` scale(${sx} ${sy})`)
+  )
 }
+
+/** Shift while drawing: a square, a circle, or a line in 45 degree steps. */
+function constrained(start: Point, p: Point, line: boolean): Point {
+  const dx = p.x - start.x
+  const dy = p.y - start.y
+  if (!line) {
+    const side = Math.max(Math.abs(dx), Math.abs(dy))
+    return { x: start.x + (dx < 0 ? -side : side), y: start.y + (dy < 0 ? -side : side) }
+  }
+  const step = Math.PI / 4
+  const angle = Math.round(Math.atan2(dy, dx) / step) * step
+  const ux = Math.cos(angle)
+  const uy = Math.sin(angle)
+  const len = dx * ux + dy * uy
+  return { x: start.x + ux * len, y: start.y + uy * len }
+}
+
+/** `d` for a curve still being clicked out. */
+const sketch = (nodes: PathNode[]) =>
+  pathData({
+    kind: 'path', id: '', rotation: 0, closed: false, nodes,
+    style: { fill: null, stroke: null, strokeWidth: 0 },
+  })
+
+/** The two handles of the node being pulled, as a line through it. */
+const stems = ({ p, in: i, out: o }: PathNode) =>
+  o.x || o.y ? ` M ${p.x + i.x} ${p.y + i.y} L ${p.x + o.x} ${p.y + o.y}` : ''
 
 registerApp({
   id: 'draw',

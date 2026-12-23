@@ -19,7 +19,7 @@ npm run build:pro  # the Pro edition       -> dist-pro/
 npm run preview    # serve the production build
 npm run build:pkgs # pack pkgs/* into installable .pkg files
 npm run typecheck  # types only
-npm test           # vitest run  (948 tests)
+npm test           # vitest run  (973 tests)
 npm run test:watch # vitest, watch mode
 ```
 
@@ -460,8 +460,8 @@ and `svg.ts` the two directions of the file format.
   reason: "Shape", listed above Rectangle and Ellipse, reads as a third one.
 - **The overlay belongs to the selection, and a press on it is a press on
   that shape.** It paints *over* the artwork, and the node tool's `.draw-seg`
-  stripes are seven units wide and lie along the curve, carrying no `data-id`
-  — so a press on one used to fall through to "clicked the background" and
+  stripes are ten pixels wide and lie along the curve, carrying no `data-id`
+  — so a press on one once fell through to "clicked the background" and
   drop the selection. Clicking your own curve made every node vanish, and
   because a double-click begins with that same press, *inserting* a node was
   impossible: `onDoubleClick` found nothing selected left to split. The suite
@@ -485,8 +485,8 @@ and `svg.ts` the two directions of the file format.
   chosen node is drawn larger and ringed in `--mark` — the fill already means
   smooth-or-cusp and could not carry a second meaning.
 - **`setNodeSmooth` on a corner has to invent the handles.** A corner node has
-  none — every node of a polygon, a converted rectangle, anything the polyline
-  drew — and the old version set the flag and stopped: the path did not move,
+  none — every node of a polygon, a converted rectangle, any corner the curve
+  tool drew — and the old version set the flag and stopped: the path did not move,
   no grip appeared, and there was no way anywhere in the app to turn a straight
   line into a curve, which is the one thing the node tool is for. It now takes
   its tangent from the line between its two neighbours, a third of the way to
@@ -507,12 +507,11 @@ and `svg.ts` the two directions of the file format.
   one the tests drive.
 - **Making a node a cusp keeps its handles.** That is what a cusp *is*: two
   handles that no longer mirror each other. A test asserting the curve goes
-  straight again is asserting the wrong thing.
-- **A click on a node must not move it.** The `node` gesture committed
-  `moveNode` to wherever the pointer went down, so merely choosing a node
-  shifted it to the pixel clicked and pushed an undo step for it. It now
-  carries `start` and refuses a zero-distance drag, which `move` has always
-  done.
+  straight again is asserting the wrong thing; *Corner node* (`cornerNode`) is
+  the one that takes them away. The panel's **Node** box has all of these.
+- **A click on a node must not move it**, nor push an undo step, and a drag
+  moves it by how far the pointer *went*: the press is rarely on its exact
+  middle.
 - **Text is typed on the page, not only in the panel.** Editing through the
   side panel's field was the whole of it for a long time, and the two gestures
   a person reaches for did nothing useful: double-clicking the words was
@@ -561,31 +560,60 @@ and `svg.ts` the two directions of the file format.
   default. It now lays a `HIT_WIDTH` transparent stroke over the same curve. A
   line is born `fill: null` for both reasons: it has no interior to fill, and
   that is what puts the hitbox under it.
-- **The polyline snaps, and that is where its endings live.** `anchorPoints`
-  offers every path's node anchors and every other shape's four corners and
-  centre, rotated to where they are *drawn*; `nearestAnchor` takes the nearest
-  within `SNAP_PX / zoom`, so the catch feels the same size at every
-  magnification, and anchors are listed first so a node beats a corner lying on
-  top of it. The points already clicked are offered ahead of the document's, so
-  the last click can land back on the first and **close** the shape — the only
-  discoverable way to get a closed polygon, with *Object → Close curve* three
-  menus away. The same same-point test fixed a bug nobody had noticed: a
-  double-click's own first press used to leave a duplicate node behind, and
-  jsdom's `doubleClick` fires no `pointerdown`, so the suite could not see it.
-  The snap ring is one `<circle>` the gesture moves — same rule as the rubber
-  band, React never re-renders during it.
-- **The polyline's rubber band outlives its own pointerup**, so its
-  `pointermove` listener is not a drag's and must not be unhooked like one: the
-  band follows the pointer *between* clicks, and removing it on the pointerup
-  after each press would leave the line rigid. It therefore needs all three
-  ways off the window — it drops itself as soon as the gesture is no longer a
-  `poly`, the unmount cleanup takes it through `gesture.current.detach` for the
-  case where no move ever comes, and starting a second line detaches the first.
-  Without that last one, two lines drawn without a pointer move between them
-  left both listeners attached, writing the same `cur`.
+- **The curve tool draws corners and bends both** (it was *Polyline*, which
+  could only do the first, so the app had no way to *draw* a curve). A click is
+  a corner; a press that is dragged pulls a pair of mirrored handles out of the
+  node it just placed (`pulling`). Clicking the first point closes, Enter or a
+  double-click finishes, Backspace and Undo take a point back, and picking
+  another tool finishes the line rather than dropping it. A path left open is
+  born `fill: null`, freehand included: it encloses nothing.
+- **It snaps, and that is where its endings live.** `anchorPoints` offers every
+  path's node anchors and every other shape's corners and centre, rotated to
+  where they are *drawn*; `nearestAnchor` takes the nearest within
+  `SNAP_PX / zoom`, anchors first so a node beats a corner lying on top of it.
+  The points already clicked are offered ahead of the document's, so the last
+  click can land back on the first. The same same-point test keeps a
+  double-click's own first press from leaving a duplicate node, and jsdom's
+  `doubleClick` fires no `pointerdown`, so only a browser shows that one.
+- **A freehand stroke is fitted, never stored** (`lib/draw/fit.ts`, Schneider's
+  algorithm). One node per pointer event made a hand-drawn wave 121 cusps that
+  no tool could edit; it is now four smooth nodes. Sharp turns stay corners and
+  straight runs stay lines. `fitLoop` closes one, and splits a petal that
+  a single cubic could draw, which would otherwise merge into one node and vanish. The tolerance is screen pixels over the zoom.
+- **The node tool works on `nodePath`, the path with its rotation baked in.**
+  `rotation` turns about the centre of the shape's own box, so moving one node
+  moves the centre and swings the rest, and the nodes used to be drawn where
+  they are stored, nowhere near the turned shape. Every node op takes
+  `nodePath`; merely selecting commits nothing.
+- **`edited(shape, gesture)` is the one answer to what a drag has made so far.**
+  The preview, the overlay and the commit all call it, so they cannot disagree.
+  `layHandles` / `layNodes` write the overlay from it, mid-drag. React compares
+  props and not the DOM, so an attribute a gesture wrote stays unless the
+  commit changes that prop: `finish` therefore flushes a last frame, and
+  Escape goes through `abandon`, which writes the old values back.
+- **A drag starts after `DRAG_PX`.** Below it nothing is committed, so neither a
+  click nor the presses inside a double-click can edit.
+- **Dragging the curve itself bends it** (`bendSegment`), a straight segment
+  included, and a double-click inserts a node *where it landed* (`nearestT`).
+- **Path `bounds` are the curve's own extrema, not the control hull**, which put
+  the selection box and the rotation centre well off the drawing. A handle may
+  therefore lie off the page: `.draw-surface` is `overflow: visible`, which
+  shows those to the right and below. Above and to the left the stage cannot
+  scroll, so they are clipped; the curve itself can still be dragged.
+- **A path rotated about some other point keeps its rotation on open**, as the
+  same turn about its own centre plus a move. Files from when the box was the
+  hull all look like that, and baking them would leave a gradient unturned.
+- **SVG cannot say "smooth", so `parsePathData` reads it off the geometry**: two
+  opposite handles. Without it every reopened curve was all cusps.
+- **The curve tool's rubber band outlives its own pointerup**, so its listeners
+  are not a drag's and must not be unhooked like one: the band follows the
+  pointer *between* clicks. They need every way off the window -- they drop
+  themselves once the gesture is no longer a `poly`, `endCurve` detaches them,
+  the unmount cleanup takes them through `gesture.current.detach`, and starting
+  a second line detaches the first.
 - **The status line is derived, not stored, and a drawing tool owns it.** Until
   the first click there is nothing about a selection worth showing, and the
-  polyline's several endings have to be written down somewhere. Pick and the
+  curve tool's several endings have to be written down somewhere. Pick and the
   node tool have no `status` in `TOOLS` and leave the bar to the selection,
   which is what they act on.
 - **Geometry is baked; only rotation is a transform.** Moving a rect changes

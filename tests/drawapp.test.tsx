@@ -119,7 +119,7 @@ describe('Draw: tools and drawing', () => {
 
   it('builds a polyline click by click and finishes on a double-click', () => {
     mount()
-    fireEvent.click(tool('Polyline'))
+    fireEvent.click(tool('Curve'))
     click(surface(), [0, 0])
     click(surface(), [50, 0])
     click(surface(), [50, 40])
@@ -132,7 +132,7 @@ describe('Draw: tools and drawing', () => {
     mount()
     fireEvent.click(tool('Rectangle'))
     drag([10, 10], [110, 60])
-    fireEvent.click(tool('Polyline'))
+    fireEvent.click(tool('Curve'))
     // Four units off the rect's top-left corner, well inside the snap radius.
     click(surface(), [14, 13])
     click(surface(), [200, 200])
@@ -145,7 +145,7 @@ describe('Draw: tools and drawing', () => {
     mount()
     fireEvent.click(tool('Rectangle'))
     drag([10, 10], [110, 60])
-    fireEvent.click(tool('Polyline'))
+    fireEvent.click(tool('Curve'))
     click(surface(), [40, 13])
     click(surface(), [200, 200])
     fireEvent.doubleClick(surface())
@@ -154,7 +154,7 @@ describe('Draw: tools and drawing', () => {
 
   it('closes the polyline when the last click lands back on the first point', () => {
     mount()
-    fireEvent.click(tool('Polyline'))
+    fireEvent.click(tool('Curve'))
     click(surface(), [0, 0])
     click(surface(), [50, 0])
     click(surface(), [50, 40])
@@ -167,7 +167,7 @@ describe('Draw: tools and drawing', () => {
 
   it('does not leave a duplicate node under a double-click that finishes', () => {
     mount()
-    fireEvent.click(tool('Polyline'))
+    fireEvent.click(tool('Curve'))
     click(surface(), [0, 0])
     click(surface(), [50, 0])
     // A real double-click presses once more on the point just placed first.
@@ -179,7 +179,7 @@ describe('Draw: tools and drawing', () => {
 
   it('takes back the last polyline point on Backspace', () => {
     mount()
-    fireEvent.click(tool('Polyline'))
+    fireEvent.click(tool('Curve'))
     click(surface(), [0, 0])
     click(surface(), [50, 0])
     click(surface(), [50, 40])
@@ -204,7 +204,7 @@ describe('Draw: tools and drawing', () => {
     }
 
     const { unmount } = mount()
-    fireEvent.click(tool('Polyline'))
+    fireEvent.click(tool('Curve'))
     click(surface(), [0, 0])
     click(surface(), [50, 0])
     expect(live()).toBe(1)
@@ -212,7 +212,7 @@ describe('Draw: tools and drawing', () => {
 
     // A second line begun before the pointer has moved: the first listener is
     // still on the window and has had no chance to drop itself.
-    fireEvent.click(tool('Polyline'))
+    fireEvent.click(tool('Curve'))
     click(surface(), [0, 60])
     click(surface(), [50, 60])
     expect(live()).toBe(1)
@@ -819,7 +819,7 @@ describe('Draw: curves and nodes', () => {
   /** A three-node open path under the node tool, ready to edit. */
   const withCurve = () => {
     const r = mount()
-    fireEvent.click(tool('Polyline'))
+    fireEvent.click(tool('Curve'))
     click(surface(), [0, 0])
     click(surface(), [40, 0])
     click(surface(), [40, 30])
@@ -915,6 +915,159 @@ describe('Draw: curves and nodes', () => {
     fireEvent.click(tool('Text'))
     click(surface(), [20, 20])
     expect(menuItem('Object', 'Convert to curves').disabled).toBe(true)
+  })
+})
+
+describe('Draw: the curve tool and bending', () => {
+  const down = (el: Element, x: number, y: number) =>
+    fireEvent.pointerDown(el, { button: 0, clientX: x, clientY: y })
+  const move = (x: number, y: number, init = {}) =>
+    fireEvent.pointerMove(window, { clientX: x, clientY: y, ...init })
+  const up = () => fireEvent.pointerUp(window)
+  const d = () => $('[data-id] path')!.getAttribute('d')!
+
+  it('pulls a curve out of a press that is dragged', () => {
+    mount()
+    fireEvent.click(tool('Curve'))
+    click(surface(), [0, 0])
+    down(surface(), 100, 0)
+    move(130, 40)
+    up()
+    click(surface(), [200, 0])
+    fireEvent.keyDown(window, { key: 'Enter' })
+    // The middle node is smooth: its two handles are opposite and equal.
+    expect(d()).toBe('M 0 0 C 0 0 70 -40 100 0 C 130 40 200 0 200 0')
+  })
+
+  it('leaves an open curve unfilled and fills a closed one', () => {
+    mount()
+    fireEvent.click(tool('Curve'))
+    for (const p of [[0, 0], [80, 0], [80, 80]] as [number, number][]) click(surface(), p)
+    fireEvent.keyDown(window, { key: 'Enter' })
+    expect($('[data-id] path')!.getAttribute('fill')).toBe('none')
+    fireEvent.click(tool('Curve'))
+    for (const p of [[200, 0], [280, 0], [280, 80], [200, 0]] as [number, number][]) click(surface(), p)
+    expect($$('[data-id]')[1].querySelector('path')!.getAttribute('fill')).toBe('#ffc900')
+  })
+
+  it('finishes a curve when another tool is picked, rather than losing it', () => {
+    mount()
+    fireEvent.click(tool('Curve'))
+    click(surface(), [0, 0])
+    click(surface(), [80, 0])
+    fireEvent.click(tool('Rectangle'))
+    expect(d()).toBe('M 0 0 L 80 0')
+    expect($('.draw')!.getAttribute('data-tool')).toBe('rect')
+  })
+
+  it('takes back a point, not the shape before it, on Undo mid-curve', () => {
+    mount()
+    fireEvent.click(tool('Curve'))
+    for (const p of [[0, 0], [80, 0], [80, 80]] as [number, number][]) click(surface(), p)
+    fireEvent.keyDown(window, { key: 'z', altKey: true })
+    fireEvent.keyDown(window, { key: 'Z', altKey: true, shiftKey: true })
+    fireEvent.keyDown(window, { key: 'Enter' })
+    expect(d()).toBe('M 0 0 L 80 0')
+  })
+
+  const line = () => {
+    mount()
+    fireEvent.click(tool('Line'))
+    drag([0, 50], [120, 50])
+    fireEvent.click(tool('Node'))
+  }
+
+  it('bends a straight line by dragging it', () => {
+    line()
+    down($('[data-seg="0"]')!, 60, 50)
+    move(60, 80)
+    up()
+    // Held halfway along, so the curve passes through where it was let go.
+    expect(d()).toBe('M 0 50 C 40 90 80 90 120 50')
+  })
+
+  it('does not bend on a press that barely moves', () => {
+    line()
+    down($('[data-seg="0"]')!, 60, 50)
+    move(61, 51)
+    up()
+    expect(d()).toBe('M 0 50 L 120 50')
+  })
+
+  it('puts a new node where the curve was double-clicked', () => {
+    line()
+    fireEvent.doubleClick($('[data-seg="0"]')!, { clientX: 30, clientY: 50 })
+    expect(d()).toBe('M 0 50 L 30 50 L 120 50')
+  })
+
+  it('puts everything back when a drag is abandoned with Escape', async () => {
+    line()
+    down($('[data-seg="0"]')!, 60, 50)
+    move(60, 90)
+    await waitFor(() => expect(d()).toContain('C'))
+    fireEvent.keyDown(window, { key: 'Escape' })
+    expect(d()).toBe('M 0 50 L 120 50')
+    expect($('[data-seg="0"]')!.getAttribute('d')).toBe('M 0 50 L 120 50')
+    up()
+    expect(d()).toBe('M 0 50 L 120 50')
+  })
+
+  it('moves the handles with the node while it is being dragged', async () => {
+    line()
+    down($('[data-node="1:p"]')!, 120, 50)
+    move(150, 80)
+    await waitFor(() => expect(d()).toBe('M 0 50 L 150 80'))
+    expect(Number($('[data-node="1:p"]')!.getAttribute('x'))).toBeGreaterThan(140)
+    expect($('[data-seg="0"]')!.getAttribute('d')).toBe('M 0 50 L 150 80')
+    up()
+  })
+
+  it('takes a node back to a plain corner from the panel', () => {
+    line()
+    down($('[data-seg="0"]')!, 60, 50)
+    move(60, 80)
+    up()
+    const button = (t: string) => byText<HTMLButtonElement>('.draw-nodeops button', t)
+    expect(button('Corner').disabled).toBe(true)
+    for (const i of [0, 1]) {
+      click($(`[data-node="${i}:p"]`)!)
+      fireEvent.click(button('Corner'))
+    }
+    expect(d()).toBe('M 0 50 L 120 50')
+  })
+
+  it('opens a curve for node editing on a double-click with the pick tool', () => {
+    mount()
+    fireEvent.click(tool('Line'))
+    drag([0, 50], [120, 50])
+    fireEvent.doubleClick($('[data-id] path')!)
+    expect($('.draw')!.getAttribute('data-tool')).toBe('node')
+  })
+
+  it('stores a freehand wave as a few smooth nodes', () => {
+    mount()
+    fireEvent.click(tool('Freehand'))
+    down(surface(), 40, 120)
+    for (let i = 1; i <= 120; i++) move(40 + i * 2.5, Math.round(120 - 60 * Math.sin(i / 14)))
+    up()
+    fireEvent.click(tool('Node'))
+    expect($$('[data-node$=":p"]').length).toBeLessThan(12)
+    expect($('[data-id] path')!.getAttribute('fill')).toBe('none')
+  })
+
+  it('draws a square with Shift, and nudges with the arrow keys as one step', () => {
+    mount()
+    fireEvent.click(tool('Rectangle'))
+    down(surface(), 10, 10)
+    move(110, 60, { shiftKey: true })
+    up()
+    const rect = () => $('[data-id] rect')!
+    expect(rect().getAttribute('height')).toBe('100')
+    fireEvent.keyDown(window, { key: 'ArrowRight' })
+    fireEvent.keyDown(window, { key: 'ArrowRight', shiftKey: true })
+    expect(rect().getAttribute('x')).toBe('21')
+    fireEvent.keyDown(window, { key: 'z', altKey: true })
+    expect(rect().getAttribute('x')).toBe('10')
   })
 })
 

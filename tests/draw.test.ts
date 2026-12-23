@@ -1,6 +1,9 @@
 import { describe, expect, it } from 'vitest'
 import {
+  addShape,
   anchorPoints,
+  bakeRotation,
+  bendSegment,
   bounds,
   centreOf,
   corner,
@@ -8,18 +11,22 @@ import {
   deleteNode,
   duplicateShape,
   emptyDoc,
+  fitLoop,
+  fitStroke,
   insertNode,
   isGradient,
   KAPPA,
   lower,
   moveHandle,
   nearestAnchor,
+  nearestT,
   normalizeColor,
   parsePathData,
   parseSVG,
   pathData,
   raise,
   removeShape,
+  resizeBy,
   resizeTo,
   rotatePoint,
   scaleShape,
@@ -69,7 +76,7 @@ describe('geometry', () => {
   it('measures each kind of shape', () => {
     expect(bounds(rect())).toEqual({ x: 10, y: 20, w: 100, h: 50 })
     expect(bounds(ellipse())).toEqual({ x: 140, y: 110, w: 120, h: 80 })
-    // Path bounds are the control hull, which for a polygon is the anchors.
+    // Path bounds are the curve's own, which for a polygon is the anchors.
     expect(bounds(poly())).toEqual({ x: 0, y: 0, w: 40, h: 30 })
   })
 
@@ -783,5 +790,135 @@ describe('reading a foreign file', () => {
 
   it('has nothing to warn about in a file it wrote itself', () => {
     expect(parseSVG(toSVG(docOf(rect(), ellipse()))).lossy).toEqual([])
+  })
+})
+
+describe('draw: curve geometry', () => {
+  const node = (x: number, y: number, i = [0, 0], o = [0, 0], smooth = false) => ({
+    p: { x, y }, in: { x: i[0], y: i[1] }, out: { x: o[0], y: o[1] }, smooth,
+  })
+  const arch = () => poly({ closed: false, nodes: [node(0, 0, [0, 0], [0, -40]), node(100, 0, [0, -40])] })
+  const near = (a: { x: number; y: number }, b: { x: number; y: number }) => {
+    expect(a.x).toBeCloseTo(b.x, 6)
+    expect(a.y).toBeCloseTo(b.y, 6)
+  }
+
+  it('measures the curve rather than its handles', () => {
+    expect(bounds(arch())).toEqual({ x: 0, y: -30, w: 100, h: 30 })
+  })
+
+  it('bends a segment so the held point follows the pointer', () => {
+    for (const t of [0.2, 0.5, 0.8]) {
+      const at = (s: PathShape) => insertNode(s, 0, t).nodes[1].p
+      const before = at(arch())
+      near(at(bendSegment(arch(), 0, t, 12, -7)), { x: before.x + 12, y: before.y - 7 })
+    }
+  })
+
+  it('keeps a smooth neighbour in line when a segment is bent', () => {
+    const s = poly({
+      closed: false,
+      nodes: [node(0, 0), node(50, 0, [-10, 0], [20, 0], true), node(100, 0)],
+    })
+    const n = bendSegment(s, 1, 0.5, 0, 30).nodes[1]
+    expect(n.in.x * n.out.y - n.in.y * n.out.x).toBeCloseTo(0, 6)
+    expect(Math.hypot(n.in.x, n.in.y)).toBeCloseTo(10, 6)
+  })
+
+  it('finds where on a segment a point is', () => {
+    const p = insertNode(arch(), 0, 0.3).nodes[1].p
+    expect(nearestT(arch(), 0, p)).toBeCloseTo(0.3, 3)
+  })
+
+  it('bakes a rotation in without moving the drawing', () => {
+    const s = { ...arch(), rotation: 90 }
+    const c = centreOf(s)
+    const baked = bakeRotation(s)
+    expect(baked.rotation).toBe(0)
+    baked.nodes.forEach((n, i) => near(n.p, rotatePoint(s.nodes[i].p, c, 90)))
+    const plain = poly()
+    expect(bakeRotation(plain)).toBe(plain)
+  })
+
+  it('holds the opposite corner still when a turned shape is resized', () => {
+    const s = { ...rect(), rotation: 35 }
+    for (const [handle, held] of [['se', 0], ['nw', 2], ['ne', 3], ['sw', 1]] as const) {
+      const next = resizeBy(s, handle, 14, 9)
+      near(corners(next)[held], corners(s)[held])
+      const dragged = (held + 2) % 4
+      near(corners(next)[dragged], {
+        x: corners(s)[dragged].x + 14,
+        y: corners(s)[dragged].y + 9,
+      })
+    }
+  })
+
+  it('keeps the rotation and gradient of a curve turned about its old hull centre', () => {
+    const fill = { kind: 'linear' as const, angle: 30, stops: [{ offset: 0, color: '#000000' }, { offset: 1, color: '#ffffff' }] }
+    const s: PathShape = { ...arch(), style: { ...arch().style, fill } }
+    const pivot = { x: 50, y: -20 } // the hull's centre; the curve's is y -15
+    const turned = toSVG(addShape(emptyDoc(), s)).replace('<path ', '<path transform="rotate(40 50 -20)" ')
+    const back = parseSVG(turned).shapes[0] as PathShape
+    expect(back.rotation).toBe(40)
+    expect((back.style.fill as typeof fill).angle).toBeCloseTo(30, 3)
+    bakeRotation(back).nodes.forEach((n, i) => near(n.p, rotatePoint(s.nodes[i].p, pivot, 40)))
+  })
+
+  it('reads a smooth node back as smooth', () => {
+    const doc = addShape(emptyDoc(), poly({
+      closed: false,
+      nodes: [node(0, 0), node(50, 0, [-7.123, 3.217], [14.246, -6.434], true), node(100, 0), node(120, 9, [-5, 0], [0, 5])],
+    }))
+    const back = parseSVG(toSVG(doc)).shapes[0] as PathShape
+    expect(back.nodes.map((n) => n.smooth)).toEqual([false, true, false, false])
+  })
+})
+
+describe('draw: fitting a freehand stroke', () => {
+  const wave = Array.from({ length: 200 }, (_, i) => ({ x: i * 2, y: Math.round(60 * Math.sin(i / 15)) }))
+
+  it('follows the stroke closely with few nodes', () => {
+    const nodes = fitStroke(wave, 1.5)
+    expect(nodes.length).toBeLessThan(14)
+    const s = poly({ closed: false, nodes })
+    for (const p of wave) {
+      const miss = Math.min(...nodes.slice(1).map((_, i) => {
+        const t = nearestT(s, i, p)
+        const at = t <= 0 ? nodes[i].p : t >= 1 ? nodes[i + 1].p : insertNode(s, i, t).nodes[i + 1].p
+        return Math.hypot(at.x - p.x, at.y - p.y)
+      }))
+      expect(miss).toBeLessThan(2.5)
+    }
+    expect(nodes.slice(1, -1).every((n) => n.smooth)).toBe(true)
+  })
+
+  it('keeps a sharp corner sharp and a straight run straight', () => {
+    const pts = [
+      ...Array.from({ length: 30 }, (_, i) => ({ x: i * 3, y: 0 })),
+      ...Array.from({ length: 30 }, (_, i) => ({ x: 87, y: (i + 1) * 3 })),
+    ]
+    const nodes = fitStroke(pts, 1.5)
+    expect(nodes.map((n) => n.p)).toEqual([{ x: 0, y: 0 }, { x: 87, y: 0 }, { x: 87, y: 90 }])
+    expect(nodes.every((n) => !n.smooth && !n.out.x && !n.out.y)).toBe(true)
+  })
+
+  it('closes a petal one cubic could draw without losing it', () => {
+    const petal = Array.from({ length: 60 }, (_, i) => {
+      const t = i / 59
+      const s = 1 - t
+      return {
+        x: 100 * s ** 3 + 480 * s * s * t + 660 * s * t * t + 100 * t ** 3,
+        y: 100 * s ** 3 + 60 * s * s * t + 420 * s * t * t + 100 * t ** 3,
+      }
+    })
+    const nodes = fitLoop(petal, 1.5)
+    expect(nodes.length).toBeGreaterThanOrEqual(2)
+    const b = bounds(poly({ closed: true, nodes }))
+    expect(b.w).toBeGreaterThan(50)
+    expect(b.h).toBeGreaterThan(20)
+  })
+
+  it('survives a stroke that goes nowhere', () => {
+    expect(fitStroke([{ x: 5, y: 5 }, { x: 5, y: 5 }], 1.5)).toHaveLength(1)
   })
 })
