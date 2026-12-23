@@ -95,6 +95,12 @@
 
 .draw-surface {
   display: block;
+  /*
+   * A curve's handles may lie off the page. This shows the ones to the right
+   * and below; the stage cannot scroll up or left of the page, so a handle
+   * more than its padding outside those two edges is still clipped.
+   */
+  overflow: visible;
   /* The page casts a shadow onto the pasteboard, as a sheet of paper does. */
   box-shadow: 2px 2px 0 0 var(--shadow-cast);
   touch-action: none;
@@ -111,7 +117,7 @@
 .draw[data-tool='rect'] .draw-surface,
 .draw[data-tool='ellipse'] .draw-surface,
 .draw[data-tool='line'] .draw-surface,
-.draw[data-tool='polyline'] .draw-surface,
+.draw[data-tool='curve'] .draw-surface,
 .draw[data-tool='freehand'] .draw-surface { cursor: crosshair; }
 
 /* --------------------------------------------------- selection and handles */
@@ -179,13 +185,14 @@
 
 /*
  * One invisible stripe per segment, so a double-click can say which segment it
- * landed on without any geometry. Its width comes from the app, in document
- * units, so it stays about a finger wide at every zoom.
+ * landed on, and a drag can take hold of the curve. The width is in screen
+ * pixels, because the overlay's strokes do not scale.
  */
 .draw-seg {
   fill: none;
   stroke: transparent;
-  cursor: crosshair;
+  stroke-width: 10;
+  cursor: move;
 }
 
 /*
@@ -202,7 +209,7 @@
 }
 
 /*
- * The snap ring: shown while the next polyline point would land on an
+ * The snap ring: shown while the next point would land on an
  * existing end, corner or centre. Solid where the rubber band is dashed, so
  * the two read apart at a glance, and thicker than a handle because it is a
  * promise about the click rather than something to grab.
@@ -314,6 +321,17 @@
     inset calc(-2 * var(--hairline)) calc(-2 * var(--hairline)) 0 0 var(--panel-lighten-1);
   padding-top: calc(1px + var(--hairline));
   background: var(--panel-darken-1);
+}
+
+/* The node tool's own actions, two to a row. */
+.draw-nodeops {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 3px;
+}
+
+.draw-mode--wide {
+  grid-column: 1 / -1;
 }
 
 .draw-sublabel {

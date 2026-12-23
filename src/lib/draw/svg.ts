@@ -15,7 +15,7 @@
 
 import type { DrawDoc, Fill, Gradient, GradientStop, PathNode, PathShape, Point, Shape, Style } from './types'
 import { isGradient, PAGE_H, PAGE_W, shapeId } from './types'
-import { centreOf, toPath } from './geom'
+import { centreOf, rotatePoint, toPath, translate } from './geom'
 
 const SVG_NS = 'http://www.w3.org/2000/svg'
 
@@ -397,6 +397,20 @@ interface Builder {
 }
 
 /**
+ * SVG has nowhere to say that a node is smooth, so it is read back off the
+ * geometry: two handles pointing exactly away from each other. Without this
+ * every curve came back from disk as cusps, and the first handle dragged after
+ * reopening a drawing put a kink in it. The slack covers a file's three
+ * decimals.
+ */
+function looksSmooth({ in: a, out: b }: PathNode): boolean {
+  const la = Math.hypot(a.x, a.y)
+  const lb = Math.hypot(b.x, b.y)
+  if (!la || !lb || a.x * b.x + a.y * b.y >= 0) return false
+  return Math.abs(a.x * b.y - a.y * b.x) / (la * lb) < 0.005 + 0.002 / Math.min(la, lb)
+}
+
+/**
  * Turn a `d` string into one or more node lists. Each subpath becomes its own
  * shape -- the model has no notion of holes, and splitting is the honest way
  * to say so rather than dropping the extra rings.
@@ -555,7 +569,9 @@ export function parsePathData(d: string): Builder[] {
     }
   }
 
-  return out.filter((b) => b.nodes.length > 0)
+  const built = out.filter((b) => b.nodes.length > 0)
+  for (const b of built) for (const n of b.nodes) n.smooth = looksSmooth(n)
+  return built
 }
 
 /** Endpoint-parameterised arc to a run of cubic segments. */
@@ -1039,6 +1055,14 @@ function walk(el: Element, style: Style, matrix: Mat, state: WalkState): void {
         // through a save/open cycle instead of decaying into a path.
         if (Math.abs(c.x - rot.cx) < 0.01 && Math.abs(c.y - rot.cy) < 0.01) {
           state.shapes.push({ ...shape, rotation: rot.deg })
+          continue
+        }
+        // A path turned about any other point is the same turn about its own
+        // centre plus a move. Files saved while a path's box was its control
+        // hull all say this, and baking them would leave a gradient unturned.
+        if (shape.kind === 'path') {
+          const q = rotatePoint(c, { x: rot.cx, y: rot.cy }, rot.deg)
+          state.shapes.push({ ...translate(shape, q.x - c.x, q.y - c.y), rotation: rot.deg } as Shape)
           continue
         }
       }

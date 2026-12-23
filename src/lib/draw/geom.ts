@@ -54,6 +54,33 @@ export function rotatePoint(p: Point, centre: Point, deg: number): Point {
 const TEXT_ADVANCE = 0.6
 const TEXT_ASCENT = 0.8
 
+/** Both facing handles collapsed: the segment from `a` to `b` is a line. */
+export const isStraight = (a: PathNode, b: PathNode) => !a.out.x && !a.out.y && !b.in.x && !b.in.y
+
+/** One coordinate of a cubic at `t`. */
+function cubic(a: number, b: number, c: number, d: number, t: number): number {
+  const s = 1 - t
+  return s * s * s * a + 3 * s * s * t * b + 3 * s * t * t * c + t * t * t * d
+}
+
+/** Where one coordinate of a cubic stops and turns, strictly inside it. */
+function turningPoints(a: number, b: number, c: number, d: number): number[] {
+  const qa = d - 3 * c + 3 * b - a
+  const qb = 2 * (c - 2 * b + a)
+  const qc = b - a
+  let roots: number[] = []
+  if (Math.abs(qa) < 1e-9) {
+    if (Math.abs(qb) > 1e-9) roots = [-qc / qb]
+  } else {
+    const disc = qb * qb - 4 * qa * qc
+    if (disc >= 0) {
+      const r = Math.sqrt(disc)
+      roots = [(-qb + r) / (2 * qa), (-qb - r) / (2 * qa)]
+    }
+  }
+  return roots.filter((t) => t > 1e-6 && t < 1 - 1e-6)
+}
+
 /** The bounding box in the shape's own unrotated frame. */
 export function bounds(shape: Shape): Bounds {
   switch (shape.kind) {
@@ -74,9 +101,9 @@ export function bounds(shape: Shape): Bounds {
     }
     case 'path': {
       if (!shape.nodes.length) return { x: 0, y: 0, w: 0, h: 0 }
-      // The control hull, not the tight curve extrema. Every editor draws the
-      // hull while you are editing, and it is what the node tool needs to keep
-      // a dragged handle inside the selection.
+      // The curve itself, not its control hull: a hull puts the selection box
+      // well outside what is drawn, turns the shape about a point that is not
+      // its middle, and grows the page to hold a handle nobody can see.
       let minX = Infinity
       let minY = Infinity
       let maxX = -Infinity
@@ -87,10 +114,18 @@ export function bounds(shape: Shape): Bounds {
         if (x > maxX) maxX = x
         if (y > maxY) maxY = y
       }
-      for (const n of shape.nodes) {
-        eat(n.p.x, n.p.y)
-        eat(n.p.x + n.in.x, n.p.y + n.in.y)
-        eat(n.p.x + n.out.x, n.p.y + n.out.y)
+      const n = shape.nodes
+      for (const node of n) eat(node.p.x, node.p.y)
+      const segs = shape.closed ? n.length : n.length - 1
+      for (let i = 0; i < segs; i++) {
+        const a = n[i]
+        const b = n[(i + 1) % n.length]
+        if (isStraight(a, b)) continue
+        const xs = [a.p.x, a.p.x + a.out.x, b.p.x + b.in.x, b.p.x] as const
+        const ys = [a.p.y, a.p.y + a.out.y, b.p.y + b.in.y, b.p.y] as const
+        for (const t of [...turningPoints(...xs), ...turningPoints(...ys)]) {
+          eat(cubic(...xs, t), cubic(...ys, t))
+        }
       }
       return { x: minX, y: minY, w: maxX - minX, h: maxY - minY }
     }
@@ -216,6 +251,79 @@ export function scaleShape(shape: Shape, anchor: Point, sx: number, sy: number):
   }
 }
 
+/**
+ * A path with its rotation worked into its nodes, drawn exactly where it was.
+ *
+ * The node tool works on this. A path's `rotation` turns about the centre of
+ * its own box, so moving one node moves the centre and swings every other node
+ * with it -- and the nodes were drawn where they are *stored*, nowhere near
+ * the turned shape on screen. Hands back the same object when there is no
+ * rotation, so an op's refusal can still be told by identity.
+ */
+export function bakeRotation(shape: PathShape): PathShape {
+  if (!shape.rotation) return shape
+  const deg = shape.rotation
+  const c = centreOf(shape)
+  const o = { x: 0, y: 0 }
+  const fill = shape.style.fill
+  return {
+    ...shape,
+    rotation: 0,
+    // A ramp is relative to the box, so it has to be turned as well.
+    style:
+      typeof fill === 'object' && fill?.kind === 'linear'
+        ? { ...shape.style, fill: { ...fill, angle: (((fill.angle + deg) % 360) + 360) % 360 } }
+        : shape.style,
+    nodes: shape.nodes.map((n) => ({
+      ...n,
+      p: rotatePoint(n.p, c, deg),
+      in: rotatePoint(n.in, o, deg),
+      out: rotatePoint(n.out, o, deg),
+    })),
+  }
+}
+
+/**
+ * Resize by moving one handle `dx`,`dy` *on the page*.
+ *
+ * A turned shape's box is in its own frame, so the drag is turned into that
+ * frame first. The box then grows about a new centre, which would swing the
+ * corner that should stay put; the last step puts it back.
+ */
+export function resizeBy(shape: Shape, handle: string, dx: number, dy: number, keepAspect = false): Shape {
+  if (shape.kind === 'foreign') return shape
+  const deg = shape.rotation
+  const d = rotatePoint({ x: dx, y: dy }, { x: 0, y: 0 }, -deg)
+  const box = bounds(shape)
+  const w = handle.includes('e') ? box.w + d.x : handle.includes('w') ? box.w - d.x : box.w
+  const h = handle.includes('s') ? box.h + d.y : handle.includes('n') ? box.h - d.y : box.h
+  // Dragged through itself, a box flips rather than inverting its dimensions.
+  let nw = Math.max(1, Math.abs(w))
+  let nh = Math.max(1, Math.abs(h))
+  if (shape.kind === 'text' && handle.length === 1 && 'ew'.includes(handle)) {
+    // Text has one size, so its side handles scale it rather than do nothing.
+    nh = box.w ? (box.h * nw) / box.w : box.h
+  } else if (keepAspect && handle.length === 2 && box.w && box.h) {
+    const k = Math.max(nw / box.w, nh / box.h)
+    nw = box.w * k
+    nh = box.h * k
+  }
+  // The edge opposite the handle is the one that holds still.
+  const x = handle.includes('w')
+    ? box.x + box.w - (w < 0 ? 0 : nw)
+    : box.x - (w < 0 ? nw : 0)
+  const y = handle.includes('n')
+    ? box.y + box.h - (h < 0 ? 0 : nh)
+    : box.y - (h < 0 ? nh : 0)
+  const next = resizeTo(shape, { x, y, w: nw, h: nh })
+  if (!deg) return next
+  const a = centreOf(shape)
+  const b = centreOf(next)
+  const move = { x: b.x - a.x, y: b.y - a.y }
+  const turned = rotatePoint(move, { x: 0, y: 0 }, deg)
+  return translate(next, turned.x - move.x, turned.y - move.y)
+}
+
 /** Resize a shape so its unrotated box becomes exactly `next`. */
 export function resizeTo(shape: Shape, next: Bounds): Shape {
   const b = bounds(shape)
@@ -289,6 +397,32 @@ function ellipseToPath(e: EllipseShape): PathShape {
     { p: { x: e.cx, y: e.cy - e.ry }, in: { x: -kx, y: 0 }, out: { x: kx, y: 0 }, smooth: true },
   ]
   return { id: shapeId('p'), kind: 'path', style: e.style, rotation: e.rotation, nodes, closed: true }
+}
+
+// ------------------------------------------------------------------ segments
+
+/** How far along segment `index` the point nearest `to` lies, 0 to 1. */
+export function nearestT(shape: PathShape, index: number, to: Point): number {
+  const a = shape.nodes[index]
+  const b = shape.nodes[(index + 1) % shape.nodes.length]
+  if (!a || !b) return 0.5
+  const off = (t: number) => {
+    const x = cubic(a.p.x, a.p.x + a.out.x, b.p.x + b.in.x, b.p.x, t) - to.x
+    const y = cubic(a.p.y, a.p.y + a.out.y, b.p.y + b.in.y, b.p.y, t) - to.y
+    return x * x + y * y
+  }
+  const STEPS = 40
+  let best = 0
+  for (let i = 1; i <= STEPS; i++) if (off(i / STEPS) < off(best)) best = i / STEPS
+  let lo = Math.max(0, best - 1 / STEPS)
+  let hi = Math.min(1, best + 1 / STEPS)
+  for (let i = 0; i < 24; i++) {
+    const m1 = lo + (hi - lo) / 3
+    const m2 = hi - (hi - lo) / 3
+    if (off(m1) < off(m2)) hi = m2
+    else lo = m1
+  }
+  return (lo + hi) / 2
 }
 
 // ------------------------------------------------------------------ snapping
