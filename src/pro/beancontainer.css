@@ -1,0 +1,31 @@
+/* A screen, not chrome: like Terminal, it keeps its own colours in both themes. */
+.bc {
+  position: relative;
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  background: #101010;
+  box-shadow:
+    inset var(--hairline) var(--hairline) 0 0 var(--panel-darken-3),
+    inset calc(-1 * var(--hairline)) calc(-1 * var(--hairline)) 0 0 var(--panel-lighten-max);
+}
+.bc-screen {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  margin: 4px 2px 4px 6px;
+  overflow: hidden;
+}
+.bc-notice {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  max-width: calc(100% - 32px);
+  padding: 12px 14px;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  background: var(--panel);
+  color: var(--panel-text);
+}

@@ -5,6 +5,8 @@
 declare global {
   /** ISO-8601 time the bundle was built; `define` in vite.config.ts. */
   const __BUILD_TIME__: string
+  /** Whether this build has BeanContainer; `WITH_BEANCONTAINER` in vite.config.ts. */
+  const __BEANCONTAINER__: boolean
 }
 
 export {}

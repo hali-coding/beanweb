@@ -20,7 +20,7 @@ export const needsDb = DB ? {} : { skip: 'TEST_DATABASE_URL is not set' }
  * it is configured -- an identity provider's registered redirect URI -- and
  * returns more env.
  */
-export async function startApp(env = {}, { withOrigin } = {}) {
+export async function startApp(env = {}, { withOrigin, recheckMs } = {}) {
   const schema = `t_${randomBytes(6).toString('hex')}`
   const admin = new pg.Client({ connectionString: DB })
   await admin.connect()
@@ -42,14 +42,18 @@ export async function startApp(env = {}, { withOrigin } = {}) {
   const pool = createPool(DB, { schema })
   await migrate(pool)
   const providers = createProviders(config, { pool })
-  server.on('request', createApp({ config, pool, providers }))
+  const app = createApp({ config, pool, providers, recheckMs })
+  server.on('request', app)
+  server.on('upgrade', app.upgrade)
 
   return {
     origin,
     config,
     pool,
+    app,
     client: () => new Client(origin),
     async close() {
+      app.close()
       await new Promise((r) => server.close(r))
       await pool.query(`DROP SCHEMA ${schema} CASCADE`)
       await pool.end()

@@ -54,6 +54,15 @@ jobs:
             exit 1
           fi
 
+      # And a Pro build told to leave the Linux shell out must have none of it.
+      - name: Pro build without BeanContainer
+        run: |
+          WITH_BEANCONTAINER=false npx vite build --mode pro --outDir dist-pro-noshell
+          if grep -rlE 'container/(attach|\$)|xterm' dist-pro-noshell; then
+            echo "::error::a build with WITH_BEANCONTAINER=false still holds BeanContainer"
+            exit 1
+          fi
+
       - name: Upload build output
         if: success()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # 7.0.2
@@ -129,7 +138,7 @@ jobs:
         run: npm test
 
   proapps:
-    name: Pro app deployer and sample CRM service
+    name: Pro app deployer, sample CRM service and BeanContainer broker
     runs-on: ubuntu-latest
     timeout-minutes: 10
 
@@ -158,6 +167,7 @@ jobs:
           cache-dependency-path: |
             prodeployer/package-lock.json
             proapps/crm/package-lock.json
+            proshell/package-lock.json
 
       - name: Deployer
         working-directory: prodeployer
@@ -175,3 +185,17 @@ jobs:
       # builds is a broken app even with every test green. Built, not pushed.
       - name: CRM image builds
         run: docker build -t beanweb-app-crm:pr proapps/crm
+
+      - name: BeanContainer broker
+        working-directory: proshell
+        run: |
+          npm ci --no-audit --no-fund
+          npm test
+
+      # All three, for the CRM image's reason. The users' image is built inside
+      # shellsd at run time, where nobody would see it fail.
+      - name: BeanContainer images build
+        run: |
+          docker build -t beanweb-proshell:pr proshell
+          docker build -t beanweb-shellsd:pr proshell/daemon
+          docker build -t beancontainer:pr proshell/image

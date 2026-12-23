@@ -21,6 +21,7 @@ proxies that path to it (`deploy/nginx/`); in development Vite's proxy does
 | `sessions` | The SHA-256 of each session token. The token itself only ever lives in the user's cookie. |
 | `user_state` | The client's records (`beanweb.fs.v1`, `beanweb.settings.v1` and so on), one versioned row each. |
 | `user_payloads` | Installed packages' files, as one opaque zip per package. |
+| `container_removals` | Deleted users whose container is still to be removed. The containers themselves are in `shellsd`, not here. |
 | `shared_drive`, `shared_nodes` | The shared drive: its revision counter, and a row per file and folder. Deleted rows stay without their content for a week or more, so open desktops hear about them. |
 | `local_accounts` | Names, scrypt password hashes and groups for the `local` sign-in module. |
 
@@ -49,9 +50,12 @@ wrong, naming each one.
 | `DEFAULT_APPS` | `*` | The apps everyone may use: `*` or a comma-separated list of app ids. |
 | `DEFAULT_ALLOW_INSTALL` / `_FACTORY_RESET` / `_SHUTDOWN` | `true` | What everyone may do before a group widens it. |
 | `DEFAULT_SHARED_DRIVE` | `write` | What everyone signed in may do with the shared drive: `none`, `read` or `write`. Never applies to an anonymous guest, who gets none. |
+| `DEFAULT_ALLOW_CONTAINER` | `false` | Whether everyone signed in gets a Linux shell. Never applies to an anonymous guest. |
 | `DEFAULT_STARTUP` | unset | App ids opened at boot for everyone, replacing each user's own list. |
 | `STATE_QUOTA_BYTES` / `PAYLOAD_QUOTA_BYTES` | 16 MiB / 64 MiB | Storage limits per user. |
 | `SHARED_QUOTA_BYTES` | 16 MiB | Storage limit for the whole shared drive. Every open desktop downloads all of it. |
+| `BEANCONTAINER` | `false` | Turns BeanContainer on. An image built with the build argument `WITH_BEANCONTAINER=false` has none, and refuses to start with this on. Needs the next one, and the `shells` compose profile. |
+| `CONTAINER_SECRET` / `CONTAINER_URL` | / `http://proshell:8096` | Signs requests to the broker (at least 32 characters), and where that is. Its own settings are in [proshell/README.md](../proshell/README.md). |
 | `APP_DEPLOY` | `false` | Lets admins deploy Pro app services from Coffee Shop ([docs/pro-apps.md](../docs/pro-apps.md)). Needs the next two, and the `apps` compose profile running the deployer. |
 | `CATALOGUE_DIR` | | The Coffee Shop catalogue folder, mounted read-only (`/catalogue` in compose). A deploy reads the service description from the `.pkg` here, never from the browser. |
 | `APP_IMAGE_PREFIXES` | | The only registries/repositories a service image may come from, e.g. `ghcr.io/acme/beanweb-app-`. |
@@ -134,6 +138,9 @@ A user's policy starts from the `DEFAULT_*` values, and each of their groups'
 policies can only add to it:
 - an app is allowed if the defaults or any of the user's groups allow it;
 - a switch is on if the defaults or any of the user's groups turn it on;
+- `allowContainer` is on if any of them turns it on, and off by default. It is
+  not part of `apps`: every app does not include a shell, and the switch adds
+  `beancontainer` to a list that lacks it;
 - `sharedDrive` is the most that any of them gives: `none`, `read` or `write`;
 - `startup` is the exception, because two different first screens cannot be
   combined: the group policy with the lowest `priority` that sets one wins.
@@ -174,6 +181,8 @@ Every route is under `/api/pro`. Any request that is not a GET must carry an
 | `GET` / `PUT` / `DELETE /payloads/:id` | A package's files. |
 | `GET /shared[?since=<revision>]` | The shared drive: `{ revision, complete, nodes, removed, access }`, or only what changed after a revision. `complete: true` means `nodes` is everything, which is also the answer to a revision too old to say what changed since. With `since` it does not count as the session being used, because desktops ask on a timer. |
 | `PUT /shared/file?path=`, `DELETE /shared/node?path=` | Require `If-Match`: for a file, the version it was based on (0 for a new one); for a deletion, the newest version seen in there. 409 with `{ conflict: { version, by, kind } }` if someone else got there first. |
+| `GET /container/attach?id&cols&rows` | The shell, as a WebSocket. Checks `Origin` itself, being a GET, and closes with 4001 once the session or the permission is gone. |
+| `GET /container`, `POST /container/{resize,stop,reset,erase}` | The user's own container. A reset loses everything but `~/storage`, and an erase, which a factory reset does, that too. |
 | `POST /shared/folder` `{path}`, `POST /shared/rename` `{path, name}` | 409 if the name is taken. |
 | `GET /apps` | `{ apps: [{ id, status, version, desiredVersion, previousVersion, detail? }] }`: every app service; `detail` (the last failure) for admins only. |
 | `GET` … `DELETE /apps/:id/<path>` | The gateway to an app's service: session, policy and Origin checked, cookies stripped, `X-BeanWeb-Identity` signed in. 403 if the policy leaves the app out, 503 if it is not running. |
@@ -181,7 +190,7 @@ Every route is under `/api/pro`. Any request that is not a GET must carry an
 | `GET /admin/users`, `PATCH /admin/users/:id` `{admin}`, `DELETE /admin/users/:id` | |
 | `GET /admin/groups`, `POST /admin/groups` `{name}`, `DELETE /admin/groups/:id` | |
 | `PUT` / `DELETE /admin/groups/:id/members/:userId` | An admin's membership. Memberships from the identity provider return at the user's next sign-in. |
-| `PUT /admin/groups/:id/policy` `{apps, allowInstall, allowFactoryReset, allowShutdown, sharedDrive, startup, priority}`, `DELETE …/policy` | |
+| `PUT /admin/groups/:id/policy` `{apps, allowInstall, allowFactoryReset, allowShutdown, allowContainer, sharedDrive, startup, priority}`, `DELETE …/policy` | |
 
 ## Writing a sign-in module
 
@@ -205,6 +214,11 @@ LDAP would be another module of that kind, and the login screen's form already
 serves it, so it would need no client change.
 
 ## Running it locally
+
+`npm run pro up` in the repository's root starts all of it in Docker, with
+BeanContainer, the Coffee Shop, the client and three accounts, and prints how to
+use it. `npm run pro down` deletes everything in it. To run this server by
+itself, or against an OIDC provider:
 
 ```bash
 # a database (no published port in compose; this one is for your machine only)

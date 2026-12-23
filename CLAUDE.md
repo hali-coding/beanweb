@@ -13,18 +13,19 @@ user — see **Pro edition** below.
 
 ```bash
 npm run dev        # Vite dev server with HMR
+npm run pro up     # all of Pro in Docker, accounts included; `pro down` deletes it
 npm run dev:pro    # the Pro edition (needs proserver/ on :8090)
 npm run build      # tsc -b && vite build  -> dist/
 npm run build:pro  # the Pro edition       -> dist-pro/
 npm run preview    # serve the production build
 npm run build:pkgs # pack pkgs/* into installable .pkg files
 npm run typecheck  # types only
-npm test           # vitest run  (973 tests)
+npm test           # vitest run  (986 tests)
 npm run test:watch # vitest, watch mode
 ```
 
 CI runs typecheck -> test -> build (both editions) on every PR, and the Pro
-server's, the deployer's and the CRM service's suites against a Postgres
+server's, the deployer's, the CRM service's and the BeanContainer broker's suites against a Postgres
 service container (`.github/workflows/pr.yml`); `proapps.yml` pushes the Pro
 app images on main,
 and `.github/workflows/packages.yml` builds `pkgs/` into an installable
@@ -120,6 +121,7 @@ src/
               the editions differ by), policy.ts (what the user may do),
               session.ts (Log Out's seam), edition.ts (the build flag),
               sharedDrive.ts (the organisation's drive: Pro's seam),
+              container.ts (BeanContainer, for the factory reset: Pro's seam),
               documents.ts (saving a file someone else may have changed),
               disk.ts (factory reset: the confirmation and the wipe),
               keystore.ts (sealed storage for the API key),
@@ -138,6 +140,7 @@ src/
               ThemeCurtain, useShortcuts
 tests/        vitest + jsdom; setup.ts resets the stores between tests
 proserver/    the Pro server (Node + Postgres): its own package, tests, Docker
+proshell/     BeanContainer: the broker, its Docker daemon and the users' image
 prodeployer/  runs Pro apps' services inside appsd (Docker-in-Docker)
 proapps/      Pro apps' service images; proapps/crm is the sample
 ```
@@ -1332,6 +1335,47 @@ own in the Pro database. `docs/pro-apps.md` is the contract for writing one;
   `coffeeshop-pro*` files (the second mocks `@/lib/edition` to be Pro),
   `proserver/test/apps.test.mjs`, `prodeployer/test/` (a fake appsd, and a real
   Postgres for the role isolation), `proapps/crm/test/`.
+
+## BeanContainer
+
+A Linux shell per Pro user: `src/pro/BeanContainer.tsx` (xterm.js) → a WebSocket
+to `proserver/containers.mjs` → `proshell/`, the broker → `shellsd`, a Docker
+daemon of its own → the user's container. `proshell/README.md` is the reference.
+
+- **`allowContainer` is a switch, never the app list.** `apps: '*'` must not hand
+  out a shell. The server adds `beancontainer` to a listed `apps` when the switch
+  is on, and `pro/main.tsx` registers the app only then, before `boot`.
+- **`WITH_BEANCONTAINER=false` builds without it**, server and client alike; it is
+  `true` unless set. The server's switch is `containers.mjs` not being in the
+  image (`HAS_CONTAINERS`), so nothing else may import that file statically. The
+  client's is the `__BEANCONTAINER__` define, read once in `pro/main.tsx`.
+- **An upgrade is a GET, so the Origin check on writes does not cover it.**
+  `upgrade()` in `app.mjs` repeats every check, and `containers.mjs` looks at the
+  session again every 30 seconds with `touch: false`. Only typing counts as use.
+- **`shellsd` is not `appsd`.** That one reaches the database and runs approved
+  images. This one runs what users type, so it shares no network with either.
+- **The container's own filesystem is the user's disk.** Nothing may remove a
+  container but a reset, an erase (factory reset) or a deleted user, and `--overlay2=none` is what makes
+  gVisor write to it at all rather than to memory.
+- **`~/storage` is a volume, and only `erase` removes it.** `reset` must not. The
+  mount is at `/storage` because the home folder's name is not known until
+  `bean-init` has made the account; everything else goes by uid 1000, never by
+  name.
+- **The loop device needs direct I/O** (`daemon/start.sh`). Without it a write
+  larger than the memory limit gets the container killed, under runc as well.
+- **`daemon.json` holds Docker to `overlay2`.** The size limit per container
+  needs it, on XFS with project quotas; Docker 29's default store has none.
+- **Closing a connection does not end a Docker exec**, so its tmux client would
+  stay and hold the shell to its size. `bean-detach` is what removes it.
+- **A paused WebSocket cannot be closed**: it never reads the other side's reply.
+  Resume it first.
+- **tmux keeps the history, not xterm**, because it redraws rather than scrolls.
+  The wheel sends keys of our own that `image/tmux.conf` binds, and
+  `assume-paste-time 0` keeps a fast wheel from being taken for a paste.
+  `mouse on` would do it too, and take text selection from the browser.
+- **The users' image is built without BuildKit** (Docker's API has none), so no
+  `COPY --chmod` in `proshell/image/Dockerfile`.
+- jsdom sees none of the above. Drive a browser against a real `shellsd`.
 
 ## Preferences
 

@@ -295,6 +295,52 @@ already exists. App roles are cluster-wide and are not in the dump. Restoring
 into the same database cluster finds them already there. Restoring into a new
 cluster: start the deployer first, so it creates them.
 
+### BeanContainer (the `shells` profile)
+
+A Linux shell for the users a policy allows one
+([docs/pro.md](../docs/pro.md#beancontainer),
+[proshell/README.md](../proshell/README.md)). **Off** until it is turned on per
+environment, and nothing on the host changes when it is: nginx's `proxy.conf`
+already passes WebSockets.
+
+It adds two containers to the environment's compose project: `shellsd`, a Docker
+daemon for users' containers, and `proshell`, the broker that drives it. They
+are apart from Pro apps' `appsd`, which can reach the database.
+
+**The caveat, plainly.** `shellsd` is privileged, like `appsd`, but runs what
+users type rather than images someone approved. On a host shared with other
+sites, that is the decision to make before turning it on. What stands in the
+way of an escape is gVisor, which gives each container a kernel of its own, and
+no container is given a mount, a device or an administrative capability.
+
+**Not yet tried on a host like sysweb1.** It needs the kernel's `xfs` module,
+and it was tested where `kernel.apparmor_restrict_unprivileged_userns` is 0.
+sysweb1 has 1, the setting that stops rootless appsd. The broker runs a
+container the way users' are run before it calls itself ready, so a host where
+that does not work fails the deploy rather than the users.
+
+Turning it on: set the variable `PRO_SHELLS_ENABLED=true` on that **GitHub
+environment** and run its Pro server deploy. The workflow adds `shells` to
+`COMPOSE_PROFILES`, sets `BEANCONTAINER=on`, generates `CONTAINER_SECRET` once,
+and fails unless the broker comes up ready. Check first that the host has the
+memory (`SHELLSD_MEMORY`, 5 GB) and disk (`SHELLS_DISK`, 50 GB) to spare, and
+set lower ones in `.env` if not. Then turn on `allowContainer` for a group.
+
+Names this adds on sysweb1: the containers `beanweb-pro-test-shellsd-1` and
+`beanweb-pro-test-proshell-1`, and the volumes `beanweb-pro-test_shellsd-disk`
+and `_shellsd-certs`. Nothing on the host's ports. **`shellsd-disk` is not
+rebuildable and not backed up**: it is everything users have in there.
+
+**Turning it off:** `docker compose -p beanweb-pro-test stop shellsd proshell`,
+then in `.env` set `BEANCONTAINER=off` and take `shells` out of
+`COMPOSE_PROFILES`, and unset the variable. The files stay in the volume.
+
+**Leaving it out of the build:** set the variable `WITH_BEANCONTAINER=false` on
+the GitHub environment. The web and the server deploys then both build without
+it ([docs/pro.md](../docs/pro.md#beancontainer)), and the server deploy refuses
+to run with `PRO_SHELLS_ENABLED=true` beside it. Turn it off as above first, if
+it was on.
+
 ### Pro apps (the `apps` profile)
 
 Admins deploy the service half of a Pro app from Coffee Shop

@@ -1,6 +1,7 @@
 import { HttpError, cookie, parseCookies, readBody, readJson, redirect, sendJson, sign, unsign } from './http.mjs'
 import { isAdmin, resolvePolicy } from './policy.mjs'
 import { chooseProvider } from './auth/index.mjs'
+import { HAS_CONTAINERS } from './config.mjs'
 import * as store from './store.mjs'
 import { newGatewaySecret, readCatalogueManifest, signIdentity, slugFor, specFromManifest } from './apps.mjs'
 import { forward } from './gateway.mjs'
@@ -36,12 +37,15 @@ const FLOW_SECONDS = 600
 const STATE_KEY = /^beanweb\.[a-z0-9.-]{1,64}$/
 const PACKAGE_ID = /^[A-Za-z0-9._-]{1,128}$/
 const APP_ID = /^[A-Za-z0-9._-]{1,128}$/
+// Not in every build: see HAS_CONTAINERS.
+const createContainers = HAS_CONTAINERS ? (await import('./containers.mjs')).createContainers : null
+
 const GROUP_NAME = /^[^\s,][^,]{0,99}$/
 /** One record or payload per request; the quotas bound the total. */
 const MAX_VALUE_BYTES = 8 * 1024 * 1024
 const MAX_PAYLOAD_BYTES = 12 * 1024 * 1024
 
-export function createApp({ config, pool, providers }) {
+export function createApp({ config, pool, providers, recheckMs }) {
   const secure = config.secureCookies
 
   const sessionCookie = (token, maxAge) =>
@@ -49,6 +53,8 @@ export function createApp({ config, pool, providers }) {
   const flowCookie = (value, maxAge) => cookie(FLOW_COOKIE, value, { path: `${BASE}/auth`, maxAge, secure })
 
   /* --- who is asking ------------------------------------------------------ */
+
+  const containers = config.containers.enabled ? createContainers({ config, context, recheckMs }) : null
 
   /** The signed-in user, their groups and their policy -- or null. */
   async function context(req, { touch = true } = {}) {
@@ -68,6 +74,7 @@ export function createApp({ config, pool, providers }) {
       persist: provider.persist !== false,
       // `auto` is a sign-in nobody had to say who they were for: a guest.
       shared: provider.kind !== 'auto',
+      containers: !!containers && provider.kind !== 'auto' && provider.persist !== false,
     })
     return { token, user, groups, admin, policy }
   }
@@ -330,6 +337,59 @@ export function createApp({ config, pool, providers }) {
     sendShared(res, await store.removeShared(pool, { path, seen: ifMatch(req, 15), user: ctx.user }))
   })
 
+  /* --- BeanContainer -------------------------------------------------------- */
+
+  const contained = async (req) => {
+    const ctx = await required(req)
+    if (!ctx.policy.allowContainer) throw new HttpError(403, 'Your account may not use BeanContainer.')
+    return ctx
+  }
+
+  route('GET', /^\/container$/, async (req, res) => {
+    const ctx = await contained(req)
+    sendJson(res, 200, await containers.status(ctx.user))
+  })
+
+  route('POST', /^\/container\/resize$/, async (req, res) => {
+    const ctx = await contained(req)
+    const { id, cols, rows } = await readJson(req)
+    sendJson(res, 200, await containers.resize(ctx.user, { id, cols, rows }))
+  })
+
+  route('POST', /^\/container\/(stop|reset|erase)$/, async (req, res, [what]) => {
+    const ctx = await contained(req)
+    await containers[what](ctx.user)
+    console.log(`[proserver] container ${what}: ${ctx.user.username}`)
+    sendJson(res, 200, { ok: true })
+  })
+
+  /** The one WebSocket. Everything a route's dispatch checks is checked here again. */
+  async function upgrade(req, socket, head) {
+    socket.on('error', () => socket.destroy())
+    const refuse = (status) => socket.end(`HTTP/1.1 ${status}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n`)
+    try {
+      const url = new URL(req.url, 'http://x')
+      if (!containers || url.pathname !== `${BASE}/container/attach`) return refuse('404 Not Found')
+      if (req.headers.origin !== config.publicOrigin) return refuse('403 Forbidden')
+      // Not a sign of life: a window left open reconnects by itself.
+      const ctx = await context(req, { touch: false })
+      if (!ctx?.policy.allowContainer) return containers.refuse(req, socket, head, ctx)
+      containers.attach(req, socket, head, ctx, url.searchParams)
+    } catch (err) {
+      console.error('[proserver] container attach:', err)
+      refuse('500 Internal Server Error')
+    }
+  }
+
+  /** Throw away the containers of users who have been deleted. */
+  async function removeContainers() {
+    if (!containers) return
+    for (const user of await store.containerRemovals(pool)) {
+      await containers.erase(user)
+      await store.containerRemoved(pool, user)
+    }
+  }
+
   /* --- Pro apps: the gateway and the organisation's services --------------- */
 
   const appId = (id) => {
@@ -485,6 +545,8 @@ export function createApp({ config, pool, providers }) {
     if (String(ctx.user.id) === id) throw new HttpError(400, 'you cannot delete yourself')
     found(await store.deleteUser(pool, numericId(id)))
     sendJson(res, 200, { ok: true })
+    // Now if it can be; server.mjs asks again for as long as it cannot.
+    void removeContainers().catch((err) => console.error('[proserver] container removal:', err.message))
   })
 
   route('GET', /^\/admin\/groups$/, async (req, res) => {
@@ -533,7 +595,7 @@ export function createApp({ config, pool, providers }) {
 
   /* --- dispatch ------------------------------------------------------------ */
 
-  return async function handle(req, res) {
+  async function handle(req, res) {
     const url = new URL(req.url, 'http://x')
     if (!url.pathname.startsWith(`${BASE}/`)) {
       sendJson(res, 404, { error: 'not found' })
@@ -567,6 +629,8 @@ export function createApp({ config, pool, providers }) {
       }
     }
   }
+
+  return Object.assign(handle, { upgrade, removeContainers, close: () => containers?.close() })
 }
 
 /** A failed sign-in goes back to the login screen with a sentence to show. */
@@ -605,6 +669,7 @@ function parsePolicy(body) {
     allowInstall: flag(body.allowInstall, 'allowInstall'),
     allowFactoryReset: flag(body.allowFactoryReset, 'allowFactoryReset'),
     allowShutdown: flag(body.allowShutdown, 'allowShutdown'),
+    allowContainer: flag(body.allowContainer, 'allowContainer'),
     startup: ids(body.startup, 'startup'),
     priority,
     sharedDrive,

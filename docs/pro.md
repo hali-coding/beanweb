@@ -27,6 +27,8 @@ how BeanWeb's own hosted instances are deployed.
   shut it down, and what opens when they sign in.
 - **A guest desktop** for a shared screen, such as a reception PC or a
   meeting room. It needs no account and keeps nothing by default.
+- **A Linux shell for those who need one**, each in a container of their own on
+  the server. Off until you turn it on. See [BeanContainer](#beancontainer).
 - **A place for internal apps.** A `.pkg` dropped into the Coffee Shop
   catalogue appears in everyone's *Browse* tab, sandboxed like any other
   package.
@@ -56,6 +58,18 @@ behind the same hostname. The proxy needs three locations:
 - `/api/pro/` is proxied to the server's loopback port with
   `client_max_body_size 16m`. A package upload is up to 12 MiB, and nginx's
   default 1 MiB limit makes every install fail.
+  For [BeanContainer](#beancontainer) it must also pass WebSockets, or the
+  window says *Connecting…* and never does:
+
+  ```nginx
+  proxy_http_version 1.1;
+  proxy_set_header Upgrade $http_upgrade;
+  proxy_set_header Connection $connection_upgrade;
+  proxy_read_timeout 60s;   # anything above 25 s
+  ```
+
+  with this beside the `server` block:
+  `map $http_upgrade $connection_upgrade { default upgrade; '' close; }`.
 - `/api/coffeeshop` is proxied to the catalogue, if you run one.
 
 `deploy/nginx/beanweb-pro.halicode.com` is BeanWeb's own hosted site and
@@ -203,15 +217,17 @@ await api('/admin/groups/<visitors id>/policy', 'PUT', { apps: [], startup: ['st
 | `allowInstall` | May install and remove packages | On if any group turns it on |
 | `allowFactoryReset` | May wipe their own desktop | On if any group turns it on |
 | `allowShutdown` | *Restart* and *Shut Down* appear in the Be menu | On if any group turns it on |
+| `allowContainer` | Has a Linux shell, BeanContainer | On if any group turns it on |
 | `sharedDrive` | `none`, `read` or `write` | The most that any group gives |
 | `startup` | App ids opened at sign-in, replacing the person's own *Launch at Startup* list | Not combinable: the group with the lowest `priority` that sets one wins |
 | `priority` | 0–10000, default 100 | Only used to choose `startup` |
 
-Three things catch people out:
+Four things catch people out:
 
 - **Leaving out `apps` means every app.** A group policy without an `apps`
   field is stored as `null`, which is "everything". To change only a switch,
   send `apps: []`.
+- **Every app does not include BeanContainer.** Only `allowContainer` does.
 - **An app list hides packages too.** An installed package registers under
   its own id (`com.example.timesheets`). Under a policy that lists apps, it
   installs but never appears unless that id is on the list. Give a group that
@@ -263,6 +279,57 @@ Some limits to know about:
 - **Text only**, like the rest of the desktop: documents, drawings, programs.
   A file may be up to 2 MiB, and the drive up to `SHARED_QUOTA_BYTES` (16 MiB).
   Each open desktop holds a copy of all of it, so raise that with care.
+
+## BeanContainer
+
+A window with a Linux shell in it, for people who would otherwise ask for a
+virtual machine. Each person has one container running Ubuntu 26.04, with
+`sudo`, `ssh`, `git`, `vim`, Python and the usual network tools, reached from whichever browser they sign in from. Closing the window or
+logging out leaves it as it is, and opening it again returns to the same shell.
+
+**Turning it on.** Set `BEANCONTAINER=on` and a `CONTAINER_SECRET` in `.env`,
+start the server with the `shells` profile
+(`docker compose --profile shells up -d --build`), then give it to a group:
+
+```js
+await api('/admin/groups/<id>/policy', 'PUT', { apps: null, allowContainer: true, /* and the rest */ })
+```
+
+Admins have it as soon as it is on. A guest never does. The first start takes a
+few minutes, while the server builds the image.
+
+**What is kept.** The account in the container has the person's BeanWeb name.
+Their files and installed software stay until they choose *Container → Reset…*,
+which also gives them the newest image. **What they put in `~/storage` survives
+that too**, and goes only with a factory reset of their desktop or when the user
+is deleted. The shared drive is not reachable from the container. After two hours with no window open the container is stopped:
+the files stay, running programs do not. **None of it is in the nightly
+backup**, so work that matters belongs in a repository or on another machine.
+
+**Before you give it to anyone:**
+
+- They can run any program, and reach the internet from your server's address.
+  They cannot reach the database, each other, or your private network.
+- Each has 1 GB of memory, one CPU, 5 GB of disk and 5 GB of storage, and four can run at once.
+  [proshell/README.md](../proshell/README.md) has the settings.
+- It runs in a privileged container with gVisor inside it. That is a strong
+  boundary and not a perfect one, so give it to people you would trust with an
+  account on the machine.
+
+**Leaving it out altogether.** It does nothing until you turn it on. If a server
+must not be able to offer a shell at all, build without it:
+
+```bash
+echo WITH_BEANCONTAINER=false >> proserver/.env    # the server's image; then `up -d --build`
+WITH_BEANCONTAINER=false npm run build:pro         # the web client
+docker build -f docker/Dockerfile --build-arg EDITION=pro --build-arg WITH_BEANCONTAINER=false .
+```
+
+It is `true` unless set. The server's is the one that counts: its code for
+reaching containers is then not in the image, and `BEANCONTAINER=on` makes it
+refuse to start. The client's removes the app and its terminal from the page.
+
+It is not usable in the all-in-one `halicode/beanweb-pro` image, which has no Docker.
 
 ## Choosing how people sign in
 

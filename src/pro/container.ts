@@ -1,0 +1,46 @@
+/**
+ * BeanContainer's client: its few requests, and the address of its socket.
+ * The other end is `proserver/containers.mjs`.
+ */
+import { BASE_URL } from './api'
+
+/** How a socket said it ended. Below 4000 the connection was simply lost. */
+export const CLOSE = { ended: 4000, notAllowed: 4001, refused: 4002, retry: 4003 } as const
+
+async function post(path: string, body: unknown = {}): Promise<void> {
+  let res: Response
+  try {
+    res = await fetch(`${BASE_URL}/container/${path}`, {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { 'X-BeanWeb': '1', 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    })
+  } catch {
+    throw new Error('The BeanWeb server could not be reached.')
+  }
+  if (res.ok) return
+  const answer = (await res.json().catch(() => null)) as { error?: unknown } | null
+  throw new Error(typeof answer?.error === 'string' ? answer.error : `The BeanWeb server said ${res.status}.`)
+}
+
+export const containerApi = {
+  stop: () => post('stop'),
+  reset: () => post('reset'),
+  /** A reset, and the storage a reset keeps. */
+  erase: () => post('erase'),
+  resize: (id: string, cols: number, rows: number) => post('resize', { id, cols, rows }),
+}
+
+export function attachUrl(id: string, cols: number, rows: number, from: Location = window.location): string {
+  const url = new URL(`${BASE_URL}/container/attach`, from.href)
+  url.protocol = from.protocol === 'https:' ? 'wss:' : 'ws:'
+  url.search = new URLSearchParams({ id, cols: String(cols), rows: String(rows) }).toString()
+  return url.href
+}
+
+/** `crypto.randomUUID` is missing on plain http, where an office may well run this. */
+export function windowId(): string {
+  const hex = [...crypto.getRandomValues(new Uint8Array(16))].map((b) => b.toString(16).padStart(2, '0')).join('')
+  return hex.replace(/^(.{8})(.{4})(.{4})(.{4})/, '$1-$2-$3-$4-')
+}

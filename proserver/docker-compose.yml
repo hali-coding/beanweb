@@ -10,6 +10,10 @@
 # that holds every app container, and the deployer that drives it. Without
 # the profile this file runs exactly the server and its database. The host's
 # own Docker socket is never mounted anywhere -- deploy/README.md says why.
+#
+# BeanContainer, a Linux shell for each user the policy allows one, is behind
+# the `shells` profile: shellsd is a second daemon, for users' containers, and
+# proshell is the only thing that can drive it (proshell/README.md).
 services:
   db:
     image: postgres:17
@@ -38,7 +42,11 @@ services:
     # a database on the internet.
 
   proserver:
-    build: .
+    build:
+      context: .
+      args:
+        # false builds it without BeanContainer, whatever is set at run time.
+        WITH_BEANCONTAINER: ${WITH_BEANCONTAINER:-true}
     depends_on:
       db:
         condition: service_healthy
@@ -55,7 +63,7 @@ services:
       # service description from the .pkg here, never from the browser.
       - ${PKG_HOST_DIR:-./catalogue-empty}:/catalogue:ro
     restart: unless-stopped
-    networks: [default, apps]
+    networks: [default, apps, shells-api]
 
   # Every Pro app's container runs inside this daemon, never on the host's
   # Docker: its images, containers and networks live in its own volume, a
@@ -128,7 +136,67 @@ services:
     restart: unless-stopped
     networks: [default, control]
 
+  # Where users' own containers run. Apart from appsd on purpose: that one can
+  # reach the database and is only ever given images someone approved, and this
+  # one runs whatever a user types. It shares no network with the server or the
+  # database, and its firewall lets a container reach the public internet only.
+  #
+  # Privileged, as any dind is. gVisor stands between a container and this
+  # host's kernel; deploy/README.md says what that does and does not cover.
+  shellsd:
+    profiles: [shells]
+    build: ${PROSHELL_BUILD:-../proshell}/daemon
+    privileged: true
+    hostname: shellsd
+    environment:
+      DOCKER_TLS_CERTDIR: /certs
+      SHELLS_DISK: ${SHELLS_DISK:-50g}
+      SHELLS_BLOCK: ${SHELLS_BLOCK:-}
+    volumes:
+      - shellsd-certs:/certs
+      # NOT rebuildable: every user's container, storage and packages.
+      - shellsd-disk:/disk
+    mem_limit: ${SHELLSD_MEMORY:-5g}
+    cpus: ${SHELLSD_CPUS:-2}
+    pids_limit: 8192
+    # Time to stop the containers and unmount the disk cleanly.
+    stop_grace_period: 60s
+    restart: unless-stopped
+    networks: [shells, shells-control]
+
+  proshell:
+    profiles: [shells]
+    build: ${PROSHELL_BUILD:-../proshell}
+    depends_on: [shellsd]
+    environment:
+      DOCKER_HOST: tcp://shellsd:2376
+      DOCKER_CERT_PATH: /certs/client
+      CONTAINER_SECRET: ${CONTAINER_SECRET:-}
+      CONTAINER_MEMORY: ${CONTAINER_MEMORY:-1g}
+      CONTAINER_CPUS: ${CONTAINER_CPUS:-1}
+      CONTAINER_DISK: ${CONTAINER_DISK:-5g}
+      CONTAINER_STORAGE: ${CONTAINER_STORAGE:-5g}
+      CONTAINER_IDLE_MINUTES: ${CONTAINER_IDLE_MINUTES:-120}
+      CONTAINER_MAX_RUNNING: ${CONTAINER_MAX_RUNNING:-4}
+    volumes:
+      - type: volume
+        source: shellsd-certs
+        target: /certs/client
+        read_only: true
+        volume:
+          subpath: client
+    restart: unless-stopped
+    networks: [shells-api, shells-control]
+
 networks:
+  # shellsd's way out, and nobody else's.
+  shells: {}
+  # proserver -> proshell.
+  shells-api:
+    internal: true
+  # The Docker API of shellsd: proshell only.
+  shells-control:
+    internal: true
   # proserver -> app containers (published on appsd), app containers -> db.
   apps: {}
   # The Docker API: deployer and appsd only, and nothing routes out of it.
@@ -142,3 +210,6 @@ volumes:
   appsd-certs:
   # Not rebuildable: the snapshot taken before every app migration.
   appsd-backups:
+  shellsd-certs:
+  # Not rebuildable: users' containers. Not in the nightly database dump.
+  shellsd-disk:

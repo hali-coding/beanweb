@@ -82,6 +82,7 @@ export function parseSession(body: unknown): Session | null {
       startup: Array.isArray(p.startup) ? strings(p.startup) : null,
       persist: p.persist !== false,
       sharedDrive: p.sharedDrive === 'write' || p.sharedDrive === 'read' ? p.sharedDrive : 'none',
+      allowContainer: p.allowContainer === true,
     },
   }
 }

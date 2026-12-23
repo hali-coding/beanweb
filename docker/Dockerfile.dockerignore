@@ -5,6 +5,7 @@ dist
 dist-pro
 pkgs/dist
 prodeployer
+proshell
 proapps
 surf
 deploy

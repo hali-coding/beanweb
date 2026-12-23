@@ -12,7 +12,14 @@
  * `AUTH_OKTA_*` and `AUTH_KIOSK_*`. README.md has the full reference.
  */
 
+import { existsSync } from 'node:fs'
 import { SHARED_ACCESS } from './shared.mjs'
+
+/**
+ * Whether this build has BeanContainer. An image built with
+ * `WITH_BEANCONTAINER=false` lacks the file, so no setting can bring it back.
+ */
+export const HAS_CONTAINERS = existsSync(new URL('./containers.mjs', import.meta.url))
 
 const list = (v) =>
   (v ?? '')
@@ -212,12 +219,21 @@ export function loadConfig(env = process.env) {
       startup: env.DEFAULT_STARTUP === undefined ? null : list(env.DEFAULT_STARTUP),
       /** The shared drive. Never reaches an anonymous guest, whatever it says. */
       sharedDrive: read('DEFAULT_SHARED_DRIVE', (v) => access(v, 'write')),
+      /** A Linux shell. Never reaches an anonymous guest either. */
+      allowContainer: read('DEFAULT_ALLOW_CONTAINER', (v) => bool(v, false)),
     },
     quota: {
       stateBytes: read('STATE_QUOTA_BYTES', (v) => int(v, 16 * 1024 * 1024)),
       payloadBytes: read('PAYLOAD_QUOTA_BYTES', (v) => int(v, 64 * 1024 * 1024)),
       /** The whole shared drive, for everyone together. Every desktop holds a copy while it is open. */
       sharedBytes: read('SHARED_QUOTA_BYTES', (v) => int(v, 16 * 1024 * 1024)),
+    },
+    /** BeanContainer (proshell/README.md). Nobody has one until this is on. */
+    containers: {
+      enabled: read('BEANCONTAINER', (v) => bool(v, false)),
+      /** The broker, and the secret requests to it are signed with. */
+      url: env.CONTAINER_URL || 'http://proshell:8096',
+      secret: env.CONTAINER_SECRET ?? '',
     },
     /** Pro apps (docs/pro-apps.md). Everything here is off until configured. */
     apps: {
@@ -236,6 +252,11 @@ export function loadConfig(env = process.env) {
     },
   }
 
+  if (config.containers.enabled && !HAS_CONTAINERS) {
+    problems.push('BEANCONTAINER: this server was built without it (WITH_BEANCONTAINER=false)')
+  } else if (config.containers.enabled && config.containers.secret.length < 32) {
+    problems.push('CONTAINER_SECRET: required when BEANCONTAINER is on, at least 32 characters')
+  }
   if (config.apps.deploy) {
     if (!config.apps.catalogueDir) problems.push('CATALOGUE_DIR: required when APP_DEPLOY is on')
     if (!config.apps.imagePrefixes.length) {

@@ -56,7 +56,7 @@ export function Shutdown() {
     if (phase !== 'down' || mode === 'shutdown') return
     let cancelled = false
     const timer = setTimeout(async () => {
-      if (mode === 'reset') await factoryReset()
+      const left = mode === 'reset' ? await factoryReset() : null
       if (mode === 'logout') {
         const reason = (e: unknown) => (e instanceof Error ? e.message : String(e))
         try {
@@ -91,7 +91,10 @@ export function Shutdown() {
           return
         }
       }
-      if (!cancelled) onReboot()
+      if (cancelled) return
+      onReboot()
+      // After the boot, which clears whatever alerts there were.
+      if (left) void useDesktop.getState().showAlert('stop', 'Factory Reset', left)
     }, STEP_MS)
     return () => {
       cancelled = true

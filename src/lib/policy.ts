@@ -42,6 +42,8 @@ export interface Policy {
   persist: boolean
   /** The organisation's shared drive. The desktop edition has none. */
   sharedDrive: 'none' | 'read' | 'write'
+  /** A Linux container on the server (BeanContainer). The desktop edition has none. */
+  allowContainer: boolean
 }
 
 export const OPEN_POLICY: Policy = {
@@ -54,6 +56,7 @@ export const OPEN_POLICY: Policy = {
   startup: null,
   persist: true,
   sharedDrive: 'none',
+  allowContainer: false,
 }
 
 let current: Policy = OPEN_POLICY

@@ -48,7 +48,7 @@ jobs:
   deploy:
     name: 🔑 Test, build and deploy the Pro server
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 25
     environment: ${{ inputs.environment_name }}
 
     services:
@@ -106,6 +106,12 @@ jobs:
           npm ci --no-audit --no-fund
           npm test
 
+      - name: 🧪 Test the BeanContainer broker
+        working-directory: proshell
+        run: |
+          npm ci --no-audit --no-fund
+          npm test
+
       - name: 🔐 Configure SSH
         env:
           SERVER_KEY: ${{ secrets.SERVER_KEY }}
@@ -144,6 +150,7 @@ jobs:
             --exclude 'test' \
             --exclude 'dev' \
             --exclude 'prodeployer' \
+            --exclude 'proshell' \
             -e "ssh -i ~/.ssh/deploy_key" \
             proserver/ "${REMOTE_USER}@${SERVER_IP}:${DEPLOY_PATH}"
           # Into this environment's own folder, never a sibling shared with
@@ -153,6 +160,11 @@ jobs:
             --exclude 'test' \
             -e "ssh -i ~/.ssh/deploy_key" \
             prodeployer/ "${REMOTE_USER}@${SERVER_IP}:${DEPLOY_PATH}prodeployer/"
+          rsync -avz --delete \
+            --exclude 'node_modules' \
+            --exclude 'test' \
+            -e "ssh -i ~/.ssh/deploy_key" \
+            proshell/ "${REMOTE_USER}@${SERVER_IP}:${DEPLOY_PATH}proshell/"
 
       # Pro apps (deploy/README.md, "Pro apps"): on when this GitHub
       # environment's variable PRO_APPS_ENABLED is 'true'. The step writes the
@@ -187,7 +199,12 @@ jobs:
               ' .env > .env.tmp
               cat .env.tmp > .env && rm -f .env.tmp
             }
-            set_key COMPOSE_PROFILES apps
+            # Another feature's profile stays: each step only adds its own.
+            add_profile() {
+              now="$(sed -n 's/^COMPOSE_PROFILES=//p' .env | tail -1)"
+              case ",$now," in *",$1,"*) ;; *) set_key COMPOSE_PROFILES "${now:+$now,}$1" ;; esac
+            }
+            add_profile apps
             set_key APP_DEPLOY on
             set_key CATALOGUE_DIR /catalogue
             set_key PKG_HOST_DIR "$2"
@@ -199,15 +216,61 @@ jobs:
             echo "Pro apps on: catalogue $2, images $3*"
           EOF
 
+      # Before anything is changed: the two variables say opposite things.
+      - name: 🐚 BeanContainer is not both on and left out
+        if: vars.PRO_SHELLS_ENABLED == 'true' && vars.WITH_BEANCONTAINER == 'false'
+        run: |
+          echo "::error::PRO_SHELLS_ENABLED turns BeanContainer on, and WITH_BEANCONTAINER=false builds without it. Unset one."
+          exit 1
+
+      # BeanContainer (deploy/README.md): on when this environment's variable
+      # PRO_SHELLS_ENABLED is 'true', and the same bargain as Pro apps above --
+      # unset, nothing here runs, and turning it *off* is by hand.
+      - name: 🐚 Configure BeanContainer
+        if: vars.PRO_SHELLS_ENABLED == 'true'
+        env:
+          SERVER_IP: ${{ secrets.SERVER_IP }}
+          REMOTE_USER: ${{ inputs.remote_user }}
+          DEPLOY_PATH: ${{ inputs.deploy_path }}
+        run: |
+          ssh -i ~/.ssh/deploy_key "${REMOTE_USER}@${SERVER_IP}" bash -s -- "${DEPLOY_PATH}" <<'EOF'
+            set -euo pipefail
+            cd "$1"
+            # Replace KEY=... in place, or append it. awk, not sed: the values
+            # hold slashes. `cat >` keeps the file's owner and 0600 mode.
+            set_key() {
+              awk -v k="$1" -v v="$2" '
+                index($0, k "=") == 1 { if (!done) print k "=" v; done = 1; next }
+                { print }
+                END { if (!done) print k "=" v }
+              ' .env > .env.tmp
+              cat .env.tmp > .env && rm -f .env.tmp
+            }
+            # Another feature's profile stays: each step only adds its own.
+            add_profile() {
+              now="$(sed -n 's/^COMPOSE_PROFILES=//p' .env | tail -1)"
+              case ",$now," in *",$1,"*) ;; *) set_key COMPOSE_PROFILES "${now:+$now,}$1" ;; esac
+            }
+            add_profile shells
+            set_key BEANCONTAINER on
+            if ! grep -q '^CONTAINER_SECRET=.\{32,\}' .env; then
+              set_key CONTAINER_SECRET "$(openssl rand -base64 48 | tr -d '\n')"
+              echo "generated CONTAINER_SECRET"
+            fi
+            echo "BeanContainer on"
+          EOF
+
       - name: 🔨 Rebuild and restart
         env:
           SERVER_IP: ${{ secrets.SERVER_IP }}
           REMOTE_USER: ${{ inputs.remote_user }}
           DEPLOY_PATH: ${{ inputs.deploy_path }}
           PROJECT: ${{ inputs.compose_project }}
+          # Unset, the server's own .env decides.
+          WITH_BEANCONTAINER: ${{ vars.WITH_BEANCONTAINER }}
         run: |
           ssh -i ~/.ssh/deploy_key "${REMOTE_USER}@${SERVER_IP}" \
-            "cd '${DEPLOY_PATH}' && COMPOSE_PROJECT_NAME='${PROJECT}' DEPLOYER_BUILD=./prodeployer docker compose up -d --build --remove-orphans"
+            "cd '${DEPLOY_PATH}' && ${WITH_BEANCONTAINER:+WITH_BEANCONTAINER='${WITH_BEANCONTAINER}'} COMPOSE_PROJECT_NAME='${PROJECT}' DEPLOYER_BUILD=./prodeployer PROSHELL_BUILD=./proshell docker compose up -d --build --remove-orphans"
 
       - name: 🩺 Verify the server is healthy
         env:
@@ -260,5 +323,30 @@ jobs:
             done
             echo "the deployer did not start listening in time" >&2
             docker compose logs --tail=50 appsd deployer >&2
+            exit 1
+          EOF
+
+      - name: 🩺 Verify the BeanContainer broker is ready
+        if: vars.PRO_SHELLS_ENABLED == 'true'
+        env:
+          SERVER_IP: ${{ secrets.SERVER_IP }}
+          REMOTE_USER: ${{ inputs.remote_user }}
+          DEPLOY_PATH: ${{ inputs.deploy_path }}
+          PROJECT: ${{ inputs.compose_project }}
+        run: |
+          ssh -i ~/.ssh/deploy_key "${REMOTE_USER}@${SERVER_IP}" bash -s -- "${DEPLOY_PATH}" "${PROJECT}" <<'EOF'
+            set -e
+            cd "$1"
+            export COMPOSE_PROJECT_NAME="$2"
+            # The first run builds the users' image, which takes a few minutes.
+            for _ in $(seq 1 60); do
+              if docker compose logs proshell 2>/dev/null | grep -q 'ready, image'; then
+                echo "broker ready"
+                exit 0
+              fi
+              sleep 5
+            done
+            echo "the BeanContainer broker did not become ready in time" >&2
+            docker compose logs --tail=50 shellsd proshell >&2
             exit 1
           EOF
