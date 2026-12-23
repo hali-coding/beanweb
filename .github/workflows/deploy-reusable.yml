@@ -65,6 +65,8 @@ jobs:
       - name: 🔨 Build
         env:
           EDITION: ${{ inputs.edition }}
+          # `false` on the environment builds Pro without its Linux shell.
+          WITH_BEANCONTAINER: ${{ vars.WITH_BEANCONTAINER }}
         run: |
           case "$EDITION" in
             desktop) npm_script=build; out=dist ;;

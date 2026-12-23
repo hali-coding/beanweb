@@ -11,6 +11,7 @@ import { setSignOutHandler } from '@/lib/session'
 import { setAppTransport } from '@/lib/packages/transport'
 import { setOrgApps } from '@/lib/packages/orgApps'
 import { setSharedDrive } from '@/lib/sharedDrive'
+import { setContainer } from '@/lib/container'
 
 /**
  * Both Zustand stores are module singletons, so state written by one test would
@@ -54,6 +55,7 @@ beforeEach(() => {
   setAppTransport(null)
   setOrgApps(null)
   setSharedDrive(null)
+  setContainer(null)
   localStorage.clear()
   useDesktop.setState({
     windows: {},

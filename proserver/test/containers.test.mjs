@@ -1,0 +1,217 @@
+import { test, describe, before, after, beforeEach } from 'node:test'
+import assert from 'node:assert/strict'
+import { createServer } from 'node:http'
+import { createHmac, randomUUID } from 'node:crypto'
+import { WebSocket, WebSocketServer } from 'ws'
+import { needsDb, startApp } from './helpers.mjs'
+import * as store from '../store.mjs'
+import { containerKey } from '../containers.mjs'
+import { resolvePolicy } from '../policy.mjs'
+
+/** BeanContainer's gate, against a stand-in for the broker that echoes. */
+
+const SECRET = 's'.repeat(40)
+
+async function startBroker() {
+  const seen = [] // [method, path, user]
+  const sockets = new WebSocketServer({ noServer: true })
+  const state = { seen, down: false, sockets }
+  const who = (req) => {
+    const [data, mac] = String(req.headers['x-beanweb-identity']).split('.')
+    assert.equal(mac, createHmac('sha256', SECRET).update(data).digest('base64url'))
+    assert.equal(req.headers.cookie, undefined, 'the session must stop at proserver')
+    return JSON.parse(Buffer.from(data, 'base64url')).user
+  }
+  const server = createServer(async (req, res) => {
+    let body = ''
+    for await (const c of req) body += c
+    seen.push([req.method, req.url, who(req), body])
+    res.writeHead(state.down ? 500 : 200)
+    res.end(JSON.stringify(state.down ? { error: 'broken' } : { ok: true, state: 'running' }))
+  })
+  server.on('upgrade', (req, socket, head) => {
+    seen.push(['WS', req.url, who(req), JSON.parse(Buffer.from(req.headers['x-beanweb-identity'].split('.')[0], 'base64url')).name])
+    sockets.handleUpgrade(req, socket, head, (ws) => {
+      ws.send('hello')
+      ws.on('message', (d) => (String(d) === 'exit' ? ws.close(4000, 'The shell has ended.') : ws.send(`echo:${d}`)))
+    })
+  })
+  await new Promise((r) => server.listen(0, '127.0.0.1', r))
+  return Object.assign(state, {
+    url: `http://127.0.0.1:${server.address().port}`,
+    close: () => (sockets.clients.forEach((c) => c.terminate()), server.closeAllConnections(), new Promise((r) => server.close(r))),
+  })
+}
+
+test('a container is a switch of its own, never part of "every app"', () => {
+  const defaults = { apps: '*', allowInstall: true, allowFactoryReset: true, allowShutdown: true, startup: null }
+  assert.equal(resolvePolicy({ defaults, containers: true }).allowContainer, false)
+  assert.equal(resolvePolicy({ defaults, admin: true, containers: true }).allowContainer, true)
+  assert.equal(resolvePolicy({ defaults, admin: true }).allowContainer, false, 'not on a server without them')
+  const listed = resolvePolicy({
+    defaults: { ...defaults, apps: ['tracker'] }, containers: true,
+    groupPolicies: [{ name: 'power', apps: [], priority: 1, startup: null, allowContainer: true }],
+  })
+  assert.deepEqual(listed.apps, ['beancontainer', 'tracker'], 'the switch brings the app with it')
+})
+
+test('a container key is a person, not a row number', () => {
+  const ada = { id: '7', provider: 'okta', subject: 'ada' }
+  assert.match(containerKey(ada), /^[0-9a-f]{32}$/)
+  assert.equal(containerKey(ada), containerKey({ ...ada, id: 7 }))
+  assert.notEqual(containerKey(ada), containerKey({ ...ada, subject: 'bob' }))
+})
+
+describe('BeanContainer', needsDb, () => {
+  let app, broker, ada, bob, guest, power
+
+  const person = async (username, groups = []) => {
+    const user = await store.upsertUser(app.pool, { provider: 'local', subject: username, username, displayName: username, groups })
+    const client = app.client()
+    const token = await store.createSession(app.pool, { userId: user.id, provider: 'local', hours: 1 })
+    client.jar.set(app.origin, new Map([['beanweb_pro_session', token]]))
+    return { user, client, token, key: containerKey(user) }
+  }
+  const allow = (allowContainer) =>
+    store.setGroupPolicy(app.pool, power, {
+      apps: [], allowInstall: false, allowFactoryReset: false, allowShutdown: false, startup: null, priority: 1, sharedDrive: 'none', allowContainer,
+    })
+
+  /** Open the shell; resolves to the refusal's status, or the live socket. */
+  const attach = (cookie, origin = app.origin) =>
+    new Promise((resolve) => {
+      const headers = { ...(cookie ? { cookie: `beanweb_pro_session=${cookie}` } : {}), ...(origin ? { origin } : {}) }
+      const ws = new WebSocket(`${app.origin.replace('http', 'ws')}/api/pro/container/attach?id=${randomUUID()}&cols=90&rows=30`, { headers })
+      const got = []
+      ws.on('message', (d) => got.push(String(d)))
+      ws.on('unexpected-response', (_req, res) => resolve(res.statusCode))
+      ws.on('error', () => undefined)
+      ws.on('open', () =>
+        resolve({
+          ws,
+          got,
+          closed: new Promise((r) => ws.on('close', (code, reason) => r([code, String(reason)]))),
+          until: async (text) => {
+            for (let i = 0; i < 100 && !got.includes(text); i++) await new Promise((r) => setTimeout(r, 20))
+            assert.ok(got.includes(text), `never got "${text}", only ${got}`)
+          },
+        }),
+      )
+    })
+
+  before(async () => {
+    broker = await startBroker()
+    app = await startApp(
+      { AUTH_PROVIDERS: 'local,kiosk', AUTH_KIOSK_PERSIST: 'true', BEANCONTAINER: 'on', CONTAINER_URL: broker.url, CONTAINER_SECRET: SECRET, DEFAULT_ALLOW_CONTAINER: 'false' },
+      { recheckMs: 60 },
+    )
+    ada = await person('ada', ['power'])
+    bob = await person('bob')
+    power = (await store.listGroups(app.pool)).find((g) => g.name === 'power').id
+    guest = app.client()
+    await guest.json('/api/pro/auth/kiosk/login', { method: 'POST' })
+  })
+  beforeEach(async () => {
+    await allow(true)
+    broker.seen.length = 0
+    broker.down = false
+  })
+  after(async () => {
+    await app?.close()
+    await broker?.close()
+  })
+
+  test('carries a shell both ways, naming the user', async () => {
+    const shell = await attach(ada.token)
+    await shell.until('hello')
+    shell.ws.send('ls')
+    await shell.until('echo:ls')
+    assert.equal(broker.seen[0][2], ada.key)
+    assert.equal(broker.seen[0][3], 'ada')
+    assert.match(broker.seen[0][1], /cols=90&rows=30/)
+    shell.ws.send('exit')
+    assert.deepEqual(await shell.closed, [4000, 'The shell has ended.'])
+  })
+
+  test('refuses everyone else, before the broker hears of it', async () => {
+    assert.equal(await attach(null), 401)
+    assert.equal(await attach('nonsense'), 401)
+    assert.equal(await attach(ada.token, 'https://other.halicode.com'), 403)
+    assert.equal(await attach(ada.token, null), 403)
+    assert.equal(await attach(bob.token), 403)
+    // A guest, even one that keeps a desktop and is in an allowed group.
+    await store.addMember(app.pool, power, (await store.listUsers(app.pool)).find((u) => u.provider === 'kiosk').id)
+    assert.equal(await attach(guest.cookies().get('beanweb_pro_session')), 403)
+    assert.equal((await guest.json('/api/pro/container')).status, 403)
+    assert.equal((await bob.client.json('/api/pro/container/reset', { method: 'POST' })).status, 403)
+    assert.equal((await ada.client.json('/api/pro/container/reset', { method: 'POST', headers: { origin: 'https://evil.example' } })).status, 403)
+    assert.deepEqual(broker.seen, [])
+  })
+
+  test('cuts off someone whose access is taken away, and someone who logs out', async () => {
+    const shell = await attach(ada.token)
+    await shell.until('hello')
+    await allow(false)
+    assert.equal((await shell.closed)[0], 4001)
+    await allow(true)
+    const other = await person('cy', ['power'])
+    const second = await attach(other.token)
+    await second.until('hello')
+    await other.client.json('/api/pro/logout', { method: 'POST' })
+    assert.deepEqual(await second.closed, [4001, 'You have been logged out.'])
+  })
+
+  test('an open window does not keep a session from going idle', async () => {
+    const shell = await attach(ada.token)
+    await shell.until('hello')
+    await app.pool.query(`UPDATE sessions SET last_seen = now() - interval '10 minutes'`)
+    const again = await attach(ada.token) // as a window left open does when the line drops
+    await again.until('hello')
+    again.ws.terminate()
+    await new Promise((r) => setTimeout(r, 250)) // several rechecks
+    const { rows } = await app.pool.query(`SELECT max(last_seen) < now() - interval '9 minutes' AS idle FROM sessions`)
+    assert.equal(rows[0].idle, true)
+    shell.ws.terminate()
+  })
+
+  test('resize, stop, reset and erase are about one\'s own container', async () => {
+    const post = (path, body) => ada.client.json(`/api/pro/container/${path}`, { method: 'POST', body: JSON.stringify(body ?? {}) })
+    assert.equal((await post('resize', { id: 'x', cols: 80, rows: 24, user: bob.key })).status, 200)
+    assert.equal((await post('stop')).status, 200)
+    assert.equal((await post('reset')).status, 200)
+    assert.equal((await post('erase')).status, 200)
+    assert.deepEqual(broker.seen.map((s) => [s[1], s[2]]), [['/resize', ada.key], ['/stop', ada.key], ['/reset', ada.key], ['/erase', ada.key]])
+    assert.equal(broker.seen[0][3].includes('user'), false)
+  })
+
+  test('a deleted user\'s container goes, however long that takes', async () => {
+    const dee = await person('dee', ['power'])
+    broker.down = true
+    await app.pool.query('DELETE FROM users WHERE id = $1', [dee.user.id]) // as accounts.mjs does
+    await assert.rejects(app.app.removeContainers())
+    assert.equal((await store.containerRemovals(app.pool)).length, 1)
+    broker.down = false
+    await app.app.removeContainers()
+    assert.deepEqual(broker.seen.at(-1).slice(1, 3), ['/erase', dee.key], 'the storage as well')
+    assert.deepEqual(await store.containerRemovals(app.pool), [])
+  })
+
+  test('the session says so, and a group policy round-trips', async () => {
+    assert.equal((await ada.client.json('/api/pro/session')).body.policy.allowContainer, true)
+    assert.equal((await bob.client.json('/api/pro/session')).body.policy.allowContainer, false)
+    assert.equal((await store.listGroups(app.pool)).find((g) => g.name === 'power').policy.allowContainer, true)
+  })
+})
+
+describe('without BeanContainer', needsDb, () => {
+  test('there is nothing to attach to and nobody is told otherwise', async () => {
+    const app = await startApp({ AUTH_PROVIDERS: 'local' })
+    try {
+      const ws = new WebSocket(`${app.origin.replace('http', 'ws')}/api/pro/container/attach`, { origin: app.origin })
+      ws.on('error', () => undefined)
+      assert.equal(await new Promise((r) => ws.on('unexpected-response', (_q, res) => r(res.statusCode))), 404)
+    } finally {
+      await app.close()
+    }
+  })
+})

@@ -6,3 +6,12 @@ deploy/backup/* text eol=lf
 
 # Copied into the release image as-is: a CRLF entrypoint fails on its shebang.
 docker/** text eol=lf
+
+# Scripts and configuration that run inside BeanContainer's images, and whose
+# bytes name the users' image: a CRLF copy fails, and is another image.
+proshell/daemon/* text eol=lf
+proshell/image/* text eol=lf
+
+# Run from a checkout: a CRLF shell script fails on its first line.
+scripts/* text eol=lf
+proserver/dev/stack.* text eol=lf

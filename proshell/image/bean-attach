@@ -1,0 +1,16 @@
+#!/bin/sh
+# Join the user's one shell, making it if there is none. The terminal this
+# window has is noted under its id, for bean-detach.
+i=0
+while [ ! -f /var/lib/beancontainer-ready ]; do # bean-init, on a first start
+	i=$((i + 1))
+	[ "$i" -lt 200 ] || { echo 'Your account could not be made. Try Container > Reset.'; exit 1; }
+	sleep 0.05
+done
+USER="$(id -un)"
+HOME="$(getent passwd 1000 | cut -d: -f6)"
+export HOME USER LOGNAME="$USER"
+cd "$HOME" || cd /
+mkdir -p "$HOME/.cache/beancontainer"
+tty > "$HOME/.cache/beancontainer/$1"
+exec tmux -L beancontainer -f /usr/local/share/beancontainer/tmux.conf new-session -A -s main -c "$HOME"

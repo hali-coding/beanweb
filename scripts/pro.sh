@@ -1,0 +1,188 @@
+#!/usr/bin/env bash
+# BeanWeb Pro on this machine, for development: the Pro server and its
+# database, BeanContainer, the Coffee Shop, and the client with hot reload.
+#
+#   npm run pro up        start it, and print how to use it
+#   npm run pro down      stop it, and delete everything that was in it
+#   npm run pro status    print that again
+#   npm run pro logs      follow the servers' logs (or: logs proshell)
+#
+# Nothing is kept: `down` deletes accounts, desktops and containers, and `up`
+# begins from nothing. It has a compose project of its own, so it touches no
+# other. Ports, if these are taken: WEB_PORT, API_PORT, STORE_PORT.
+# WITH_BEANCONTAINER=false npm run pro up builds it without the Linux shell.
+set -euo pipefail
+exec 3>&2 # past what wait_for silences
+cd "$(dirname "$0")/.."
+
+PROJECT=beanweb-pro-dev
+PASSWORD=beanweb-local
+STATE=node_modules/.cache/$PROJECT
+
+usage() { sed -n '2,/^set /{/^#/s/^# \{0,1\}//p}' "$0"; }
+say() { printf '\033[1m==>\033[0m %s\n' "$*"; }
+die() { printf '\033[31mpro:\033[0m %s\n' "$*" >&3; exit 1; }
+
+# A running stack keeps the ports it was started with, whatever is set now.
+if [ -f "$STATE/ports" ]; then . "$STATE/ports"; fi
+: "${WEB_PORT:=5173}" "${API_PORT:=8090}" "${STORE_PORT:=8080}" "${WITH_BEANCONTAINER:=true}"
+URL="http://localhost:$WEB_PORT"
+# Exported, as compose lets the shell's own PORT and the like win.
+export WEB_PORT API_PORT STORE_PORT PUBLIC_ORIGIN="$URL" PORT="$API_PORT" BIND_ADDR=127.0.0.1 \
+  PKG_HOST_DIR=../pkgs/dist PROSHELL_BUILD=../proshell WITH_BEANCONTAINER COMPOSE_PROFILES=
+
+# `shells` always, but for `up` without them: `down` has to find all there is.
+compose() {
+  docker compose -p "$PROJECT" --env-file proserver/dev/stack.env \
+    -f proserver/docker-compose.yml -f proserver/dev/stack.yml --profile "${PROFILE:-shells}" "$@"
+}
+
+# The client's process, if it is still that: a pid can be someone else's by now.
+client() {
+  local pid
+  pid="$(cat "$STATE/client.pid" 2>/dev/null)" || return 1
+  ps -p "$pid" -o args= 2>/dev/null | grep -q 'vite.*--mode pro' && echo "$pid"
+}
+
+busy() { (exec 4<>"/dev/tcp/127.0.0.1/$1") 2>/dev/null; }
+
+# wait_for <seconds> <what> <command...>
+wait_for() {
+  local end=$((SECONDS + $1)) what="$2"
+  shift 2
+  until "$@" >/dev/null 2>&1; do
+    [ "$SECONDS" -lt "$end" ] || die "$what did not start in time. See: npm run pro logs, and $STATE/client.log"
+    sleep 0.5
+  done
+}
+# Vite runs once per checkout, so a client started by hand is in the way too.
+client_answers() {
+  curl -sf "$URL/api/pro/health" && return
+  client || { grep -m3 -iE 'error|another' "$STATE/client.log" >&3; die 'The client stopped. `npm run pro down`, and then try again.'; }
+  return 1
+}
+shells_ready() { compose logs proshell 2>/dev/null | grep -q 'ready, image'; }
+
+up() {
+  if client >/dev/null && [ -n "$(compose ps -q proserver 2>/dev/null)" ]; then
+    say 'Already running.'
+    details
+    return
+  fi
+  command -v docker >/dev/null || die 'Docker is needed.'
+  docker info >/dev/null 2>&1 || die 'Docker is not running, or you may not use it.'
+  [ -d node_modules/vite ] || die 'Run npm install first.'
+  wipe # what an interrupted run, or a reboot, left behind
+  for p in "WEB_PORT $WEB_PORT" "API_PORT $API_PORT" "STORE_PORT $STORE_PORT"; do
+    ! busy "${p#* }" || die "Port ${p#* } is in use. Stop what has it, or choose another: ${p% *}=$((${p#* } + 1000)) npm run pro up"
+  done
+
+  mkdir -p "$STATE"
+  printf 'WEB_PORT=%s API_PORT=%s STORE_PORT=%s WITH_BEANCONTAINER=%s\n' "$WEB_PORT" "$API_PORT" "$STORE_PORT" "$WITH_BEANCONTAINER" > "$STATE/ports"
+  say 'Packing the Coffee Shop packages'
+  npm run --silent build:pkgs > "$STATE/pkgs.log" 2>&1 || die "That failed. See $STATE/pkgs.log"
+  say 'Building and starting the servers (a few minutes the first time)'
+  local PROFILE=shells
+  [ "$WITH_BEANCONTAINER" = true ] || PROFILE=none
+  compose up -d --build > "$STATE/up.log" 2>&1 || { tail -20 "$STATE/up.log" >&2; die 'The servers did not start.'; }
+  wait_for 90 'The Pro server' curl -sf "http://localhost:$API_PORT/api/pro/health"
+  say 'Starting the client'
+  PRO_URL="http://localhost:$API_PORT" STORE_URL="http://localhost:$STORE_PORT" \
+    nohup node node_modules/vite/bin/vite.js --mode pro --port "$WEB_PORT" --strictPort > "$STATE/client.log" 2>&1 < /dev/null &
+  echo $! > "$STATE/client.pid"
+  wait_for 30 'The client' client_answers
+  say 'Making the accounts'
+  account admin Admin beanweb-admins
+  account power Power power-users
+  account staff Staff staff
+  allow_shell power-users
+  if [ "$WITH_BEANCONTAINER" = true ]; then
+    say "Building the users' Linux image (a few minutes)"
+    wait_for 900 'BeanContainer' shells_ready
+  fi
+  details
+}
+
+account() {
+  printf '%s\n' "$PASSWORD" | compose exec -T proserver node accounts.mjs add "$1" --name "$2" --groups "$3" >/dev/null
+}
+
+# As an admin would, through the API.
+allow_shell() {
+  ORIGIN="$URL" PASSWORD="$PASSWORD" GROUP="$1" node --input-type=module - <<'JS'
+const { ORIGIN, PASSWORD, GROUP } = process.env
+let cookie = ''
+async function api(path, method, body) {
+  const res = await fetch(`${ORIGIN}/api/pro${path}`, {
+    method, headers: { 'content-type': 'application/json', origin: ORIGIN, cookie }, body: JSON.stringify(body),
+  })
+  if (!res.ok) throw new Error(`${method} ${path}: ${res.status} ${await res.text()}`)
+  cookie = res.headers.getSetCookie().map((c) => c.split(';')[0]).join('; ') || cookie
+  return res.json()
+}
+await api('/auth/local/login', 'POST', { username: 'admin', password: PASSWORD })
+const made = await api('/admin/groups', 'POST', { name: GROUP })
+await api(`/admin/groups/${(made.group ?? made).id}/policy`, 'PUT', {
+  apps: null, allowInstall: true, allowFactoryReset: true, allowShutdown: true,
+  allowContainer: true, sharedDrive: 'write', startup: null, priority: 100,
+})
+JS
+}
+
+wipe() {
+  local pid
+  if pid="$(client)"; then kill "$pid" 2>/dev/null || true; fi
+  compose down -v --remove-orphans --timeout 5 >/dev/null 2>&1 || die 'Docker could not remove the last one. Try: npm run pro status'
+  rm -rf "$STATE"
+}
+
+down() {
+  say 'Stopping, and deleting everything in it'
+  wipe
+  say 'Gone. The built images are kept, so the next start is quick.'
+}
+
+details() {
+  local b=$'\033[1m' n=$'\033[0m' pid has=', has BeanContainer' group=", whose policy gives it BeanContainer"
+  local without=', does not have it' containers="
+    docker exec $PROJECT-shellsd-1 docker ps -a     users' containers"
+  [ "$WITH_BEANCONTAINER" = true ] || { has='' group='' without=' (BeanContainer is left out of this build)' containers=''; }
+  pid="$(client)" || pid='not running'
+  cat <<TEXT
+
+  ${b}BeanWeb Pro${n}   $URL
+
+  ${b}Sign in${n}       password for all: ${b}$PASSWORD${n}
+    admin       administrator$has
+    power       in power-users$group
+    staff       ordinary user$without
+
+  ${b}Addresses${n}
+    client        $URL   (vite, hot reload, pid $pid)
+    Pro server    http://localhost:$API_PORT/api/pro/health
+    Coffee Shop   http://localhost:$STORE_PORT/api/coffeeshop
+
+  ${b}Servers${n}
+$(compose ps -a --format '{{.Service}}	{{.Status}}' | expand -t 14 | sed 's/^/    /')
+
+  ${b}Commands${n}
+    npm run pro logs                      follow the servers' logs
+    tail -f $STATE/client.log
+    docker exec -it $PROJECT-db-1 psql -U beanweb
+    docker exec -it $PROJECT-proserver-1 node accounts.mjs list$containers
+    npm run pro down                      stop, and ${b}delete everything${n}
+
+  Client changes show at once. After changing a server: down, then up.
+
+TEXT
+}
+
+case "${1:-}" in
+  up) up ;;
+  down) down ;;
+  status)
+    [ -n "$(compose ps -aq 2>/dev/null)" ] || client >/dev/null || die 'Not running. Start it with: npm run pro up'
+    details ;;
+  logs) shift; compose logs -f --tail=100 "$@" ;;
+  *) usage; [ -z "${1:-}" ] || exit 1 ;;
+esac

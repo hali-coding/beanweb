@@ -160,6 +160,7 @@ const policyRow = (r) => ({
   startup: r.startup,
   priority: r.priority,
   sharedDrive: r.shared_drive,
+  allowContainer: r.allow_container,
 })
 
 export async function groupPoliciesFor(pool, userId) {
@@ -545,7 +546,7 @@ export async function deleteUser(pool, userId) {
 
 export async function listGroups(pool) {
   const { rows } = await pool.query(
-    `SELECT g.id, g.name, p.apps, p.allow_install, p.allow_factory_reset, p.allow_shutdown, p.startup, p.priority, p.shared_drive,
+    `SELECT g.id, g.name, p.apps, p.allow_install, p.allow_factory_reset, p.allow_shutdown, p.startup, p.priority, p.shared_drive, p.allow_container,
             (p.group_id IS NOT NULL) AS has_policy,
             (SELECT count(DISTINCT user_id) FROM user_groups WHERE group_id = g.id)::int AS members
      FROM groups g LEFT JOIN group_policy p ON p.group_id = g.id
@@ -593,14 +594,14 @@ export async function removeMember(pool, groupId, userId) {
 
 export async function setGroupPolicy(pool, groupId, p) {
   const { rowCount } = await pool.query(
-    `INSERT INTO group_policy (group_id, apps, allow_install, allow_factory_reset, allow_shutdown, startup, priority, shared_drive)
-     SELECT id, $2, $3, $4, $5, $6, $7, $8 FROM groups WHERE id = $1
+    `INSERT INTO group_policy (group_id, apps, allow_install, allow_factory_reset, allow_shutdown, startup, priority, shared_drive, allow_container)
+     SELECT id, $2, $3, $4, $5, $6, $7, $8, $9 FROM groups WHERE id = $1
      ON CONFLICT (group_id) DO UPDATE SET
        apps = EXCLUDED.apps, allow_install = EXCLUDED.allow_install,
        allow_factory_reset = EXCLUDED.allow_factory_reset, allow_shutdown = EXCLUDED.allow_shutdown,
        startup = EXCLUDED.startup, priority = EXCLUDED.priority,
-       shared_drive = EXCLUDED.shared_drive, updated_at = now()`,
-    [groupId, p.apps, p.allowInstall, p.allowFactoryReset, p.allowShutdown, p.startup, p.priority, p.sharedDrive],
+       shared_drive = EXCLUDED.shared_drive, allow_container = EXCLUDED.allow_container, updated_at = now()`,
+    [groupId, p.apps, p.allowInstall, p.allowFactoryReset, p.allowShutdown, p.startup, p.priority, p.sharedDrive, p.allowContainer ?? false],
   )
   return rowCount > 0
 }
@@ -608,6 +609,20 @@ export async function setGroupPolicy(pool, groupId, p) {
 export async function deleteGroupPolicy(pool, groupId) {
   const { rowCount } = await pool.query('DELETE FROM group_policy WHERE group_id = $1', [groupId])
   return rowCount > 0
+}
+
+/* --- BeanContainer (containers.mjs) --------------------------------------- */
+
+/** The containers of users who are gone, as `{ id, provider, subject }`. */
+export async function containerRemovals(pool) {
+  const { rows } = await pool.query(
+    'SELECT user_id AS id, provider, subject FROM container_removals ORDER BY added_at LIMIT 100',
+  )
+  return rows
+}
+
+export async function containerRemoved(pool, { id, provider, subject }) {
+  await pool.query('DELETE FROM container_removals WHERE user_id = $1 AND provider = $2 AND subject = $3', [id, provider, subject])
 }
 
 /* --- Pro app services (apps.mjs, prodeployer/) --------------------------- */

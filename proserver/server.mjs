@@ -38,11 +38,14 @@ for (let attempt = 1; ; attempt++) {
 }
 
 const providers = createProviders(config, { pool })
-const server = createServer(createApp({ config, pool, providers }))
+const app = createApp({ config, pool, providers })
+const server = createServer(app)
+server.on('upgrade', app.upgrade)
 
 setInterval(() => {
   purgeSessions(pool, config.idleMinutes).catch((err) => console.error('[proserver] purge:', err.message))
   purgeShared(pool, config.sessionHours).catch((err) => console.error('[proserver] purge:', err.message))
+  app.removeContainers().catch((err) => console.error('[proserver] container removal:', err.message))
 }, 15 * 60 * 1000).unref()
 
 server.listen(config.port, config.host, () => {
@@ -51,6 +54,7 @@ server.listen(config.port, config.host, () => {
 })
 
 const stop = () => {
+  app.close()
   server.close(() => void pool.end().then(() => process.exit(0)))
   setTimeout(() => process.exit(0), 5000).unref()
 }

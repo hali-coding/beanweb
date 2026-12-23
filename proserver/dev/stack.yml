@@ -1,0 +1,24 @@
+# Laid over ../docker-compose.yml by scripts/pro.sh. Paths are relative to that
+# file. Nothing restarts by itself: a dev stack should not be back after a reboot.
+services:
+  db:
+    restart: 'no'
+  proserver:
+    env_file: !override dev/stack.env
+    environment:
+      PUBLIC_ORIGIN: ${PUBLIC_ORIGIN}
+      BEANCONTAINER: ${WITH_BEANCONTAINER}
+    restart: 'no'
+  shellsd:
+    restart: 'no'
+  proshell:
+    restart: 'no'
+  coffeeshop:
+    build: ../coffeeshop
+    environment:
+      PKG_DIR: /pkgs
+    ports:
+      - '127.0.0.1:${STORE_PORT}:8080'
+    volumes:
+      - ../pkgs/dist:/pkgs:ro
+    restart: 'no'

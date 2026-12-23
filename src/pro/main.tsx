@@ -217,6 +217,17 @@ async function boot() {
 
   // A slow drive appears when it has loaded; it does not hold up the desktop.
   if (mounted) await Promise.race([mounted, new Promise((done) => setTimeout(done, SHARED_WAIT_MS))])
+
+  // Before the desktop, so that a startup list or a pin can name it; and here
+  // even when it is not allowed, to take back what an earlier session listed.
+  // A build without it (WITH_BEANCONTAINER) holds none of its code.
+  if (__BEANCONTAINER__) {
+    const { installBeanContainer } = await import('./BeanContainer')
+    installBeanContainer(session.policy.allowContainer)
+  } else {
+    const { listInApps } = await import('./containerListing')
+    listInApps(false)
+  }
   await import('../boot')
 }
 

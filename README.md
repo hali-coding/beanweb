@@ -45,7 +45,8 @@ from a laptop as well as from a public host.
 | `npm test` / `npm run test:watch` | The Vitest suite, once or in watch mode |
 | `npm run typecheck` | Types only |
 | `npm run build:pkgs` | Pack every package in `pkgs/` into an installable `.pkg` |
-| `npm run dev:pro` / `npm run build:pro` | The Pro edition (needs `proserver/`; see below) |
+| `npm run pro up` / `npm run pro down` | All of the Pro edition on your machine, with test accounts; `down` deletes it (needs Docker) |
+| `npm run dev:pro` / `npm run build:pro` | The Pro edition's client alone (needs `proserver/`; see below) |
 
 ### Run it with Docker
 
@@ -263,6 +264,7 @@ worked example, the choices to make and what is not built yet.
 | `pkgs/` | Package sources, built into `.pkg` files. Independent of `src/`. |
 | `coffeeshop/` | The optional catalogue server behind Coffee Shop's *Browse* tab |
 | `proserver/` | The Pro edition's server: sign-in, users, groups, roaming desktops |
+| `proshell/` | BeanContainer: a Linux container per Pro user |
 | `deploy/` | nginx sites, backups and the by-hand half of deployment |
 | `docs/` | The package format, the Pro guide and screenshots |
 

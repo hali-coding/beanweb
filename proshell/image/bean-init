@@ -1,0 +1,24 @@
+#!/bin/sh
+# The container's first process. On its first start it makes the account, named
+# after whoever is signed in to BeanWeb; the id is always 1000, which is what
+# the broker opens shells as. Killed halfway, it carries on at the next start.
+ready=/var/lib/beancontainer-ready
+if [ ! -f "$ready" ]; then
+	name="$1"
+	# Someone called `mail` or `root` cannot have that account.
+	! getent passwd "$name" >/dev/null || [ "$(id -u "$name")" = 1000 ] || name="$name-user"
+	if ! getent group 1000 >/dev/null; then
+		group="$name"
+		! getent group "$group" >/dev/null || group="$name-user" # `staff` is a group
+		groupadd -g 1000 "$group"
+	fi
+	getent passwd 1000 >/dev/null || useradd -M -u 1000 -g 1000 -s /bin/bash "$name"
+	home="$(getent passwd 1000 | cut -d: -f6)"
+	[ -d "$home" ] || cp -r /etc/skel "$home"
+	touch "$home/.sudo_as_admin_successful"
+	ln -sfn /storage "$home/storage"
+	chown -hR 1000:1000 "$home"
+	chown 1000:1000 /storage
+	touch "$ready"
+fi
+exec sleep infinity

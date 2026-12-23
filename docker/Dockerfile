@@ -16,10 +16,13 @@
 # keeps the other images' trees out.
 
 ARG EDITION=desktop
+# false leaves BeanContainer, Pro's Linux shell, out of the image (docs/pro.md).
+ARG WITH_BEANCONTAINER=true
 
 # --- the web build and the packages it ships with -----------------------------
 FROM node:24-alpine AS web
 ARG EDITION
+ARG WITH_BEANCONTAINER
 WORKDIR /src
 COPY package.json package-lock.json ./
 RUN npm ci --no-audit --no-fund
@@ -55,9 +58,16 @@ COPY coffeeshop/package.json coffeeshop/package-lock.json ./
 RUN npm ci --omit=dev --no-audit --no-fund
 
 FROM node:24-alpine AS proserver
+ARG WITH_BEANCONTAINER
 WORKDIR /app
 COPY proserver/package.json proserver/package-lock.json ./
 RUN npm ci --omit=dev --no-audit --no-fund
+COPY proserver/*.mjs ./
+RUN case "$WITH_BEANCONTAINER" in \
+      true) ;; \
+      false) rm containers.mjs ;; \
+      *) echo "WITH_BEANCONTAINER: expected true or false, got $WITH_BEANCONTAINER" >&2; exit 1 ;; \
+    esac
 
 # --- what both editions run: nginx in front, the Coffee Shop behind it ----------
 FROM node:24-alpine AS runtime
@@ -102,8 +112,7 @@ LABEL org.opencontainers.image.title="BeanWeb Pro" \
 RUN apk add --no-cache postgresql17 postgresql17-client \
  && mkdir -p /data && chown node:node /data
 
-COPY --from=proserver /app/node_modules /srv/proserver/node_modules
-COPY proserver/package.json proserver/*.mjs /srv/proserver/
+COPY --from=proserver /app /srv/proserver
 COPY proserver/auth /srv/proserver/auth
 COPY proserver/migrations /srv/proserver/migrations
 COPY docker/pro/api.conf /etc/nginx/beanweb.d/api.conf

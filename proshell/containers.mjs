@@ -1,0 +1,182 @@
+import { containerBody, containerName, execBody, LABEL_USER, longestIdle, SHELL_USER, terminalSize, volumeName } from './plan.mjs'
+
+/**
+ * Every user's container: made on first use, stopped when nobody has had a
+ * window on it for a while, and removed only by a reset. The container's own
+ * filesystem is the user's disk, so a reset loses what is in it, all but their
+ * storage: that is a volume, and only `erase` removes it.
+ *
+ * What is known about windows is in memory. After a restart of this process
+ * every window has been cut off and reconnects, and a container found running
+ * counts as idle from that moment.
+ *
+ * Docker is injected (a dockerode instance), so this tests against a fake.
+ */
+
+/** A refusal with a sentence for the user. `retry`: it will pass by itself. */
+export class Refused extends Error {
+  constructor(message, { retry = false } = {}) {
+    super(message)
+    this.retry = retry
+  }
+}
+
+const gone = (err) => {
+  if (err.statusCode !== 404) throw err
+  return null
+}
+const already = (err) => {
+  if (err.statusCode !== 304 && err.statusCode !== 404) throw err
+}
+
+export function createContainers({ docker, image, limits, maxRunning, idleMs, maxWindows = 8, now = Date.now, log = () => {} }) {
+  /** user -> Map(window id -> { exec }), the exec missing while it is being opened */
+  const windows = new Map()
+  /** user -> when their last window went */
+  const idleSince = new Map()
+  /** What must not overlap: one user's start, stop and reset; and all starts, which share the limit. */
+  const queues = new Map()
+
+  function queued(key, fn) {
+    const run = (queues.get(key) ?? Promise.resolve()).then(fn)
+    const settled = run.catch(() => undefined).then(() => {
+      if (queues.get(key) === settled) queues.delete(key)
+    })
+    queues.set(key, settled)
+    return run
+  }
+
+  const inspect = (user) => docker.getContainer(containerName(user)).inspect().catch(gone)
+  const count = (user) => windows.get(user)?.size ?? 0
+
+  async function running() {
+    const list = await docker.listContainers({ filters: { label: [LABEL_USER], status: ['running'] } })
+    return list.map((c) => {
+      const user = c.Labels[LABEL_USER]
+      if (!count(user) && !idleSince.has(user)) idleSince.set(user, now())
+      return { user, windows: count(user), idleSince: idleSince.get(user) ?? now() }
+    })
+  }
+
+  async function halt(user) {
+    await docker.getContainer(containerName(user)).stop({ t: 5 }).catch(already)
+    idleSince.delete(user)
+  }
+
+  async function ensureRunning(user, username) {
+    const info = await inspect(user)
+    if (info?.State.Running) return
+    const tag = image()
+    if (!info && !tag) throw new Refused('BeanContainer is still being set up. This takes a few minutes the first time.', { retry: true })
+    await queued('*starts', async () => {
+      const up = await running()
+      if (up.length >= maxRunning) {
+        const idle = longestIdle(up)
+        if (!idle) throw new Refused('Every BeanContainer this server has room for is in use. Try again later.')
+        log(`[proshell] stopping ${idle} to make room`)
+        await halt(idle)
+      }
+      if (!info) await docker.createContainer(containerBody({ user, username, image: tag, limits }))
+      await docker.getContainer(containerName(user)).start().catch(already)
+    })
+    log(`[proshell] started ${user}`)
+  }
+
+  function closed(user, id) {
+    const mine = windows.get(user)
+    if (!mine?.delete(id)) return
+    if (!mine.size) {
+      windows.delete(user)
+      idleSince.set(user, now())
+    }
+  }
+
+  async function detach(user, id) {
+    const exec = await docker
+      .getContainer(containerName(user))
+      .exec({ Cmd: ['bean-detach', id], User: SHELL_USER })
+    await exec.start({ Detach: true })
+  }
+
+  async function remove(user) {
+    await docker.getContainer(containerName(user)).remove({ force: true, v: true }).catch(gone)
+    idleSince.delete(user)
+  }
+
+  return {
+    async status(user) {
+      const info = await inspect(user)
+      return { state: !info ? 'none' : info.State.Running ? 'running' : 'stopped', created: info?.Created ?? null, ready: !!image() }
+    },
+
+    /** Open the user's shell: a duplex stream of terminal bytes, and how to leave it. */
+    open: (user, id, cols, rows, username) =>
+      queued(user, async () => {
+        if (count(user) >= maxWindows) throw new Refused('Your BeanContainer is open in too many windows.')
+        if (windows.get(user)?.has(id)) throw new Refused('That window is already connected.')
+        // Counted from here, or someone else's start could take this container
+        // for idle and stop it as its user comes back.
+        const window = { exec: null }
+        if (!windows.has(user)) windows.set(user, new Map())
+        windows.get(user).set(id, window)
+        let exec, stream
+        try {
+          await ensureRunning(user, username)
+          exec = await docker.getContainer(containerName(user)).exec(execBody(id))
+          stream = await exec.start({ hijack: true, stdin: true, Tty: true })
+        } catch (err) {
+          closed(user, id)
+          throw err
+        }
+        window.exec = exec
+        idleSince.delete(user)
+        await exec.resize(terminalSize(cols, rows)).catch(() => undefined)
+        let left = false
+        return {
+          stream,
+          leave() {
+            if (left) return
+            left = true
+            closed(user, id)
+            stream.destroy()
+            detach(user, id).catch(() => undefined)
+          },
+        }
+      }),
+
+    async resize(user, id, cols, rows) {
+      const window = windows.get(user)?.get(id)
+      if (window?.exec) await window.exec.resize(terminalSize(cols, rows)).catch(() => undefined)
+      return !!window
+    },
+
+    stop: (user) => queued(user, () => halt(user)),
+
+    /** Remove the container. The next window starts afresh, with the same storage. */
+    reset: (user) =>
+      queued(user, async () => {
+        await remove(user)
+        log(`[proshell] reset ${user}`)
+      }),
+
+    /** Remove the container and the storage: a factory reset, or a user who is gone. */
+    erase: (user) =>
+      queued(user, async () => {
+        await remove(user)
+        await docker.getVolume(volumeName(user)).remove().catch(gone)
+        log(`[proshell] erased ${user}`)
+      }),
+
+    /** One pass of the idle stop. */
+    async stopIdle() {
+      for (const { user } of await running()) {
+        await queued(user, async () => {
+          const since = idleSince.get(user)
+          if (count(user) || since === undefined || now() - since < idleMs) return
+          await halt(user)
+          log(`[proshell] stopped ${user}, idle`)
+        })
+      }
+    },
+  }
+}

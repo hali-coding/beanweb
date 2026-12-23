@@ -1,0 +1,8 @@
+#!/bin/sh
+# A window that has gone. Docker does not end an exec when its connection
+# closes, so its tmux client would stay, holding the shell to its size.
+HOME="$(getent passwd 1000 | cut -d: -f6)"
+f="$HOME/.cache/beancontainer/$1"
+[ -f "$f" ] || exit 0
+tmux -L beancontainer detach-client -t "$(cat "$f")" 2>/dev/null
+rm -f "$f"

@@ -1,6 +1,7 @@
 import { create } from 'zustand'
 import { getCloseGuard } from '@/lib/closeGuards'
 import { getSharedDrive } from '@/lib/sharedDrive'
+import { getContainer } from '@/lib/container'
 import type {
   AlertKind,
   AlertState,
@@ -304,7 +305,9 @@ export const useDesktop = create<DesktopStore>((set, get) => ({
           '  \u2022 every app installed from Coffee Shop is removed\n' +
           '  \u2022 theme, clock, Tracker view and desktop pins are reset\n' +
           '  \u2022 the Claude API key and model choice are forgotten\n' +
-          '  \u2022 Bean Challenge progress is cleared\n\n' +
+          '  \u2022 Bean Challenge progress is cleared\n' +
+          (getContainer() ? '  \u2022 your BeanContainer and everything in it is thrown away, ~/storage too\n' : '') +
+          '\n' +
           (open > 0
             ? 'Open applications are asked to quit first, and one holding unsaved work can stop this.\n\n'
             : '') +

@@ -1,0 +1,220 @@
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { PassThrough } from 'node:stream'
+import { createContainers, Refused } from '../containers.mjs'
+import { checkRuntime } from '../image.mjs'
+import { bytes, checkBody, containerBody, containerName, LABEL_USER, linuxName, longestIdle, terminalSize, volumeName } from '../plan.mjs'
+
+const A = 'a'.repeat(32)
+const B = 'b'.repeat(32)
+const C = 'c'.repeat(32)
+const limits = { memory: 1024 ** 3, nanoCpus: 1e9, pids: 512, disk: 5 * 1024 ** 3, storage: 2 * 1024 ** 3 }
+
+/** dockerode, as much of it as is used. */
+function fakeDocker() {
+  const boxes = new Map() // name -> { user, running, generation }
+  const execs = []
+  const volumes = new Set()
+  const calls = []
+  const err = (statusCode) => Object.assign(new Error(String(statusCode)), { statusCode })
+  const box = (name) => {
+    if (!boxes.has(name)) throw err(404)
+    return boxes.get(name)
+  }
+  return {
+    boxes, execs, calls, volumes,
+    getVolume: (name) => ({ async remove() { if (!volumes.delete(name)) throw err(404) } }),
+    async createContainer(body) {
+      if (boxes.has(body.name)) throw err(409)
+      calls.push(`create ${body.name}`)
+      boxes.set(body.name, { body, running: false })
+      for (const m of body.HostConfig.Mounts) volumes.add(m.Source)
+    },
+    async listContainers() {
+      return [...boxes.values()].filter((b) => b.running).map((b) => ({ Labels: b.body.Labels }))
+    },
+    getContainer: (name) => ({
+      async inspect() { return { State: { Running: box(name).running }, Created: 'then' } },
+      async start() { calls.push(`start ${name}`); box(name).running = true },
+      async stop() { if (!box(name).running) throw err(304); calls.push(`stop ${name}`); boxes.get(name).running = false },
+      async remove() { box(name); calls.push(`remove ${name}`); boxes.delete(name) },
+      async exec(body) {
+        const exec = { name, body, sizes: [], stream: new PassThrough(), start: async () => exec.stream, resize: async (s) => void exec.sizes.push(s) }
+        execs.push(exec)
+        return exec
+      },
+    }),
+  }
+}
+
+function setup(options = {}) {
+  const docker = fakeDocker()
+  const clock = { now: 1_000_000 }
+  const containers = createContainers({ docker, image: () => 'beancontainer:x', limits, maxRunning: 2, idleMs: 1000, now: () => clock.now, ...options })
+  return { docker, clock, containers }
+}
+
+test('the container is a fixed template that only the user varies', () => {
+  const body = containerBody({ user: A, image: 'beancontainer:x', limits })
+  const h = body.HostConfig
+  assert.equal(h.Runtime, 'runsc')
+  assert.equal(h.Privileged, false)
+  assert.deepEqual(h.CapDrop, ['ALL'])
+  for (const cap of ['SYS_ADMIN', 'NET_ADMIN', 'NET_RAW', 'SYS_PTRACE', 'SYS_MODULE', 'MKNOD']) assert.ok(!h.CapAdd.includes(cap), cap)
+  for (const field of ['Binds', 'Devices', 'PidMode', 'IpcMode', 'UsernsMode', 'SecurityOpt', 'PortBindings']) assert.equal(h[field], undefined, field)
+  assert.equal(h.NetworkMode, 'bridge')
+  assert.equal(h.MemorySwap, h.Memory)
+  assert.equal(h.StorageOpt.size, String(limits.disk))
+  assert.equal(h.Mounts.length, 1)
+  assert.deepEqual([h.Mounts[0].Type, h.Mounts[0].Source, h.Mounts[0].Target], ['volume', volumeName(A), '/storage'])
+  assert.deepEqual(h.Mounts[0].VolumeOptions.DriverConfig, { Name: 'local', Options: { size: String(limits.storage) } })
+  const other = containerBody({ user: B, username: '--privileged; rm', image: 'beancontainer:x', limits })
+  assert.deepEqual(other.Cmd, ['bean-init', 'privileged-rm'])
+  assert.equal(other.HostConfig.Mounts[0].Source, volumeName(B))
+  const same = (b) => ({ ...b, name: 0, Labels: 0, Cmd: 0, HostConfig: { ...b.HostConfig, Mounts: 0 } })
+  assert.deepEqual(same(other), same(body))
+})
+
+test('a BeanWeb name as a Linux one', () => {
+  const names = {
+    ada: 'ada', 'Ada.Lovelace@example.com': 'ada.lovelace', 'CORP\\ada': 'ada', 'Åsa Öberg': 'asa-oberg', '007': 'u007',
+    安娜: 'bean', '': 'bean', '-rf': 'rf', '$(id)': 'id', 'a\nroot:x:0': 'a-root-x-0', '@ada': 'ada', '../etc': 'etc', _svc: '_svc',
+  }
+  for (const [given, name] of Object.entries(names)) assert.equal(linuxName(given), name, given)
+  assert.equal(linuxName(undefined), 'bean')
+  assert.equal(linuxName('x'.repeat(26) + '.y').length, 26)
+})
+
+test('sizes', () => {
+  assert.deepEqual(terminalSize('120', '40'), { w: 120, h: 40 })
+  assert.deepEqual(terminalSize('0', 'x'), { w: 80, h: 24 })
+  assert.deepEqual(terminalSize(1e9, -1), { w: 80, h: 24 })
+  assert.equal(bytes('5g'), 5 * 1024 ** 3)
+  assert.throws(() => bytes('lots'))
+  assert.equal(longestIdle([{ user: A, windows: 1, idleSince: 0 }, { user: B, windows: 0, idleSince: 9 }, { user: C, windows: 0, idleSince: 5 }]), C)
+  assert.equal(longestIdle([{ user: A, windows: 1, idleSince: 0 }]), null)
+})
+
+test('the first window makes the container, and later ones reuse it', async () => {
+  const { docker, containers } = setup()
+  assert.equal((await containers.status(A)).state, 'none')
+  const [one, two] = await Promise.all([containers.open(A, 'w1', 90, 30), containers.open(A, 'w2', 80, 24)])
+  assert.deepEqual(docker.calls, [`create ${containerName(A)}`, `start ${containerName(A)}`])
+  assert.deepEqual(docker.execs[0].sizes, [{ w: 90, h: 30 }])
+  assert.equal(docker.execs[0].body.User, '1000:1000')
+  one.leave()
+  two.leave()
+  await containers.stop(A)
+  assert.equal((await containers.status(A)).state, 'stopped')
+  await containers.open(A, 'w3', 80, 24)
+  assert.equal(docker.calls.filter((c) => c.startsWith('create')).length, 1, 'a stopped container is started, never remade')
+})
+
+test('one user cannot reach another\'s window or container', async () => {
+  const { docker, containers } = setup()
+  await containers.open(A, 'w1', 80, 24)
+  assert.equal(await containers.resize(B, 'w1', 10, 10), false)
+  await containers.reset(B)
+  assert.ok(docker.boxes.has(containerName(A)))
+  assert.equal(docker.boxes.get(containerName(A)).body.Labels[LABEL_USER], A)
+  assert.equal(await containers.resize(A, 'w1', 100, 50), true)
+})
+
+test('leaving detaches the old window, once', async () => {
+  const { docker, containers } = setup()
+  const shell = await containers.open(A, 'w1', 80, 24)
+  shell.leave()
+  shell.leave()
+  await new Promise((r) => setImmediate(r))
+  assert.deepEqual(docker.execs.slice(1).map((e) => e.body.Cmd), [['bean-detach', 'w1']])
+})
+
+test('idle containers stop, ones with a window do not, and nothing is removed', async () => {
+  const { docker, clock, containers } = setup()
+  await containers.open(A, 'w1', 80, 24)
+  const b = await containers.open(B, 'w1', 80, 24)
+  b.leave()
+  clock.now += 999
+  await containers.stopIdle()
+  assert.equal((await containers.status(B)).state, 'running')
+  clock.now += 1
+  await containers.stopIdle()
+  assert.equal((await containers.status(B)).state, 'stopped')
+  clock.now += 1e6
+  await containers.stopIdle()
+  assert.equal((await containers.status(A)).state, 'running')
+  assert.ok(!docker.calls.some((c) => c.startsWith('remove')))
+})
+
+test('a container found running after a restart gets its full idle time', async () => {
+  const first = setup()
+  await first.containers.open(A, 'w1', 80, 24)
+  const clock = { now: 5e9 }
+  const again = createContainers({ docker: first.docker, image: () => 'x', limits, maxRunning: 2, idleMs: 1000, now: () => clock.now })
+  await again.stopIdle()
+  assert.equal((await again.status(A)).state, 'running')
+  clock.now += 1000
+  await again.stopIdle()
+  assert.equal((await again.status(A)).state, 'stopped')
+})
+
+test('a full server makes room from the idle, and otherwise says so', async () => {
+  const { containers } = setup()
+  const a = await containers.open(A, 'w1', 80, 24)
+  await containers.open(B, 'w1', 80, 24)
+  await assert.rejects(containers.open(C, 'w1', 80, 24), (e) => e instanceof Refused && !e.retry)
+  a.leave()
+  await containers.open(C, 'w1', 80, 24)
+  assert.equal((await containers.status(A)).state, 'stopped')
+})
+
+test('someone coming back is not idle, and a failed window is not left counted', async () => {
+  const { docker, containers } = setup({ maxRunning: 1 })
+  const a = await containers.open(A, 'w1', 80, 24)
+  a.leave()
+  // A's return and C's first window at once: A's container must survive it.
+  const [back, other] = await Promise.allSettled([containers.open(A, 'w2', 80, 24), containers.open(C, 'w1', 80, 24)])
+  assert.equal(back.status, 'fulfilled')
+  assert.ok(other.reason instanceof Refused)
+  assert.ok(!docker.calls.includes(`stop ${containerName(A)}`))
+  back.value.leave()
+  await containers.open(C, 'w1', 80, 24) // the refused id is free again
+})
+
+test('the check runs what users run, and is nobody\'s', async () => {
+  const body = checkBody({ image: 'x', limits })
+  assert.deepEqual(body.HostConfig, containerBody({ user: 'check', image: 'x', limits }).HostConfig)
+  assert.equal(body.Labels, undefined)
+  const docker = (StatusCode) => {
+    const done = []
+    const container = { start: async () => {}, wait: async () => ({ StatusCode }), remove: async () => void done.push('removed') }
+    return { done, getVolume: () => ({ remove: async () => {} }), getContainer: () => container, createContainer: async () => container }
+  }
+  await checkRuntime(docker(0), { image: 'x', limits })
+  const bad = docker(1)
+  await assert.rejects(checkRuntime(bad, { image: 'x', limits }))
+  assert.equal(bad.done.length, 2, 'the last one, and its own')
+})
+
+test('a reset keeps the storage, and an erase does not', async () => {
+  const { docker, containers } = setup()
+  await containers.open(A, 'w1', 80, 24, 'ada')
+  await containers.open(B, 'w1', 80, 24, 'bob')
+  assert.deepEqual(docker.boxes.get(containerName(A)).body.Cmd, ['bean-init', 'ada'])
+  await containers.reset(A)
+  assert.ok(docker.volumes.has(volumeName(A)))
+  await containers.erase(A)
+  await containers.erase(A) // nothing there is not an error
+  assert.deepEqual([...docker.volumes], [volumeName(B)])
+})
+
+test('reset removes the container, and before the image is ready says to wait', async () => {
+  let image = 'x'
+  const { containers } = setup({ image: () => image })
+  await containers.open(A, 'w1', 80, 24)
+  await containers.reset(A)
+  assert.equal((await containers.status(A)).state, 'none')
+  await containers.reset(A) // nothing there is not an error
+  image = null
+  await assert.rejects(containers.open(A, 'w2', 80, 24), (e) => e instanceof Refused && e.retry)
+})

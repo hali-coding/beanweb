@@ -1,5 +1,8 @@
 import { widest } from './shared.mjs'
 
+/** BeanContainer's app id. Here, as containers.mjs is not in every build. */
+export const CONTAINER_APP = 'beancontainer'
+
 /**
  * What a user may do: the configured defaults, widened by every group they are
  * in. A pure function, so the rule is tested without a database.
@@ -20,10 +23,15 @@ import { widest } from './shared.mjs'
  * is a session that never gets it whatever the policies say: a guest button is
  * open to whoever finds the page, and these are the organisation's files.
  *
+ * `allowContainer` is a switch like the others, off by default, and brings the
+ * app itself with it: `apps` being every app does not turn it on, and a list
+ * without it does not hide it. `containers: false` is a server that has none, or
+ * a session with nobody behind it to have one.
+ *
  * Admins get everything; the client still hides what an admin chooses to.
  */
 
-export function resolvePolicy({ defaults, groupPolicies = [], admin = false, persist = true, shared = true }) {
+export function resolvePolicy({ defaults, groupPolicies = [], admin = false, persist = true, shared = true, containers = false }) {
   if (admin) {
     return {
       apps: '*',
@@ -33,11 +41,13 @@ export function resolvePolicy({ defaults, groupPolicies = [], admin = false, per
       startup: defaults.startup ?? null,
       persist,
       sharedDrive: shared ? 'write' : 'none',
+      allowContainer: containers,
     }
   }
 
   let apps = defaults.apps === '*' ? '*' : new Set(defaults.apps)
   let { allowInstall, allowFactoryReset, allowShutdown } = defaults
+  let allowContainer = defaults.allowContainer ?? false
   let startup = defaults.startup ?? null
   let startupRank = null
   let sharedDrive = defaults.sharedDrive ?? 'none'
@@ -51,12 +61,16 @@ export function resolvePolicy({ defaults, groupPolicies = [], admin = false, per
     allowInstall ||= p.allowInstall
     allowFactoryReset ||= p.allowFactoryReset
     allowShutdown ||= p.allowShutdown
+    allowContainer ||= p.allowContainer ?? false
     sharedDrive = widest(sharedDrive, p.sharedDrive ?? 'none')
     if (p.startup !== null && startupRank === null) {
       startup = p.startup
       startupRank = p.priority
     }
   }
+
+  allowContainer &&= containers
+  if (allowContainer && apps !== '*') apps.add(CONTAINER_APP)
 
   return {
     apps: apps === '*' ? '*' : [...apps].sort(),
@@ -66,6 +80,7 @@ export function resolvePolicy({ defaults, groupPolicies = [], admin = false, per
     startup,
     persist,
     sharedDrive: shared ? sharedDrive : 'none',
+    allowContainer,
   }
 }
 

@@ -6,6 +6,7 @@ on:
     paths:
       - 'proserver/**'
       - 'prodeployer/**'
+      - 'proshell/**'
       - '.github/workflows/deploy-proserver-reusable.yml'
       - '.github/workflows/deploy-proserver-test.yml'
   workflow_dispatch:

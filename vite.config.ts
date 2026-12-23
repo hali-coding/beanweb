@@ -35,12 +35,26 @@ function edition(mode: string): Plugin {
   }
 }
 
+/**
+ * `WITH_BEANCONTAINER=false npm run build:pro` leaves the Linux shell out of the
+ * Pro build altogether. The Pro server's image takes a build argument of the
+ * same name (docs/pro.md). A typo must not quietly mean yes.
+ */
+function withBeanContainer(): boolean {
+  const v = process.env.WITH_BEANCONTAINER || 'true'
+  if (v !== 'true' && v !== 'false') throw new Error(`WITH_BEANCONTAINER: expected true or false, got "${v}"`)
+  return v === 'true'
+}
+
 export default defineConfig(({ mode }) => ({
   plugins: [react(), edition(mode)],
   // When this bundle was compiled, for About BeanWeb. Stamped once per
   // `vite build` (or per dev-server start), as an ISO string so the page
   // can render it in the reader's own zone and clock format.
-  define: { __BUILD_TIME__: JSON.stringify(new Date().toISOString()) },
+  define: {
+    __BUILD_TIME__: JSON.stringify(new Date().toISOString()),
+    __BEANCONTAINER__: JSON.stringify(withBeanContainer()),
+  },
   resolve: {
     alias: { '@': fileURLToPath(new URL('./src', import.meta.url)) },
   },
@@ -57,14 +71,16 @@ export default defineConfig(({ mode }) => ({
     // without any source change.
     proxy: {
       '/api/coffeeshop': {
-        target: 'http://localhost:8080',
+        target: process.env.STORE_URL ?? 'http://localhost:8080',
         changeOrigin: true,
       },
       // The Pro edition's server (proserver/, `npm run dev` there, :8090).
       // Not `changeOrigin`: the server checks the Origin of every write
       // against the address the browser is actually on.
       '/api/pro': {
-        target: 'http://localhost:8090',
+        target: process.env.PRO_URL ?? 'http://localhost:8090',
+        // BeanContainer's shell is a WebSocket.
+        ws: true,
       },
     },
   },

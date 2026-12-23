@@ -3,6 +3,7 @@ import { useFs } from '@/store/fs'
 import { usePackages } from '@/store/packages'
 import { useSettings } from '@/store/settings'
 import { clearProgress } from '@/lib/beanchallenge/progress'
+import { getContainer } from '@/lib/container'
 import { cancelInstalls, removePackage } from '@/lib/packages/install'
 
 /**
@@ -37,12 +38,16 @@ export function confirmFactoryReset(): Promise<boolean> {
  * - every installed package: index, payload and registration, including one
  *   still being installed (`cancelInstalls`)
  * - Bean Challenge's progress
+ * - a Pro user's Linux container and its storage, which are on the server
  *
  * Not `localStorage.clear()` plus a reload: a debounced write still pending
  * would land after the clear, and the packages store's open IndexedDB
  * connection would block a `deleteDatabase` indefinitely.
+ *
+ * Resolves to what could not be wiped, in words, or null. Only the container
+ * can fail, being the one thing here that is somewhere else.
  */
-export async function factoryReset(): Promise<void> {
+export async function factoryReset(): Promise<string | null> {
   // First, or an approved install still writing its payload is in no list
   // below and registers itself on the reset desktop once it finishes.
   await cancelInstalls()
@@ -52,4 +57,10 @@ export async function factoryReset(): Promise<void> {
   const installed = usePackages.getState().installed.map((p) => p.manifest.id)
   for (const id of installed) await removePackage(id)
   clearProgress()
+  try {
+    await getContainer()?.erase()
+  } catch (e) {
+    return `Your BeanContainer could not be reset, and still has everything that was in it.\n\n${(e as Error).message}`
+  }
+  return null
 }
