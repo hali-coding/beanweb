@@ -33,13 +33,20 @@ had="$(stat -c %s "$IMG")"
 # device may have no node in it.
 loop=''
 for _ in 1 2 3 4 5; do
-	dev="$(losetup -f)"
+	dev="$(losetup -f | cut -d' ' -f1)" # "/dev/loop8 (lost)" is one without a node
 	[ -b "$dev" ] || mknod "$dev" b 7 "${dev#/dev/loop}"
 	if losetup --direct-io=on "$dev" "$IMG"; then loop="$dev"; break; fi
 	sleep 1
 done
 [ -n "$loop" ] || { echo "shellsd: no loop device" >&2; exit 1; }
-mount -o pquota "$loop" /var/lib/docker
+# By name: that is what makes the kernel load XFS where nothing else uses it.
+# Left to guess, mount only tries what is loaded already. And a loop device is
+# the host's, so one that is no use has to be given back.
+mount -t xfs -o pquota "$loop" /var/lib/docker || {
+	losetup -d "$loop"
+	echo "shellsd: the disk could not be mounted. Does this host's kernel have XFS?" >&2
+	exit 1
+}
 losetup -d "$loop" # takes effect at unmount, so a killed container leaks none
 [ "$SIZE" -le "$had" ] || xfs_growfs /var/lib/docker >/dev/null
 
