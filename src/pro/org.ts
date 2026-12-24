@@ -1,4 +1,5 @@
 import { create } from 'zustand'
+import { can } from '@/lib/policy'
 import { BASE_URL } from './api'
 
 /**
@@ -13,17 +14,25 @@ import { BASE_URL } from './api'
  * used, and an Administrator's is the last one that should never go idle.
  */
 
-export interface OrgPolicy {
-  /** Null is every app. */
-  apps: string[] | null
+export interface Settings {
+  apps: '*' | string[]
   allowInstall: boolean
   allowFactoryReset: boolean
   allowShutdown: boolean
-  allowContainer: boolean
   sharedDrive: 'none' | 'read' | 'write'
-  /** Null leaves people their own list. */
-  startup: string[] | null
-  priority: number
+  /** `own` leaves people their own list. */
+  startup: 'own' | string[]
+}
+
+export interface OrgPolicy {
+  id: number
+  name: string
+  description: string
+  /** The one everybody has. It decides every setting, and any other only those it has. */
+  everyone: boolean
+  settings: Partial<Settings>
+  /** Ids of the groups it is given to. */
+  groups: number[]
 }
 
 export interface Membership {
@@ -58,7 +67,6 @@ export interface OrgGroup {
   description: string
   members: number
   roles: string[]
-  policy: OrgPolicy | null
 }
 
 export interface OrgRole {
@@ -92,15 +100,14 @@ export interface AuditEntry {
   detail: Record<string, unknown> | null
 }
 
-/** Under each permission, the policies that give it; null is everyone's. */
-type From = (string | null)[]
 export interface Effective {
-  policy: Omit<OrgPolicy, 'apps' | 'priority'> & { apps: '*' | string[] }
+  policy: Omit<Settings, 'startup'> & { startup: string[] | null; allowContainer: boolean }
   capabilities: string[]
   unrestricted: boolean
-  from: Record<'everyApp' | 'allowInstall' | 'allowFactoryReset' | 'allowShutdown' | 'allowContainer' | 'sharedRead' | 'sharedWrite' | 'startup', From> & {
-    apps: Record<string, From>
-  }
+  /** Theirs besides Everyone's, and the groups each comes through. */
+  policies: { name: string; groups: string[] }[]
+  /** Under each setting, the names of the policies that decide it; for apps, under each app or `*`. */
+  from: Record<Exclude<keyof Settings, 'apps'>, string[]> & { apps: Record<string, string[]> }
 }
 
 /* --- the server ------------------------------------------------------------ */
@@ -144,9 +151,12 @@ export const orgApi = {
   setMember: (group: number, user: number, on: boolean) => send(on ? 'PUT' : 'DELETE', `/groups/${group}/members/${user}`),
   setRole: (what: Holder, id: number, role: string, on: boolean) =>
     send(on ? 'PUT' : 'DELETE', `/${what}/${id}/roles/${encodeURIComponent(role)}`),
-  /** `group` null is everyone's. */
-  setPolicy: (group: number | null, policy: OrgPolicy) => send('PUT', group === null ? '/policy' : `/groups/${group}/policy`, policy),
-  deletePolicy: (group: number) => send('DELETE', `/groups/${group}/policy`),
+  createPolicy: (policy: { name: string; description: string }) => call<{ id: number }>('POST', '/policies', policy),
+  /** `settings` is all of them: one left out is no longer decided there. */
+  updatePolicy: (id: number, changes: Partial<Pick<OrgPolicy, 'name' | 'description' | 'settings'>>) =>
+    send('PATCH', `/policies/${id}`, changes),
+  deletePolicy: (id: number) => send('DELETE', `/policies/${id}`),
+  setGroupPolicy: (group: number, policy: number, on: boolean) => send(on ? 'PUT' : 'DELETE', `/groups/${group}/policies/${policy}`),
   audit: async (before?: number) =>
     (await call<{ entries: AuditEntry[] }>('GET', `/audit${before === undefined ? '' : `?before=${before}`}`)).entries,
 }
@@ -163,14 +173,15 @@ interface OrgStore {
   users: OrgUser[]
   groups: OrgGroup[]
   roles: OrgRole[]
-  everyone: OrgPolicy | null
+  /** Everyone's first. */
+  policies: OrgPolicy[]
   providers: OrgProvider[]
   /** Whether this server has BeanContainer at all. */
   containers: boolean
   load: () => Promise<void>
 }
 
-const EMPTY = { loaded: false, error: null, version: 0, self: 0, users: [], groups: [], roles: [], everyone: null, providers: [], containers: false }
+const EMPTY = { loaded: false, error: null, version: 0, self: 0, users: [], groups: [], roles: [], policies: [], providers: [], containers: false }
 
 let latest = 0
 
@@ -179,11 +190,11 @@ export const useOrg = create<OrgStore>((set, get) => ({
   load: async () => {
     const mine = ++latest
     try {
-      const [users, groups, roles, policy, providers] = await Promise.all([
+      const [users, groups, roles, policies, providers] = await Promise.all([
         call<{ self: number; users: OrgUser[] }>('GET', '/users'),
         call<{ groups: OrgGroup[] }>('GET', '/groups'),
         call<{ roles: OrgRole[] }>('GET', '/roles'),
-        call<{ policy: OrgPolicy }>('GET', '/policy'),
+        call<{ policies: OrgPolicy[] }>('GET', '/policies'),
         call<{ providers: OrgProvider[]; containers: boolean }>('GET', '/providers'),
       ])
       // A slower answer to an earlier question is older news.
@@ -196,7 +207,7 @@ export const useOrg = create<OrgStore>((set, get) => ({
         users: users.users,
         groups: groups.groups,
         roles: roles.roles,
-        everyone: policy.policy,
+        policies: policies.policies,
         providers: providers.providers,
         containers: providers.containers,
       })
@@ -211,15 +222,56 @@ export const resetOrg = () => useOrg.setState(EMPTY)
 
 /* --- rules ------------------------------------------------------------------ */
 
-export const holdsRole = (u: OrgUser) => u.roles.length > 0 || u.groups.some((g) => g.roles.length > 0)
+/** A shell of one's own puts nobody above anyone: `PERSONAL` in proserver/roles.mjs. */
+const PERSONAL = ['container.use']
+
+/** Whether they manage something here, by a role of their own or a group's. A role not known is taken to. */
+export const manages = (target: OrgUser | OrgGroup) => {
+  const { roles } = useOrg.getState()
+  return ('username' in target ? allRoles(target) : target.roles).some((id) => {
+    const role = roles.find((r) => r.id === id)
+    return !role || role.capabilities.some((cap) => !PERSONAL.includes(cap))
+  })
+}
 
 /** Whether someone who `can` may change this person, or this group. */
-export const mayChange = (target: OrgUser | OrgGroup, can: (cap: string) => boolean) =>
-  can('roles.manage') || !('username' in target ? holdsRole(target) : target.roles.length > 0)
+export const mayChange = (target: OrgUser | OrgGroup, can: (cap: string) => boolean) => can('roles.manage') || !manages(target)
+
+/** Whether they may say who is in it, or delete it: for a group with any role, that is handing one out. */
+export const mayFill = (group: OrgGroup, can: (cap: string) => boolean) => can('roles.manage') || !group.roles.length
+
+/** For a Picker: the groups they may put someone in, each with the roles that hands out. */
+export const fillable = (groups: OrgGroup[], roles: OrgRole[]) =>
+  groups
+    .filter((g) => mayFill(g, can))
+    .map((g) => ({ id: g.id, name: g.name, detail: g.description, gives: roleNames(g.roles, roles).join(', ') }))
 
 export const roleNames = (ids: string[], roles: OrgRole[]) => ids.map((id) => roles.find((r) => r.id === id)?.name ?? id)
 
 export const allRoles = (u: OrgUser) => [...new Set([...u.roles, ...u.groups.flatMap((g) => g.roles)])]
+
+/** Everyone with a role, whichever way. A guest has none, even in a group that gives it. */
+export const holdersOf = (role: string, users: OrgUser[], providers: OrgProvider[]) => {
+  const guests = new Set(providers.filter((p) => p.kind === 'anonymous').map((p) => p.id))
+  return users.filter((u) => !guests.has(u.provider) && (u.roles.includes(role) || u.groups.some((g) => g.roles.includes(role))))
+}
+
+/** Everyone a policy reaches. */
+export const reachedBy = (policy: OrgPolicy, users: OrgUser[]) => {
+  const given = new Set(policy.groups)
+  return policy.everyone ? users : users.filter((u) => u.groups.some((g) => given.has(g.id)))
+}
+
+/** Ways of narrowing the list of users, besides searching it. */
+export const FILTERS: Record<string, { label: string; test: (u: OrgUser) => boolean }> = {
+  all: { label: 'All users', test: () => true },
+  role: { label: 'With a role', test: (u) => allRoles(u).length > 0 },
+  loose: { label: 'In no group', test: (u) => !u.groups.length },
+  now: { label: 'Logged in now', test: (u) => u.sessions > 0 },
+  never: { label: 'Never logged in', test: (u) => !u.lastLogin },
+  locked: { label: 'Locked', test: (u) => !!u.account?.locked },
+  disabled: { label: 'Disabled', test: (u) => u.disabled },
+}
 
 export function statusOf(u: OrgUser, providers: OrgProvider[]): string {
   if (u.disabled) return 'Disabled'
@@ -230,20 +282,46 @@ export function statusOf(u: OrgUser, providers: OrgProvider[]): string {
   return u.sessions ? 'Logged in' : ''
 }
 
-/** What a group's policy starts as: adding nothing to everyone's. */
-export const NEW_POLICY: OrgPolicy = {
-  apps: [],
-  allowInstall: false,
-  allowFactoryReset: false,
-  allowShutdown: false,
-  allowContainer: false,
-  sharedDrive: 'none',
-  startup: null,
-  priority: 100,
+/** Whether they may change this policy: it changes each group that has it. */
+export const mayEdit = (policy: OrgPolicy, groups: OrgGroup[], can: (cap: string) => boolean) =>
+  can('policies.manage') && groups.every((g) => !policy.groups.includes(g.id) || mayChange(g, can))
+
+export const policiesOf = (group: OrgGroup, policies: OrgPolicy[]) => policies.filter((p) => p.groups.includes(group.id))
+
+/** What a policy decides, in words. `brief` counts the apps. */
+export function describeSettings(s: Partial<Settings>, brief = false): string {
+  const may = (on: boolean | undefined, what: string) => on !== undefined && (on ? what : `no ${what}`)
+  return [
+    s.apps === '*' && 'every app',
+    Array.isArray(s.apps) &&
+      (!s.apps.length ? 'no apps' : brief ? `${s.apps.length} app${s.apps.length === 1 ? '' : 's'}` : `apps: ${s.apps.join(', ')}`),
+    may(s.allowInstall, 'installing'),
+    may(s.allowFactoryReset, 'factory reset'),
+    may(s.allowShutdown, 'shutdown'),
+    s.sharedDrive && `shared drive: ${s.sharedDrive}`,
+    s.startup === 'own' && 'opens their own list',
+    Array.isArray(s.startup) && `opens: ${s.startup.join(', ') || 'nothing'}`,
+  ]
+    .filter(Boolean)
+    .join('; ')
 }
 
-export const when = (iso: string | null) =>
-  iso ? new Date(iso).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' }) : 'Never'
+// One for all: making a formatter is slow, and a list asks for hundreds.
+const dates = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' })
+export const when = (iso: string | null) => (iso ? dates.format(new Date(iso)) : 'Never')
+
+/** For a list, which has room for the day. */
+const days = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium' })
+export const day = (iso: string | null) => (iso ? days.format(new Date(iso)) : 'Never')
+
+/** By name, with team-2 before team-10. */
+export const { compare } = new Intl.Collator(undefined, { numeric: true })
+
+/** A few names and how many more. Never all of them: there may be hundreds. */
+export const some = (names: string[], few = 3) =>
+  names.length > few + 1 ? `${names.slice(0, few).join(', ')} and ${names.length - few} more` : names.join(', ')
+
+export const count = (n: number, what: string, many = `${what}s`) => `${n.toLocaleString()} ${n === 1 ? what : many}`
 
 const ACTIONS: Record<string, string> = {
   'user.create': 'Made account',
@@ -265,31 +343,28 @@ const ACTIONS: Record<string, string> = {
   'group.member.remove': 'Removed member',
   'group.role.add': 'Gave role',
   'group.role.remove': 'Took role',
-  'policy.set': 'Set policy',
-  'policy.delete': 'Removed policy',
+  'group.policy.add': 'Gave policy',
+  'group.policy.remove': 'Took policy',
+  'policy.create': 'Made policy',
+  'policy.set': 'Changed policy',
+  'policy.delete': 'Deleted policy',
   'app.deploy': 'Deployed service',
   'app.rollback': 'Rolled back service',
   'app.stop': 'Stopped service',
 }
 export const actionName = (action: string) => ACTIONS[action] ?? action
 
-/** The rest of a log line, in words. A policy is spelled out by what it turns on. */
+/** The rest of a log line, in words. */
 export function describeEntry(e: AuditEntry): string {
-  const d = e.detail
-  if (!d) return ''
-  if (e.action === 'policy.set') {
-    const on = [
-      Array.isArray(d.apps) ? (d.apps.length ? `apps: ${d.apps.join(', ')}` : 'no apps') : 'every app',
-      d.allowInstall && 'installing',
-      d.allowFactoryReset && 'factory reset',
-      d.allowShutdown && 'shutdown',
-      d.allowContainer && 'BeanContainer',
-      d.sharedDrive !== 'none' && `shared drive: ${String(d.sharedDrive)}`,
-      Array.isArray(d.startup) && `opens: ${d.startup.join(', ') || 'nothing'}`,
-    ]
-    return on.filter(Boolean).join('; ')
+  const d = e.detail ?? {}
+  // From before policies had names, when null was every app, and people's own list.
+  if (e.action === 'policy.set' && 'priority' in d) {
+    const old = d as unknown as Settings
+    return describeSettings({ ...old, apps: old.apps ?? '*', startup: old.startup ?? 'own' })
   }
   return Object.entries(d)
-    .map(([k, v]) => `${k}: ${Array.isArray(v) ? v.join(', ') || 'none' : String(v)}`)
+    .map(([k, v]) =>
+      k === 'settings' ? describeSettings(v as Partial<Settings>) || 'decides nothing' : `${k}: ${Array.isArray(v) ? v.join(', ') || 'none' : String(v)}`,
+    )
     .join('; ')
 }

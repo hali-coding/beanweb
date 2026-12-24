@@ -16,11 +16,28 @@ import { createSession, upsertUser } from '../store.mjs'
 export const DB = process.env.TEST_DATABASE_URL
 export const needsDb = DB ? {} : { skip: 'TEST_DATABASE_URL is not set' }
 
+/** A policy that gives little, for telling what something else adds to it. */
+export const NARROW = {
+  apps: ['tracker', 'styledit', 'terminal', 'preferences'],
+  allowInstall: false, allowFactoryReset: false, allowShutdown: false, sharedDrive: 'none', startup: 'own',
+}
+
+/** Make a policy and give it to a group. */
+export async function give(app, groupId, settings, name = `for ${groupId}`) {
+  const id = await directory.createPolicy(app.pool, app.by, { name, settings })
+  await directory.setGroupPolicy(app.pool, app.by, groupId, id, true)
+  return id
+}
+
+export const setEveryone = async (app, settings) =>
+  directory.updatePolicy(app.pool, app.by, (await directory.everyonePolicy(app.pool)).id, { settings: { ...NARROW, ...settings } })
+
 /**
  * A server on a free port, in a schema of its own, with `env` on top of a
  * working config. `withOrigin` is for what needs the server's address before
  * it is configured -- an identity provider's registered redirect URI -- and
- * returns more env. `everyone` is on top of the policy a new database has.
+ * returns more env. `everyone` narrows Everyone's policy to NARROW with these on
+ * top; without it, it is as open as on any new server.
  */
 export async function startApp(env = {}, { withOrigin, recheckMs, everyone } = {}) {
   const schema = `t_${randomBytes(6).toString('hex')}`
@@ -45,7 +62,7 @@ export async function startApp(env = {}, { withOrigin, recheckMs, everyone } = {
   await migrate(pool)
   const providers = createProviders(config, { pool })
   const by = { cli: true, name: 'test', config }
-  if (everyone) await directory.setPolicy(pool, by, null, { ...directory.FIRST_POLICY, ...everyone })
+  if (everyone) await setEveryone({ pool, by }, everyone)
   const app = createApp({ config, pool, providers, recheckMs })
   server.on('request', app)
   server.on('upgrade', app.upgrade)

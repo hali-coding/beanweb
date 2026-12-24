@@ -8,7 +8,7 @@ import { needsDb, startApp } from './helpers.mjs'
 import * as directory from '../directory.mjs'
 import * as store from '../store.mjs'
 import { containerKey, createContainers } from '../containers.mjs'
-import { resolvePolicy } from '../policy.mjs'
+import { OPEN, resolvePolicy } from '../policy.mjs'
 
 /** BeanContainer's gate, against a stand-in for the broker that echoes. */
 
@@ -45,16 +45,13 @@ async function startBroker() {
   })
 }
 
-test('a container is a switch of its own, never part of "every app"', () => {
-  const defaults = { apps: null, allowInstall: true, allowFactoryReset: true, allowShutdown: true, startup: null }
-  assert.equal(resolvePolicy({ defaults, containers: true }).allowContainer, false)
-  assert.equal(resolvePolicy({ defaults, unrestricted: true, containers: true }).allowContainer, true)
-  assert.equal(resolvePolicy({ defaults, unrestricted: true }).allowContainer, false, 'not on a server without them')
-  const listed = resolvePolicy({
-    defaults: { ...defaults, apps: ['tracker'] }, containers: true,
-    groupPolicies: [{ name: 'power', apps: [], priority: 1, startup: null, allowContainer: true }],
-  })
-  assert.deepEqual(listed.apps, ['beancontainer', 'tracker'], 'the switch brings the app with it')
+test('a container is a permission of its own, never part of "every app"', () => {
+  const everyone = { name: 'Everyone', settings: OPEN }
+  assert.equal(resolvePolicy({ everyone }).allowContainer, false)
+  assert.equal(resolvePolicy({ everyone, unrestricted: true, container: true }).allowContainer, true)
+  assert.equal(resolvePolicy({ everyone, unrestricted: true }).allowContainer, false)
+  const listed = resolvePolicy({ everyone, policies: [{ name: 'few', settings: { apps: ['tracker'] } }], container: true })
+  assert.deepEqual(listed.apps, ['beancontainer', 'tracker'], 'it brings the app with it')
 })
 
 test('a container key is a person, not a row number', () => {
@@ -74,10 +71,7 @@ describe('BeanContainer', needsDb, () => {
     client.jar.set(app.origin, new Map([['beanweb_pro_session', token]]))
     return { user, client, token, key: containerKey(user) }
   }
-  const allow = (allowContainer) =>
-    directory.setPolicy(app.pool, app.by, power, {
-      apps: [], allowInstall: false, allowFactoryReset: false, allowShutdown: false, startup: null, priority: 1, sharedDrive: 'none', allowContainer,
-    })
+  const allow = (on) => directory.setRole(app.pool, app.by, 'group', power, 'beancontainer', on)
 
   /** Open the shell; resolves to the refusal's status, or the live socket. */
   const attach = (cookie, origin = app.origin) =>
@@ -200,10 +194,10 @@ describe('BeanContainer', needsDb, () => {
     assert.deepEqual(await store.containerRemovals(app.pool), [])
   })
 
-  test('the session says so, and a group policy round-trips', async () => {
+  test('the session says so, and it is nothing but a shell', async () => {
     assert.equal((await ada.client.json('/api/pro/session')).body.policy.allowContainer, true)
     assert.equal((await bob.client.json('/api/pro/session')).body.policy.allowContainer, false)
-    assert.equal((await directory.listGroups(app.pool)).find((g) => g.name === 'power').policy.allowContainer, true)
+    assert.equal((await ada.client.json('/api/pro/admin/users')).status, 403)
   })
 })
 

@@ -9,9 +9,10 @@ import pg from 'pg'
 import { run } from '../accounts.mjs'
 import { createPool, migrate } from '../db.mjs'
 import * as directory from '../directory.mjs'
+import { OPEN } from '../policy.mjs'
 import { CAPABILITIES } from '../roles.mjs'
 import * as store from '../store.mjs'
-import { DB, needsDb, signedIn, startApp } from './helpers.mjs'
+import { DB, give, NARROW, needsDb, setEveryone, signedIn, startApp } from './helpers.mjs'
 
 /** The organisation: roles, who may change whom, policies, and the way back in. */
 
@@ -27,9 +28,10 @@ const login = (app, username, password = PASSWORD) =>
   app.client().json('/api/pro/auth/local/login', { method: 'POST', body: JSON.stringify({ username, password }) })
 
 describe('roles', needsDb, () => {
-  let app, root, people, rules, audit, plain, eve, sales, helpers
+  let app, root, people, rules, audit, plain, eve, sales, helpers, everyone
   before(async () => {
-    app = await startApp({ AUTH_PROVIDERS: 'local,okta,kiosk', ...OKTA, BOOTSTRAP_ADMIN: 'group:founders' })
+    app = await startApp({ AUTH_PROVIDERS: 'local,okta,kiosk', ...OKTA, BOOTSTRAP_ADMIN: 'group:founders' }, { everyone: {} })
+    everyone = (await directory.everyonePolicy(app.pool)).id
     root = await signedIn(app, 'root', { role: 'administrator' })
     people = await signedIn(app, 'people', { role: 'user-manager' })
     rules = await signedIn(app, 'rules', { role: 'policy-manager' })
@@ -44,13 +46,21 @@ describe('roles', needsDb, () => {
 
   test('the built-in ones are made of capabilities the server knows', async () => {
     const roles = await directory.listRoles(app.pool)
-    assert.deepEqual(roles.map((r) => r.id), ['administrator', 'user-manager', 'policy-manager', 'auditor'])
+    assert.deepEqual(roles.map((r) => r.id), ['administrator', 'user-manager', 'policy-manager', 'auditor', 'beancontainer'])
     assert.deepEqual([...roles[0].capabilities].sort(), [...CAPABILITIES].sort())
     for (const r of roles) for (const cap of r.capabilities) assert.ok(CAPABILITIES.includes(cap), cap)
   })
 
+  test('a long list is squeezed for a browser that can take it, and is the same list', async () => {
+    const ask = (encoding) => root.client.fetch(`${ADMIN}/users`, { headers: { 'accept-encoding': encoding } })
+    const [small, plainly] = [await ask('gzip'), await ask('identity')]
+    assert.equal(small.headers.get('content-encoding'), 'gzip')
+    assert.equal(small.headers.get('cache-control'), 'no-store')
+    assert.equal(plainly.headers.get('content-encoding'), null)
+    assert.deepEqual(await small.json(), await plainly.json())
+  })
+
   test('every route asks for its own capability', async () => {
-    const policy = directory.FIRST_POLICY
     const nobody = 999999
     // [method, path, body, who may]. The targets do not exist, so allowed is anything but 403.
     const routes = [
@@ -58,7 +68,7 @@ describe('roles', needsDb, () => {
       ['GET', `/users/${eve.id}/effective`, undefined, [root, people, rules, audit]],
       ['GET', '/groups', undefined, [root, people, rules, audit]],
       ['GET', '/roles', undefined, [root, people, rules, audit]],
-      ['GET', '/policy', undefined, [root, people, rules, audit]],
+      ['GET', '/policies', undefined, [root, people, rules, audit]],
       ['GET', '/providers', undefined, [root, people, rules, audit]],
       ['GET', '/audit', undefined, [root, audit]],
       ['POST', '/users', {}, [root, people]],
@@ -72,9 +82,11 @@ describe('roles', needsDb, () => {
       ['DELETE', `/groups/${nobody}`, undefined, [root, people]],
       ['PUT', `/groups/${nobody}/members/${nobody}`, undefined, [root, people]],
       ['DELETE', `/groups/${nobody}/members/${nobody}`, undefined, [root, people]],
-      ['PUT', '/policy', policy, [root, rules]],
-      ['PUT', `/groups/${nobody}/policy`, policy, [root, rules]],
-      ['DELETE', `/groups/${nobody}/policy`, undefined, [root, rules]],
+      ['POST', '/policies', {}, [root, rules]],
+      ['PATCH', `/policies/${nobody}`, { settings: {} }, [root, rules]],
+      ['DELETE', `/policies/${nobody}`, undefined, [root, rules]],
+      ['PUT', `/groups/${nobody}/policies/${nobody}`, undefined, [root, rules]],
+      ['DELETE', `/groups/${nobody}/policies/${nobody}`, undefined, [root, rules]],
       ['PUT', `/users/${nobody}/roles/auditor`, undefined, [root]],
       ['DELETE', `/users/${nobody}/roles/auditor`, undefined, [root]],
       ['PUT', `/groups/${nobody}/roles/auditor`, undefined, [root]],
@@ -134,24 +146,137 @@ describe('roles', needsDb, () => {
     assert.equal((await member.client.json(`${ADMIN}/users`)).status, 200)
   })
 
+  test('a shell puts nobody out of reach, but only an Administrator hands it out', async () => {
+    const devs = await directory.createGroup(app.pool, app.by, { name: 'devs' })
+    await directory.setRole(app.pool, app.by, 'group', devs, 'beancontainer', true)
+    const dev = await signedIn(app, 'dev', { groups: ['devs'] })
+    const status = async (who, ...args) => (await send(who, ...args)).status
+    assert.equal(await status(people, 'PATCH', `/users/${dev.id}`, { displayName: 'Dev' }), 200)
+    assert.equal(await status(people, 'PUT', `/groups/${sales}/members/${dev.id}`), 200)
+    assert.equal(await status(people, 'PATCH', `/groups/${devs}`, { description: 'x' }), 200)
+    const few = (await send(rules, 'POST', '/policies', { name: 'Few', settings: { apps: [] } })).body.id
+    assert.equal(await status(rules, 'PUT', `/groups/${devs}/policies/${few}`), 200)
+    assert.equal(await status(rules, 'DELETE', `/policies/${few}`), 200)
+
+    for (const who of [people, rules]) {
+      assert.equal(await status(who, 'PUT', `/users/${plain.id}/roles/beancontainer`), 403)
+      assert.equal(await status(who, 'PUT', `/groups/${sales}/roles/beancontainer`), 403)
+    }
+    assert.equal(await status(people, 'PUT', `/groups/${devs}/members/${plain.id}`), 403)
+    assert.equal(await status(people, 'DELETE', `/groups/${devs}`), 403)
+    assert.equal(await status(people, 'POST', '/users', { username: 'mole', password: PASSWORD, groups: [devs] }), 403)
+    // It was a policy's once. Whoever still sends that is told.
+    const old = await send(root, 'POST', '/policies', { name: 'Shells', settings: { allowContainer: true } })
+    assert.equal(old.status, 400)
+    assert.match(old.body.error, /role/)
+    // Beside a role that manages something, it does not hide that one.
+    await directory.setRole(app.pool, app.by, 'user', dev.id, 'auditor', true)
+    assert.equal(await status(people, 'PATCH', `/users/${dev.id}`, { displayName: 'x' }), 403)
+    await directory.deleteUser(app.pool, app.by, dev.id)
+    await directory.deleteGroup(app.pool, app.by, devs)
+  })
+
+  test('policies have names, and Everyone\'s is not like the others', async () => {
+    const made = await send(rules, 'POST', '/policies', { name: ' Kiosk ', description: 'Reception', settings: { apps: ['tracker'], allowInstall: null } })
+    const { id } = made.body
+    const listed = async () => (await get(audit, '/policies')).policies
+    assert.deepEqual((await listed()).map((p) => [p.name, p.everyone]), [['Everyone', true], ['Kiosk', false]])
+    assert.deepEqual((await listed())[1], { id, name: 'Kiosk', description: 'Reception', everyone: false, settings: { apps: ['tracker'] }, groups: [] })
+    assert.equal((await send(rules, 'POST', '/policies', { name: 'KIOSK' })).status, 409)
+    assert.equal((await send(rules, 'POST', '/policies', { name: 'everyone' })).status, 409)
+    assert.equal((await send(rules, 'PATCH', `/policies/${id}`, { name: 'kiosk' })).status, 200, 'its own name, spelled otherwise')
+    assert.equal((await send(rules, 'PATCH', `/policies/${id}`, { name: 'Everyone' })).status, 409)
+
+    await send(rules, 'PUT', `/groups/${sales}/policies/${id}`)
+    assert.equal((await send(rules, 'PUT', `/groups/${sales}/policies/${id}`)).status, 200, 'twice is once')
+    assert.deepEqual((await listed())[1].groups, [sales])
+    assert.deepEqual((await eve.client.json('/api/pro/session')).body.policy.apps, ['tracker'])
+    await send(rules, 'PATCH', `/policies/${id}`, { settings: {} })
+    assert.deepEqual((await eve.client.json('/api/pro/session')).body.policy.apps, [...NARROW.apps].sort())
+
+    for (const settings of [{ priority: 1 }, { apps: null, startup: 'mine' }, { apps: 'tracker' }, { allowInstall: 1 }, { sharedDrive: 'all' }, []]) {
+      assert.equal((await send(root, 'PATCH', `/policies/${id}`, { settings })).status, 400, JSON.stringify(settings))
+    }
+    assert.equal((await send(rules, 'DELETE', `/policies/${id}`)).status, 200)
+
+    assert.equal((await send(root, 'DELETE', `/policies/${everyone}`)).status, 409)
+    assert.equal((await send(root, 'PATCH', `/policies/${everyone}`, { name: 'All' })).status, 409)
+    assert.equal((await send(root, 'PUT', `/groups/${sales}/policies/${everyone}`)).status, 409)
+    const half = await send(root, 'PATCH', `/policies/${everyone}`, { settings: { apps: '*' } })
+    assert.deepEqual([half.status, /allowInstall/.test(half.body.error)], [400, true])
+  })
+
   test('a policy manager cannot give more than they have', async () => {
-    const no = async (path, body, about) => {
-      const r = await send(rules, 'PUT', path, { apps: [], ...body })
-      assert.equal(r.status, 403, JSON.stringify(body))
+    const no = async (method, path, body, about) => {
+      const r = await send(rules, method, path, body)
+      assert.equal(r.status, 403, `${method} ${path} ${JSON.stringify(body)}`)
       assert.match(r.body.error, about)
     }
-    for (const path of ['/policy', `/groups/${sales}/policy`]) {
-      await no(path, { apps: null }, /every app/)
-      await no(path, { apps: ['basic'] }, /basic/)
-      await no(path, { allowContainer: true }, /BeanContainer/)
-      await no(path, { sharedDrive: 'read' }, /shared drive/)
+    const wide = await directory.createPolicy(app.pool, app.by, { name: 'Wide', settings: { apps: '*', sharedDrive: 'write' } })
+    for (const [settings, about] of [[{ apps: '*' }, /every app/], [{ apps: ['basic'] }, /basic/], [{ sharedDrive: 'read' }, /shared drive/]]) {
+      await no('POST', '/policies', { name: 'More', settings }, about)
+      await no('PATCH', `/policies/${everyone}`, { settings: { ...NARROW, ...settings } }, about)
     }
-    await no(`/groups/${helpers}/policy`, {}, /group that has one/)
-    assert.equal((await send(rules, 'PUT', `/groups/${sales}/policy`, { apps: ['terminal'] })).status, 200)
-    // What someone else gave may stay, and be taken away.
-    await send(root, 'PUT', `/groups/${sales}/policy`, { apps: null, sharedDrive: 'write' })
-    assert.equal((await send(rules, 'PUT', `/groups/${sales}/policy`, { apps: null, sharedDrive: 'read' })).status, 200)
-    assert.equal((await send(rules, 'DELETE', `/groups/${sales}/policy`)).status, 200)
+    // Someone else's may be narrowed, but not handed out: least of all to a group of their own.
+    const mine = await directory.createGroup(app.pool, app.by, { name: 'mine' })
+    await directory.addMember(app.pool, app.by, mine, rules.id)
+    for (const g of [sales, mine]) await no('PUT', `/groups/${g}/policies/${wide}`, undefined, /every app/)
+    await directory.setGroupPolicy(app.pool, app.by, sales, wide, true)
+    assert.equal((await send(rules, 'PATCH', `/policies/${wide}`, { settings: { apps: '*', sharedDrive: 'read' } })).status, 200)
+
+    // Nor lift what holds them back, whichever way.
+    await setEveryone(app, OPEN)
+    const tight = await give(app, mine, { apps: ['tracker'], allowInstall: false }, 'Tight')
+    await no('DELETE', `/groups/${mine}/policies/${tight}`, undefined, /every app/)
+    await no('DELETE', `/policies/${tight}`, undefined, /every app/)
+    await no('PATCH', `/policies/${tight}`, { settings: { apps: ['tracker'] } }, /installing/)
+    assert.equal((await send(rules, 'PATCH', `/policies/${tight}`, { settings: { apps: [], allowInstall: false } })).status, 200)
+    await setEveryone(app, {})
+
+    // A policy of a group they may not change is not theirs to change either.
+    await no('PUT', `/groups/${helpers}/policies/${tight}`, undefined, /group that has one/)
+    await directory.setGroupPolicy(app.pool, app.by, helpers, tight, true)
+    await no('PATCH', `/policies/${tight}`, { description: 'x' }, /group that has one/)
+    await no('DELETE', `/policies/${tight}`, undefined, /group that has one/)
+    for (const id of [wide, tight]) await directory.deletePolicy(app.pool, app.by, id)
+    await directory.deleteGroup(app.pool, app.by, mine)
+  })
+
+  test('what they have is looked at when the change is made, not when it was asked for', async () => {
+    const lent = await directory.createGroup(app.pool, app.by, { name: 'lent' })
+    const loan = await give(app, lent, { apps: ['basic'] }, 'Loan')
+    await directory.addMember(app.pool, app.by, lent, rules.id)
+    const c = await app.pool.connect()
+    let asked
+    try {
+      // Someone else is halfway through taking it away.
+      await c.query('BEGIN')
+      await c.query('LOCK TABLE roles IN SHARE ROW EXCLUSIVE MODE')
+      const { rows: [me] } = await c.query('SELECT pg_backend_pid() AS pid')
+      await c.query('DELETE FROM policies WHERE id = $1', [loan])
+      asked = send(rules, 'POST', '/policies', { name: 'Passed on', settings: { apps: ['basic'] } })
+      for (let waiting = false, end = Date.now() + 5000; !waiting; ) {
+        assert.ok(Date.now() < end, 'the request never came to the lock')
+        const { rows } = await app.pool.query('SELECT 1 FROM pg_stat_activity WHERE $1 = ANY (pg_blocking_pids(pid))', [me.pid])
+        waiting = rows.length > 0
+      }
+      await c.query('COMMIT')
+    } finally {
+      c.release()
+    }
+    const r = await asked
+    assert.equal(r.status, 403)
+    assert.match(r.body.error, /basic/)
+    await directory.deleteGroup(app.pool, app.by, lent)
+  })
+
+  test('a user whose provider is gone from the settings is listed all the same', async () => {
+    const id = await directory.createLocalUser(app.pool, app.by, { provider: 'gone', username: 'left', displayName: 'Left', passwordHash: '', groupNames: [] })
+    await app.pool.query("UPDATE local_accounts SET failed_count = 99, last_failed_at = now() WHERE provider = 'gone'")
+    const { status, body } = await root.client.json(`${ADMIN}/users`)
+    assert.equal(status, 200)
+    assert.deepEqual(body.users.find((u) => u.id === id).account, { failures: 99, locked: false })
+    await directory.deleteUser(app.pool, app.by, id)
   })
 
   test('nobody removes themselves, or the last Administrator', async () => {
@@ -249,12 +374,12 @@ describe('roles', needsDb, () => {
   })
 
   test('the effective policy says where each part is from', async () => {
-    await send(root, 'PUT', `/groups/${sales}/policy`, { apps: ['draw'], allowInstall: true })
+    const art = await give(app, sales, { apps: ['draw'], allowInstall: true }, 'Art')
     const e = await get(audit, `/users/${eve.id}/effective`)
-    assert.deepEqual(e.policy.apps, ['draw', 'preferences', 'styledit', 'terminal', 'tracker'])
-    assert.deepEqual(e.from.apps.draw, ['sales'])
-    assert.deepEqual(e.from.apps.tracker, [null])
-    assert.deepEqual(e.from.allowInstall, ['sales'])
+    assert.deepEqual(e.policy.apps, ['draw'])
+    assert.deepEqual(e.policies, [{ name: 'Art', groups: ['sales'] }])
+    assert.deepEqual([e.from.apps, e.from.allowInstall, e.from.allowShutdown], [{ draw: ['Art'] }, ['Art'], ['Everyone']])
+    await directory.deletePolicy(app.pool, app.by, art)
     assert.equal(e.unrestricted, false)
     assert.equal((await get(audit, `/users/${root.id}/effective`)).unrestricted, true)
   })
@@ -351,10 +476,12 @@ describe('the way back in', needsDb, () => {
   })
 
   test('and an account that was removed is made again', async () => {
+    const { id } = await directory.findLocalUser(app.pool, 'local', 'ada')
     await cli('remove', 'ada', '--force')
     assert.equal(await directory.countAdministrators(app.pool, app.config), 0)
     await cli('rescue', 'ada')
     assert.equal(await isAdmin('ada'), true)
+    assert.equal(String((await directory.findLocalUser(app.pool, 'local', 'ada')).id), String(id), 'with the desktop it had, not beside it')
   })
 
   test('works for someone who signs in elsewhere, but not for the guest or a stranger', async () => {
@@ -381,14 +508,90 @@ describe('the way back in', needsDb, () => {
     assert.match((await cli('grant', 'group:ops', 'auditor'))[0], /group ops now has/)
     await assert.rejects(cli('grant', 'olga', 'wizard'), /no role "wizard"/)
     assert.match((await cli('users')).join('\n'), /okta:olga .*roles: administrator/)
-    assert.equal((await cli('roles')).length, 4)
-    await directory.setPolicy(app.pool, app.by, null, { ...directory.FIRST_POLICY, apps: [], startup: ['tetris'] })
+    assert.equal((await cli('roles')).length, 5)
+    await setEveryone(app, { apps: [], startup: ['tetris'] })
     await cli('reset-policy', 'everyone')
-    assert.deepEqual(await directory.everyonePolicy(app.pool), { ...directory.FIRST_POLICY, name: undefined })
+    assert.deepEqual((await directory.everyonePolicy(app.pool)).settings, OPEN)
+    await directory.createPolicy(app.pool, app.by, { name: 'Kiosk', settings: { apps: [] } })
+    assert.match((await cli('assign', 'ops', 'kiosk'))[0], /ops now has the policy Kiosk/)
+    assert.match((await cli('policies'))[1], /^Kiosk {2}groups: ops {2}\{"apps":\[\]\}$/)
+    assert.match((await cli('unassign', 'ops', 'Kiosk'))[0], /now does not have/)
+    assert.match((await cli('unassign', 'ops', 'Kiosk'))[0], /already/)
+    await cli('reset-policy', 'Kiosk')
+    assert.deepEqual((await directory.listPolicies(app.pool))[1].settings, {})
+    await assert.rejects(cli('assign', 'ops', 'nope'), /no policy named nope/)
     await cli('grant', 'olga', 'auditor')
     const last = (await directory.readAudit(app.pool))[0]
     assert.deepEqual([last.actor, last.action, last.target], ['cli', 'user.role.add', 'okta:olga'])
   })
+})
+
+test('a group whose policy gave BeanContainer has the role after migrating', needsDb, async () => {
+  const schema = `t_${randomBytes(6).toString('hex')}`
+  const pool = createPool(DB, { schema })
+  const from = fileURLToPath(new URL('../migrations/', import.meta.url))
+  const dir = mkdtempSync(join(tmpdir(), 'migrations-'))
+  try {
+    await pool.query(`CREATE SCHEMA ${schema}`)
+    for (const f of readdirSync(from).filter((f) => f < '008')) cpSync(join(from, f), join(dir, f))
+    await migrate(pool, dir)
+    await pool.query(`INSERT INTO groups (name) VALUES ('devs'), ('staff')`)
+    await pool.query(`INSERT INTO policies (group_id, apps, allow_container) SELECT id, '{draw}', name = 'devs' FROM groups`)
+    await migrate(pool)
+    const groups = await directory.listGroups(pool)
+    assert.deepEqual(groups.map((g) => [g.name, g.roles]), [['devs', ['beancontainer']], ['staff', []]])
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+    await pool.query(`DROP SCHEMA ${schema} CASCADE`)
+    await pool.end()
+  }
+})
+
+test('group policies become named ones that take nothing away', needsDb, async () => {
+  const from = fileURLToPath(new URL('../migrations/', import.meta.url))
+  // Everyone's as it was made, and as somebody has set it.
+  for (const changed of [false, true]) {
+    const schema = `t_${randomBytes(6).toString('hex')}`
+    const pool = createPool(DB, { schema })
+    const dir = mkdtempSync(join(tmpdir(), 'migrations-'))
+    try {
+      await pool.query(`CREATE SCHEMA ${schema}`)
+      for (const f of readdirSync(from).filter((f) => f < '009')) cpSync(join(from, f), join(dir, f))
+      await migrate(pool, dir)
+      if (changed) await pool.query(`UPDATE policies SET allow_shutdown = true, startup = '{tracker}'`)
+      await pool.query(`INSERT INTO groups (name) VALUES ('art'), ('Art'), ('Everyone'), ('it'), ('idle')`)
+      const row = (name, apps, install, drive, startup) =>
+        pool.query('INSERT INTO policies (group_id, apps, allow_install, shared_drive, startup) SELECT id, $2, $3, $4, $5 FROM groups WHERE name = $1', [
+          name, apps, install, drive, startup,
+        ])
+      await row('art', ['draw'], true, 'read', null)
+      await row('Art', [], false, 'none', ['draw'])
+      await row('Everyone', [], false, 'write', null)
+      await row('it', null, false, 'none', [])
+      await row('idle', ['tracker'], false, 'none', null)
+      await migrate(pool)
+
+      const { settings } = await directory.everyonePolicy(pool)
+      assert.deepEqual(settings, changed ? { ...NARROW, allowShutdown: true, startup: ['tracker'] } : OPEN)
+      const groups = await directory.listGroups(pool)
+      const named = Object.fromEntries((await directory.listPolicies(pool)).filter((p) => !p.everyone).map((p) => {
+        assert.equal(p.groups.length, 1)
+        const g = groups.find((x) => x.id === p.groups[0])
+        assert.equal(p.name, g.name === 'it' ? 'it' : `${g.name} (${g.id})`)
+        return [g.name, p.settings]
+      }))
+      assert.deepEqual(named, {
+        art: changed ? { apps: ['draw', 'preferences', 'styledit', 'terminal', 'tracker'], allowInstall: true, sharedDrive: 'read' } : { allowInstall: true },
+        Art: { startup: ['draw'] },
+        Everyone: { sharedDrive: 'write' },
+        it: { apps: '*', startup: [] },
+      })
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+      await pool.query(`DROP SCHEMA ${schema} CASCADE`)
+      await pool.end()
+    }
+  }
 })
 
 test('migrating a filled database keeps people, their desktops and their passwords', needsDb, async () => {
@@ -410,7 +613,7 @@ test('migrating a filled database keeps people, their desktops and their passwor
     await pool.query(`INSERT INTO group_policy (group_id) SELECT id FROM groups`)
     await pool.query(`INSERT INTO local_accounts (provider, username, display_name, groups, password_hash) VALUES ('local', 'bob', 'Bob', '{it}', 'hash')`)
 
-    assert.deepEqual(await migrate(pool), ['006_organization.sql'])
+    assert.deepEqual(await migrate(pool), ['006_organization.sql', '007_one_name_each.sql', '008_beancontainer_role.sql', '009_named_policies.sql'])
     const users = await directory.listUsers(pool)
     assert.deepEqual(users.map((u) => [u.provider, u.username, u.roles, u.groups, !!u.account]), [
       ['okta', 'ada', [], [], false],
@@ -419,7 +622,7 @@ test('migrating a filled database keeps people, their desktops and their passwor
     assert.equal(users[1].lastLogin, null)
     assert.equal((await store.readState(pool, users[0].id))['beanweb.fs.v1'].value, 'files')
     assert.equal((await store.findLocalAccount(pool, 'local', 'bob')).password_hash, 'hash')
-    assert.deepEqual(await directory.everyonePolicy(pool), { ...directory.FIRST_POLICY, name: undefined }, 'FIRST_POLICY is what the migration makes')
+    assert.deepEqual((await directory.everyonePolicy(pool)).settings, OPEN, 'OPEN is what the migration makes')
   } finally {
     rmSync(dir, { recursive: true, force: true })
     await pool.query(`DROP SCHEMA ${schema} CASCADE`)

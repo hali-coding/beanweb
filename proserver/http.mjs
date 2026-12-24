@@ -1,3 +1,4 @@
+import { gzipSync } from 'node:zlib'
 import { createHmac, timingSafeEqual } from 'node:crypto'
 
 /**
@@ -21,6 +22,20 @@ export function sendJson(res, status, body, headers = {}) {
     'Content-Length': Buffer.byteLength(payload),
     'Cache-Control': 'no-store',
     ...headers,
+  })
+  res.end(payload)
+}
+
+/** The same, squeezed if the browser can take it: a directory of a thousand people is half a megabyte, and mostly the same words. */
+export function sendLargeJson(req, res, body) {
+  if (!/\bgzip\b/.test(String(req.headers['accept-encoding'] ?? ''))) return sendJson(res, 200, body)
+  const payload = gzipSync(JSON.stringify(body))
+  res.writeHead(200, {
+    'Content-Type': 'application/json; charset=utf-8',
+    'Content-Encoding': 'gzip',
+    'Content-Length': payload.length,
+    'Cache-Control': 'no-store',
+    Vary: 'Accept-Encoding',
   })
   res.end(payload)
 }

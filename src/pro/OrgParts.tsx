@@ -4,15 +4,15 @@ import { useDesktop } from '@/store/desktop'
 import { Button, TextControl } from '@/widgets/controls'
 import type { MenuItem } from '@/widgets/Menu'
 import { launchApp } from '@/apps/registry'
-import { mayChange, orgApi, useOrg, type OrgGroup, type OrgUser } from './org'
+import { compare, count, mayChange, mayEdit, mayFill, orgApi, some, useOrg, type OrgGroup, type OrgPolicy, type OrgUser } from './org'
 
 /** What the Organization window and its Properties windows are both made of. */
 
 export const PROPERTIES = 'orgproperties'
-export type Subject = { kind: 'user' | 'group'; id: number } | { kind: 'everyone' }
+export type Subject = { kind: 'user' | 'group' | 'policy'; id: number } | { kind: 'role'; id: string }
 
 export function openProperties(subject: Subject, title: string) {
-  const id = 'id' in subject ? String(subject.id) : ''
+  const id = String(subject.id)
   // One window per subject: a second would be a second set of unsaved edits.
   const { windows, focusWindow, minimizeWindow } = useDesktop.getState()
   const open = Object.values(windows).find((w) => w.appId === PROPERTIES && w.args?.kind === subject.kind && w.args?.id === id)
@@ -48,6 +48,10 @@ export interface Column<T> {
   text: (row: T) => string
   /** What it sorts by, where that is not the text. */
   by?: (row: T) => string | number
+  /** Its share of the width, and the least it shrinks to, in pixels. */
+  width?: number
+  /** Shown whole, on as many lines as it takes. For short lists only. */
+  wrap?: boolean
   /** Drawn in place of the text. */
   cell?: (row: T) => ReactNode
 }
@@ -64,23 +68,57 @@ interface TableProps<T> {
   empty: string
   /** Leaves the order it came in, and the headings plain. */
   unsorted?: boolean
+  /** Offers to search it once it is long, saying what it is a list of. */
+  find?: string
 }
 
-export function Table<T>({ label, columns, rows, id, selected, onSelect, onOpen, onMenu, empty, unsorted }: TableProps<T>) {
+/** Rows drawn at first, and with each scroll to the end. All of a thousand would be slow at every key typed. */
+const STEP = 150
+const LONG = 20
+const WIDTH = 110
+
+export function Table<T>({ label, columns, rows, id, selected, onSelect, onOpen, onMenu, empty, unsorted, find }: TableProps<T>) {
   const [sort, setSort] = useState({ column: 0, down: false })
+  const [query, setQuery] = useState('')
+  const [drawn, setDrawn] = useState(STEP)
+  const long = !!find && rows.length > LONG
+  const wanted = long ? query.trim().toLowerCase() : ''
+  const found = useMemo(
+    () => (wanted ? rows.filter((row) => columns.some((c) => c.text(row).toLowerCase().includes(wanted))) : rows),
+    [columns, rows, wanted],
+  )
   const sorted = useMemo(() => {
-    if (unsorted) return rows
+    if (unsorted) return found
     const { text, by = (row: T) => text(row).toLowerCase() } = columns[sort.column] ?? columns[0]
-    const order = [...rows].sort((a, b) => {
-      const [x, y] = [by(a), by(b)]
-      return typeof x === 'number' && typeof y === 'number' ? x - y : String(x).localeCompare(String(y))
-    })
+    const order = found
+      .map((row) => ({ row, by: by(row) }))
+      .sort(({ by: x }, { by: y }) => (typeof x === 'number' && typeof y === 'number' ? x - y : compare(String(x), String(y))))
+      .map(({ row }) => row)
     return sort.down ? order.reverse() : order
-  }, [columns, rows, sort, unsorted])
+  }, [columns, found, sort, unsorted])
+  const total = columns.reduce((n, c) => n + (c.width ?? WIDTH), 0)
 
   return (
-    <div className="org-table b-scroll">
-      <table className="b-table" aria-label={label}>
+    <>
+    {long ? (
+      <div className="org-find">
+        <TextControl type="search" aria-label={`Find in ${label}`} placeholder="Find in this list" value={query} onChange={(e) => setQuery(e.target.value)} />
+        <span role="status">{wanted ? `${found.length.toLocaleString()} of ${count(rows.length, find)}` : count(rows.length, find)}</span>
+      </div>
+    ) : null}
+    <div
+      className="org-table b-scroll"
+      onScroll={(e) => {
+        const { scrollTop, clientHeight, scrollHeight } = e.currentTarget
+        if (drawn < sorted.length && scrollTop + clientHeight > scrollHeight - 600) setDrawn(drawn + STEP)
+      }}
+    >
+      <table className="b-table" aria-label={label} aria-rowcount={sorted.length + 1} style={{ minWidth: total }}>
+        <colgroup>
+          {columns.map((c) => (
+            <col key={c.title} style={{ width: `${((c.width ?? WIDTH) / total) * 100}%` }} />
+          ))}
+        </colgroup>
         <thead>
           <tr>
             {columns.map((c, i) => (
@@ -98,7 +136,7 @@ export function Table<T>({ label, columns, rows, id, selected, onSelect, onOpen,
           </tr>
         </thead>
         <tbody>
-          {sorted.map((row) => (
+          {sorted.slice(0, drawn).map((row) => (
             <tr
               key={id(row)}
               data-selected={selected === id(row)}
@@ -113,14 +151,17 @@ export function Table<T>({ label, columns, rows, id, selected, onSelect, onOpen,
               onContextMenu={(e) => onMenu?.(e, row)}
             >
               {columns.map((c) => (
-                <td key={c.title}>{c.cell ? c.cell(row) : c.text(row)}</td>
+                <td key={c.title} data-wrap={c.wrap} title={c.cell || c.wrap ? undefined : c.text(row)}>
+                  {c.cell ? c.cell(row) : c.text(row)}
+                </td>
               ))}
             </tr>
           ))}
         </tbody>
       </table>
-      {rows.length === 0 ? <p className="org-empty">{empty}</p> : null}
+      {found.length === 0 ? <p className="org-empty">{rows.length ? 'Nothing matches.' : empty}</p> : null}
     </div>
+    </>
   )
 }
 
@@ -292,12 +333,12 @@ export function useGroupActions() {
     (group: OrgGroup): MenuItem[] => [
       {
         label: 'Delete…',
-        disabled: !can('groups.manage') || !mayChange(group, can),
+        disabled: !can('groups.manage') || !mayFill(group, can),
         onSelect: () =>
           void (async () => {
             const text =
-              `Its ${group.members === 1 ? 'one member loses' : `${group.members} members lose`} whatever only this group gave them.` +
-              '\n\nIf your identity provider sends this group, it is back the next time a member logs in, without its policy or role.'
+              `Its ${group.members === 1 ? 'one member loses' : `${group.members.toLocaleString()} members lose`} whatever only this group gave them.` +
+              '\n\nIf your identity provider sends this group, it is back the next time a member logs in, without its policies or roles.'
             if ((await showAlert('warn', `Delete ${group.name}?`, text, ['Cancel', 'Delete'], 0)) === 1) {
               await act(() => orgApi.deleteGroup(group.id))
             }
@@ -305,5 +346,30 @@ export function useGroupActions() {
       },
     ],
     [act, showAlert],
+  )
+}
+
+export function usePolicyActions() {
+  const act = useAct()
+  const showAlert = useDesktop((s) => s.showAlert)
+  const groups = useOrg((s) => s.groups)
+  return useCallback(
+    (policy: OrgPolicy): MenuItem[] => [
+      {
+        label: 'Delete…',
+        disabled: policy.everyone || !mayEdit(policy, groups, can),
+        onSelect: () =>
+          void (async () => {
+            const names = groups.filter((g) => policy.groups.includes(g.id)).map((g) => g.name)
+            const text = names.length
+              ? `${some(names)} ${names.length === 1 ? 'has' : 'have'} it. Their members go back to what Everyone gets, unless another of their policies says otherwise.`
+              : 'No group has it.'
+            if ((await showAlert('warn', `Delete ${policy.name}?`, text, ['Cancel', 'Delete'], 0)) === 1) {
+              await act(() => orgApi.deletePolicy(policy.id))
+            }
+          })(),
+      },
+    ],
+    [act, groups, showAlert],
   )
 }

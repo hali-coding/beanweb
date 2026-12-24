@@ -95,7 +95,7 @@ up() {
   account admin Admin --role administrator
   account power Power --groups power-users
   account staff Staff --groups staff
-  allow_shell power-users
+  compose exec -T proserver node accounts.mjs grant group:power-users beancontainer >/dev/null
   if [ "$WITH_BEANCONTAINER" = true ]; then
     say "Building the users' Linux image (a few minutes)"
     wait_for 900 'BeanContainer' shells_ready
@@ -108,28 +108,6 @@ account() {
   local name="$1" shown="$2"
   shift 2
   printf '%s\n' "$PASSWORD" | compose exec -T proserver node accounts.mjs add "$name" --name "$shown" "$@" >/dev/null
-}
-
-# As an admin would, through the API.
-allow_shell() {
-  ORIGIN="$URL" PASSWORD="$PASSWORD" GROUP="$1" node --input-type=module - <<'JS'
-const { ORIGIN, PASSWORD, GROUP } = process.env
-let cookie = ''
-async function api(path, method, body) {
-  const res = await fetch(`${ORIGIN}/api/pro${path}`, {
-    method, headers: { 'content-type': 'application/json', origin: ORIGIN, cookie }, body: body && JSON.stringify(body),
-  })
-  if (!res.ok) throw new Error(`${method} ${path}: ${res.status} ${await res.text()}`)
-  cookie = res.headers.getSetCookie().map((c) => c.split(';')[0]).join('; ') || cookie
-  return res.json()
-}
-await api('/auth/local/login', 'POST', { username: 'admin', password: PASSWORD })
-const { groups } = await api('/admin/groups', 'GET')
-await api(`/admin/groups/${groups.find((g) => g.name === GROUP).id}/policy`, 'PUT', {
-  apps: null, allowInstall: true, allowFactoryReset: true, allowShutdown: true,
-  allowContainer: true, sharedDrive: 'write', startup: null, priority: 100,
-})
-JS
 }
 
 wipe() {
@@ -146,7 +124,7 @@ down() {
 }
 
 details() {
-  local b=$'\033[1m' n=$'\033[0m' pid has=', has BeanContainer' group=", whose policy gives it BeanContainer"
+  local b=$'\033[1m' n=$'\033[0m' pid has=', has BeanContainer' group=", whose role gives it BeanContainer"
   local without=', does not have it' containers="
     docker exec $PROJECT-shellsd-1 docker ps -a     users' containers"
   [ "$WITH_BEANCONTAINER" = true ] || { has='' group='' without=' (BeanContainer is left out of this build)' containers=''; }
@@ -158,7 +136,7 @@ details() {
   ${b}Sign in${n}       password for all: ${b}$PASSWORD${n}
     admin       administrator$has
     power       in power-users$group
-    staff       ordinary user, with what everyone has: four apps$without
+    staff       ordinary user, with what everyone has: every app$without
 
   ${b}Addresses${n}
     client        $URL   (vite, hot reload, pid $pid)

@@ -20,7 +20,7 @@ npm run build:pro  # the Pro edition       -> dist-pro/
 npm run preview    # serve the production build
 npm run build:pkgs # pack pkgs/* into installable .pkg files
 npm run typecheck  # types only
-npm test           # vitest run  (1004 tests)
+npm test           # vitest run  (1015 tests)
 npm run test:watch # vitest, watch mode
 ```
 
@@ -1120,7 +1120,7 @@ element**. Everything above them — metrics, the `--z-*` ladder, and
 
 `vite --mode pro` builds BeanWeb for a company: people sign in,
 users and groups live in Postgres behind `proserver/`, each user's desktop
-roams between browsers, and a group policy decides which apps they see. The
+roams between browsers, and policies decide which apps they see. The
 longer aim is a kiosk for running a small company's internal apps, with or
 without accounts. `proserver/README.md` is the server's reference;
 `deploy/README.md` has the hosts; `docs/pro.md` is the guide for setting
@@ -1193,15 +1193,23 @@ options do.
   visitor to one user; persisting that on a public address means strangers
   sharing a disk, so it is opt-in (`AUTH_<ID>_PERSIST`). A non-persisting
   session gets the memory backends and the server refuses its writes.
-- **Policies are a union.** Everyone's (a row with no group) is the floor and
-  each group can only widen it, so adding someone to a group never takes
-  anything away. There are none for single users, on purpose.
-- **Code checks capabilities, never a role's name.** The four roles are rows
+- **A policy has a name and is given to groups; Everyone's is the default.** It
+  has every setting and starts wide open. Any other decides only the settings it
+  has, *in place of* Everyone's, so it can take away; where several of a person's
+  decide the same one, the most generous holds (`resolvePolicy`). A setting that
+  is absent is "same as Everyone", never "off". None for single users, on purpose.
+- **Lifting a restriction is giving.** `overreach` therefore covers assigning,
+  unassigning and deleting too, and `within` runs *before* the change: afterwards
+  a policy manager would already hold what they gave their own group.
+- **A guest's `'*'` is not every Pro app's data**: the gateway wants the id named.
+- **Code checks capabilities, never a role's name.** The five roles are rows
   (`proserver/roles.mjs`), held by a user or a group, so custom roles need only
   an editor. `user.admin` is for Pro apps; the client asks `can('…')`.
 - **Every change to the directory goes through `change()` in `directory.mjs`**,
-  which holds its rules: one at a time under a lock, a role holder is out of
-  reach of whoever cannot hand out roles, nobody removes themselves or the last
+  which holds its rules: one at a time under a lock, whoever *manages*
+  something is out of reach of whoever cannot hand out roles (`PERSONAL`
+  capabilities, a shell, do not count, but filling a group that gives any role
+  does), nobody removes themselves or the last
   Administrator, a policy cannot give more than its author has, and the log is
   written in the same transaction. A new admin route uses it or has none of them.
 - **`accounts.mjs` is the way back in, and must work when the window does not.**
@@ -1213,7 +1221,14 @@ options do.
   registered like BeanContainer, for sessions with `directory.read`.
   - It must not poll: a request counts as use, and an Administrator's session
     is the last that should never go idle.
-  - Ticks for roles and memberships apply at once; a name, a description and a
+  - **What is added to what goes through `pro/Picker.tsx`**, a searchable field
+    with a list of what is there, never a tick for each. A new list like that
+    uses `Adder` or `Picker`.
+  - **It is made for 1000 users.** No cell lists people or groups: it is a number,
+    and who they are is in Properties (`some()` where a sentence needs names).
+    `Table` draws 150 rows and more as it is scrolled, one line each unless the
+    column says `wrap`; `find` gives a long one a search of its own.
+  - Changes to roles, memberships and who has a policy apply at once; a name, a description and a
     policy are saved. A save reloads first and asks if the policy has moved.
   - `builtInApps()` in `registry.ts` is recorded *before* the policy check, or a
     policy manager could offer only the apps they have themselves. Ids it does
@@ -1363,9 +1378,9 @@ A Linux shell per Pro user: `src/pro/BeanContainer.tsx` (xterm.js) → a WebSock
 to `proserver/containers.mjs` → `proshell/`, the broker → `shellsd`, a Docker
 daemon of its own → the user's container. `proshell/README.md` is the reference.
 
-- **`allowContainer` is a switch, never the app list.** `apps: '*'` must not hand
-  out a shell. The server adds `beancontainer` to a listed `apps` when the switch
-  is on, and `pro/main.tsx` registers the app only then, before `boot`.
+- **A role gives it (`container.use`), never a policy.** `apps: '*'` must not hand
+  out a shell. The server adds `beancontainer` to a listed `apps` for whoever
+  holds it, and `pro/main.tsx` registers the app only then, before `boot`.
 - **`WITH_BEANCONTAINER=false` builds without it**, server and client alike; it is
   `true` unless set. The server's switch is `containers.mjs` not being in the
   image (`HAS_CONTAINERS`), so nothing else may import that file statically. The

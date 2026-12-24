@@ -1,6 +1,6 @@
 import { test, describe, before, after } from 'node:test'
 import assert from 'node:assert/strict'
-import { needsDb, startApp } from './helpers.mjs'
+import { give, needsDb, startApp } from './helpers.mjs'
 import * as directory from '../directory.mjs'
 
 /**
@@ -87,7 +87,7 @@ describe('signed-in user', needsDb, () => {
     }
   })
 
-  test('the policy is everyone\'s until a group widens it', async () => {
+  test('the policy is everyone\'s until one of a group\'s says otherwise', async () => {
     const c = await signIn()
     const { body } = await c.json(`${PRO}/session`)
     assert.deepEqual(body.policy.apps, ['styledit', 'tracker'])
@@ -131,10 +131,10 @@ describe('signed-in user', needsDb, () => {
     const c = await signIn()
     assert.equal((await c.json(`${PRO}/admin/users`)).status, 403)
     const desk = (await directory.listGroups(app.pool)).find((g) => g.name === 'front-desk')
-    assert.equal(desk.policy, null)
-    await directory.setPolicy(app.pool, app.by, desk.id, { ...directory.FIRST_POLICY, apps: ['draw'], allowInstall: true, startup: ['draw'] })
+    await give(app, desk.id, { apps: ['draw'], allowInstall: true, startup: ['draw'] })
     const { body } = await c.json(`${PRO}/session`)
-    assert.deepEqual(body.policy.apps, ['draw', 'styledit', 'tracker'])
+    assert.deepEqual(body.policy.apps, ['draw'], 'in place of everyone\'s')
+    assert.equal(body.policy.allowShutdown, false, 'and the rest as everyone has it')
     assert.equal(body.policy.allowInstall, true)
     assert.deepEqual(body.policy.startup, ['draw'])
 

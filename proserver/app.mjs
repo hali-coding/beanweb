@@ -1,5 +1,5 @@
-import { HttpError, cookie, parseCookies, readBody, readJson, redirect, sendJson, sign, unsign } from './http.mjs'
-import { explainPolicy, resolvePolicy } from './policy.mjs'
+import { HttpError, cookie, parseCookies, readBody, readJson, redirect, sendJson, sendLargeJson, sign, unsign } from './http.mjs'
+import { explainPolicy, resolvePolicy, SETTINGS } from './policy.mjs'
 import { chooseProvider } from './auth/index.mjs'
 import { hashPassword, normalizeUsername, passwordProblem, USERNAME } from './auth/local.mjs'
 import { HAS_CONTAINERS } from './config.mjs'
@@ -74,24 +74,24 @@ export function createApp({ config, pool, providers, recheckMs }) {
    * What a user may do. `provider` is the one they sign in with, which may be
    * gone from the configuration when it is asked about someone else.
    */
-  async function standing(user, provider) {
+  async function standing(user, provider, db = pool) {
     // `auto` is a sign-in nobody had to say who they were for: a guest, who
     // therefore never holds a role, whatever groups it is in.
     const guest = provider?.kind === 'auto'
     const persist = provider?.persist !== false
-    const capabilities = guest ? new Set() : await directory.capabilitiesOf(pool, user.id)
-    const defaults = await directory.everyonePolicy(pool)
-    const groupPolicies = await store.groupPoliciesFor(pool, user.id)
+    const capabilities = guest ? new Set() : await directory.capabilitiesOf(db, user.id)
+    const everyone = await directory.everyonePolicy(db)
+    const policies = await store.policiesFor(db, user.id)
     const policy = resolvePolicy({
-      defaults,
-      groupPolicies,
+      everyone,
+      policies,
       unrestricted: capabilities.has('desktop.unrestricted'),
       organization: capabilities.has('directory.read'),
       persist,
       shared: !guest,
-      containers: !!containers && !guest && persist,
+      container: !!containers && persist && capabilities.has('container.use'),
     })
-    return { capabilities, policy, defaults, groupPolicies }
+    return { guest, capabilities, policy, everyone, policies }
   }
 
   async function required(req, options) {
@@ -467,6 +467,8 @@ export function createApp({ config, pool, providers, recheckMs }) {
     if (ctx.policy.apps !== '*' && !ctx.policy.apps.includes(id)) {
       throw new HttpError(403, 'your account is not allowed this app')
     }
+    // Every app is not meant to be every app's data for whoever finds the page.
+    if (ctx.guest && ctx.policy.apps === '*') throw new HttpError(403, 'a guest may only use an app that a policy names')
     let upstream = config.apps.upstreams.get(id)
     let secret = config.apps.upstreamSecret
     if (!upstream) {
@@ -542,7 +544,12 @@ export function createApp({ config, pool, providers, recheckMs }) {
     if (!ctx.capabilities.has(need)) throw new HttpError(403, 'Your role does not allow that.')
     return ctx
   }
-  const by = (ctx) => ({ id: ctx.user.id, name: `${ctx.user.provider}:${ctx.user.username}`, policy: ctx.policy, config })
+  const by = ({ user }) => ({
+    id: user.id,
+    name: `${user.provider}:${user.username}`,
+    policy: async (c) => (await standing(user, providers.get(user.provider), c)).policy,
+    config,
+  })
 
   const numericId = (s) => {
     if (!/^\d{1,18}$/.test(s)) throw new HttpError(400, 'not an id')
@@ -560,7 +567,7 @@ export function createApp({ config, pool, providers, recheckMs }) {
   const view = (pattern, need, answer) =>
     route('GET', pattern, async (req, res, params) => {
       const ctx = await holder(req, need)
-      sendJson(res, 200, await answer({ ctx, req, params }))
+      sendLargeJson(req, res, await answer({ ctx, req, params }))
     })
   /** A route that changes something. What it returns is sent, or `{ ok: true }`. */
   const act = (method, pattern, need, run) =>
@@ -586,8 +593,9 @@ export function createApp({ config, pool, providers, recheckMs }) {
     users: (await directory.listUsers(pool)).map((u) => {
       const p = config.providers.find((x) => x.id === u.provider)
       const { account, ...rest } = u
+      // A provider since taken out of the settings has no limit to be over.
       const locked =
-        !!account && account.failures >= p?.maxAttempts && Date.now() - account.lastFailed?.getTime() < p.lockMinutes * 60_000
+        !!p && !!account && account.failures >= p.maxAttempts && Date.now() - account.lastFailed?.getTime() < p.lockMinutes * 60_000
       return { ...rest, account: account ? { failures: account.failures, locked } : null }
     }),
   }))
@@ -645,12 +653,14 @@ export function createApp({ config, pool, providers, recheckMs }) {
   view(/^\/admin\/users\/([^/]+)\/effective$/, 'directory.read', async ({ params: [id] }) => {
     const user = await directory.getUser(pool, numericId(id))
     if (!user) throw new HttpError(404, 'That user no longer exists.')
-    const { capabilities, policy, defaults, groupPolicies } = await standing(user, providers.get(user.provider))
+    const { capabilities, policy, everyone, policies } = await standing(user, providers.get(user.provider))
     return {
       policy,
       capabilities: [...capabilities].sort(),
       unrestricted: capabilities.has('desktop.unrestricted'),
-      from: explainPolicy({ defaults, groupPolicies }),
+      /** Which of their policies there are, and the groups each comes through. */
+      policies: policies.map(({ name, groups }) => ({ name, groups })),
+      from: explainPolicy({ everyone, policies }),
     }
   })
 
@@ -693,18 +703,39 @@ export function createApp({ config, pool, providers, recheckMs }) {
     await directory.setRole(pool, by, what, numericId(id), role, false)
   })
 
-  view(/^\/admin\/policy$/, 'directory.read', async () => ({ policy: await directory.everyonePolicy(pool) }))
+  view(/^\/admin\/policies$/, 'directory.read', async () => ({ policies: await directory.listPolicies(pool) }))
 
-  act('PUT', /^\/admin\/policy$/, 'policies.manage', async ({ by, req }) => {
-    await directory.setPolicy(pool, by, null, parsePolicy(await readJson(req)))
+  const policyBody = async (req) => {
+    const { name, description, settings } = await readJson(req)
+    return {
+      ...(name === undefined ? {} : { name: text(name, 'name', 100) }),
+      ...(description === undefined ? {} : { description: text(description, 'description', 500, { empty: true }) }),
+      ...(settings === undefined ? {} : { settings: parseSettings(settings) }),
+    }
+  }
+
+  act('POST', /^\/admin\/policies$/, 'policies.manage', async ({ by, req }) => {
+    const body = await policyBody(req)
+    if (!body.name) throw new HttpError(400, 'Give the policy a name.')
+    return { id: await directory.createPolicy(pool, by, body) }
   })
 
-  act('PUT', /^\/admin\/groups\/([^/]+)\/policy$/, 'policies.manage', async ({ by, req, params: [id] }) => {
-    await directory.setPolicy(pool, by, numericId(id), parsePolicy(await readJson(req)))
+  act('PATCH', /^\/admin\/policies\/([^/]+)$/, 'policies.manage', async ({ by, req, params: [id] }) => {
+    const body = await policyBody(req)
+    if (!Object.keys(body).length) throw new HttpError(400, 'expected { name, description, settings } or some of them')
+    await directory.updatePolicy(pool, by, numericId(id), body)
   })
 
-  act('DELETE', /^\/admin\/groups\/([^/]+)\/policy$/, 'policies.manage', async ({ by, params: [id] }) => {
-    await directory.deleteGroupPolicy(pool, by, numericId(id))
+  act('DELETE', /^\/admin\/policies\/([^/]+)$/, 'policies.manage', async ({ by, params: [id] }) => {
+    await directory.deletePolicy(pool, by, numericId(id))
+  })
+
+  act('PUT', /^\/admin\/groups\/([^/]+)\/policies\/([^/]+)$/, 'policies.manage', async ({ by, params: [id, policy] }) => {
+    await directory.setGroupPolicy(pool, by, numericId(id), numericId(policy), true)
+  })
+
+  act('DELETE', /^\/admin\/groups\/([^/]+)\/policies\/([^/]+)$/, 'policies.manage', async ({ by, params: [id, policy] }) => {
+    await directory.setGroupPolicy(pool, by, numericId(id), numericId(policy), false)
   })
 
   /** How people sign in. Set in the server's configuration; never a secret here. */
@@ -779,33 +810,28 @@ function ifMatch(req, digits = 9) {
   return Number(raw)
 }
 
-function parsePolicy(body) {
-  const ids = (v, field) => {
-    if (v === null || v === undefined) return null
-    if (!Array.isArray(v) || !v.every((x) => typeof x === 'string' && APP_ID.test(x))) {
-      throw new HttpError(400, `${field}: expected null or a list of app ids`)
-    }
-    return [...new Set(v)]
+/** What a policy decides (policy.mjs). A setting left out, or null, is as in Everyone's. */
+function parseSettings(body) {
+  if (!body || typeof body !== 'object' || Array.isArray(body)) throw new HttpError(400, 'settings: expected an object')
+  // Not left out quietly: whoever sends it believes they have given somebody a shell.
+  if (body.allowContainer) throw new HttpError(400, 'BeanContainer is given by the role "beancontainer", not by a policy.')
+  const idsOr = (word) => (v) => v === word || (Array.isArray(v) && v.every((x) => typeof x === 'string' && APP_ID.test(x)))
+  const flag = [(v) => typeof v === 'boolean', 'true or false']
+  const kinds = {
+    apps: [idsOr('*'), '"*" or a list of app ids'],
+    allowInstall: flag,
+    allowFactoryReset: flag,
+    allowShutdown: flag,
+    sharedDrive: [(v) => SHARED_ACCESS.includes(v), 'none, read or write'],
+    startup: [idsOr('own'), '"own" or a list of app ids'],
   }
-  const flag = (v, field) => {
-    if (v === undefined) return false
-    if (typeof v !== 'boolean') throw new HttpError(400, `${field}: expected true or false`)
-    return v
+  const out = {}
+  for (const [key, value] of Object.entries(body)) {
+    if (!SETTINGS.includes(key)) throw new HttpError(400, `${key}: not a setting`)
+    if (value === null) continue
+    const [fits, expected] = kinds[key]
+    if (!fits(value)) throw new HttpError(400, `${key}: expected ${expected}`)
+    out[key] = Array.isArray(value) ? [...new Set(value)] : value
   }
-  const priority = body.priority ?? 100
-  if (!Number.isInteger(priority) || priority < 0 || priority > 10000) {
-    throw new HttpError(400, 'priority: expected a whole number 0-10000')
-  }
-  const sharedDrive = body.sharedDrive ?? 'none'
-  if (!SHARED_ACCESS.includes(sharedDrive)) throw new HttpError(400, 'sharedDrive: expected none, read or write')
-  return {
-    apps: ids(body.apps, 'apps'),
-    allowInstall: flag(body.allowInstall, 'allowInstall'),
-    allowFactoryReset: flag(body.allowFactoryReset, 'allowFactoryReset'),
-    allowShutdown: flag(body.allowShutdown, 'allowShutdown'),
-    allowContainer: flag(body.allowContainer, 'allowContainer'),
-    startup: ids(body.startup, 'startup'),
-    priority,
-    sharedDrive,
-  }
+  return out
 }
