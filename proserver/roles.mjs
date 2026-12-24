@@ -12,6 +12,7 @@
  *   services.manage       deploy, update and stop Pro app services
  *   desktop.unrestricted  every app and every switch, whatever the policies say
  *   apps.admin            is `admin: true` to Pro apps
+ *   container.use         a Linux shell in BeanContainer
  */
 export const CAPABILITIES = [
   'directory.read',
@@ -23,7 +24,15 @@ export const CAPABILITIES = [
   'services.manage',
   'desktop.unrestricted',
   'apps.admin',
+  'container.use',
 ]
+
+/**
+ * What is only for the holder, and puts them above nobody: someone who has these
+ * and nothing else can still be helped with a password by a user manager.
+ * Giving them out takes `roles.manage`, like any role.
+ */
+export const PERSONAL = ['container.use']
 
 /** The built-in role that holds all of them. For the command line and BOOTSTRAP_ADMIN. */
 export const ADMINISTRATOR = 'administrator'

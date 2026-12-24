@@ -80,7 +80,7 @@ docker exec -it beanweb-pro beanweb-accounts rescue admin
 and unlocks the account, gives it the role and asks for a new password.
 
 `add` asks for the new password. Run the command with no arguments to see
-every option. Groups and the policies that decide what each group may do are
+every option. Groups and the policies that decide what people may do are
 covered in [docs/pro.md](https://github.com/hali-coding/beanweb/blob/main/docs/pro.md).
 
 ## Configuration
@@ -94,8 +94,9 @@ server's own deployment. A few that matter here:
 | `BEANWEB_ADMIN_USER` / `_PASSWORD` | `admin` / `beanweb-admin` | The first admin, made on the first start only |
 | `BEANWEB_GUEST_USER` / `_PASSWORD` | `guest` / `beanweb-guest` | The first ordinary user, made on the first start only |
 
-What people may do is not set here but in the database. At first everyone but an
-Administrator has four apps: Tracker, StyledEdit, Terminal and Preferences.
+What people may do is not set here but in the database. At first everyone
+has every app and may do everything on their own desktop. To hold some of them to
+less, make a policy in **Organization** and give it to a group.
 
 To sign in through Okta, Entra ID, Google or Keycloak instead, see the
 [Pro server's reference](https://github.com/hali-coding/beanweb/blob/main/proserver/README.md).

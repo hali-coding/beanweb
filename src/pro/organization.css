@@ -56,7 +56,13 @@
   background: var(--list-bg);
   color: var(--document-text);
 }
-.org-table td { vertical-align: middle; overflow-wrap: break-word; }
+.org-table .b-table { table-layout: fixed; }
+/* One line each, so that a list can be run down by eye. The whole of it is in the tooltip. */
+.org-table th, .org-table td { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.org-table td { vertical-align: middle; }
+.org-table td[data-wrap="true"] { white-space: normal; overflow-wrap: break-word; }
+.org-find { display: flex; align-items: center; gap: 8px; color: var(--panel-text-dim); }
+.org-find .b-textcontrol { flex: 1 1 auto; min-width: 0; }
 /* Not disabled, which would grey the words past reading. */
 .org .b-textcontrol:read-only { background: var(--panel); color: var(--panel-text); }
 .org-sort {
@@ -87,15 +93,36 @@
 .org-facts dt { color: var(--panel-text-dim); }
 .org-facts dd { margin: 0; overflow-wrap: anywhere; user-select: text; }
 .org-actions { display: flex; flex-wrap: wrap; gap: 8px; }
-.org-add { display: flex; gap: 8px; }
-.org-add .b-select { flex: 1 1 auto; min-width: 0; }
-.org-role .org-note { padding-left: 20px; }
 .org-policy { min-width: 0; margin: 0; padding: 0; border: none; display: flex; flex-direction: column; gap: 14px; }
-.org-stack { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; }
-.org-apps { display: grid; grid-template-columns: repeat(auto-fill, minmax(110px, 1fr)); gap: 4px 12px; margin: 8px 0; }
-.org-priority { display: flex; align-items: center; gap: 8px; margin-top: 8px; }
-.org-priority .b-textcontrol { width: 70px; }
-.org-checks { max-height: 90px; padding: 4px; display: flex; flex-direction: column; gap: 4px; }
+.org-choices { display: grid; gap: 6px; }
+.org-choices label { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 2px 12px; }
+.org-picker { display: flex; flex-direction: column; gap: 6px; }
+.b-select + .org-picker { margin-top: 8px; }
+.org-picks {
+  max-height: 132px;
+  background: var(--list-bg);
+  color: var(--document-text);
+  box-shadow: 0 0 0 var(--hairline) var(--panel-darken-3);
+}
+.org-pick { display: flex; align-items: baseline; gap: 8px; padding: 3px 6px; cursor: default; }
+.org-pick > span { flex: none; max-width: 60%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.org-pick > small { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--fs-small); }
+.org-pick:hover,
+.org-pick[aria-selected="true"] { background: var(--list-selected); color: var(--list-selected-text); }
+.org-chosen { display: flex; flex-wrap: wrap; gap: 4px; margin: 0; padding: 0; list-style: none; }
+.org-chosen li {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  max-width: 100%;
+  padding: 1px 2px 1px 6px;
+  background: var(--panel-lighten-1);
+  box-shadow: 0 0 0 var(--hairline) var(--panel-darken-2);
+}
+.org-chosen span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.org-chosen em { flex: none; font-size: var(--fs-small); font-style: normal; color: var(--panel-text-dim); }
+.org-chosen button { flex: none; padding: 0 4px; border: none; background: none; color: inherit; font: inherit; cursor: default; }
+.org-chosen button:focus-visible { outline: calc(2 * var(--hairline)) solid var(--navigation); }
 .org-foot {
   flex: none;
   display: flex;
@@ -109,6 +136,7 @@
   .org-tree { width: auto; max-height: 112px; }
 }
 @media (pointer: coarse) {
-  .org-node { padding-block: 8px; }
+  .org-node, .org-pick { padding-block: 8px; }
+  .org-chosen button { padding: 6px 10px; }
 }
 .org .b-control-row:has(input:disabled) { color: var(--panel-text-dim); }

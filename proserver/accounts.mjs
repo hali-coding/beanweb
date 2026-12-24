@@ -22,6 +22,7 @@ import { loadAccountsConfig } from './config.mjs'
 import { createPool, migrate } from './db.mjs'
 import { hashPassword, normalizeUsername, passwordProblem, USERNAME } from './auth/local.mjs'
 import * as directory from './directory.mjs'
+import { OPEN } from './policy.mjs'
 import { ADMINISTRATOR } from './roles.mjs'
 import * as store from './store.mjs'
 
@@ -29,14 +30,18 @@ const HELP = `usage: node accounts.mjs <command> [options]
 
 Local accounts:
   list                                   every account
-  add <name> [--name "Display Name"] [--groups a,b] [--role r]
-                                         a new account; asks for its password
+  add <name> [--name "Display Name"] [--groups a,b] [--role r] [--restore]
+                                         a new account; asks for its password.
+                                         --restore gives it the desktop a removed
+                                         account of that name left
   passwd <name>                          a new password; ends the account's sessions
   groups <name> <a,b|->                  replace the groups given here ('-' for none)
   rename <name> "Display Name"           change the name shown on the desktop
   unlock <name>                          clear a lockout after too many failures
   remove <name> [--with-desktop]         delete the account and end its sessions;
-                                         --with-desktop deletes its files as well
+                                         --with-desktop deletes its files as well,
+                                         also those of an account already removed.
+                                         A kept desktop keeps its name
 
 Anyone, however they sign in. <who> is a name, an email address, or either
 with the provider in front when two share it (okta:ada@example.com):
@@ -47,14 +52,17 @@ with the provider in front when two share it (okta:ada@example.com):
   roles                                  the roles there are
   grant <who|group:name> <role>
   revoke <who|group:name> <role>
+  policies                               the policies there are, and who gets each
+  assign <group> <policy>                give a group a policy
+  unassign <group> <policy>              take it away again
 
 When the Organization window has been used to lock people out:
   rescue <who>                           make them a working Administrator: enabled,
                                          unlocked, with the role and, for a local
                                          account, a new password. Makes the account
                                          if there is none
-  reset-policy <group|everyone>          take a group's policy away, or put
-                                         everyone's back to what it was at first
+  reset-policy <policy>                  "everyone" is wide open again, as at first;
+                                         any other decides nothing any more
 
   --provider <id>   which local provider, when AUTH_PROVIDERS has more than one
   --force           go ahead even if nobody is left who can manage roles`
@@ -73,6 +81,7 @@ function parseArgs(argv) {
     const a = argv[i]
     if (a === '--with-desktop') opts.withDesktop = true
     else if (a === '--force') opts.force = true
+    else if (a === '--restore') opts.restore = true
     else if (a === '--help' || a === '-h') opts.help = true
     else if (a.startsWith('--')) {
       if (i + 1 >= argv.length) throw new Error(`${a} needs a value`)
@@ -144,6 +153,13 @@ export async function run(argv, { pool, config, password = readPassword }) {
     if (!user) throw new Error(`no account named ${name}`)
     return user
   }
+  /** One already removed, for deleting what it left. `~` is in the names migration 007 gave. */
+  const removedAccount = async () => {
+    const name = normalizeUsername(rawName)
+    const { id } = localProvider()
+    if (await directory.findLocalUser(pool, id, name)) return null
+    return directory.findKeptUser(pool, id, name)
+  }
   const newPassword = async (provider) => {
     const pw = await password()
     const problem = passwordProblem(pw, provider)
@@ -188,6 +204,11 @@ export async function run(argv, { pool, config, password = readPassword }) {
     if (!found) throw new Error(`there is no group named ${name}`)
     return found
   }
+  const policy = async (name) => {
+    const found = (await directory.listPolicies(pool)).find((p) => p.name.toLowerCase() === name.toLowerCase())
+    if (!found) throw new Error(`there is no policy named ${name}`)
+    return found
+  }
   const when = (d) => (d ? d.toISOString().slice(0, 16).replace('T', ' ') : 'never')
 
   switch (command) {
@@ -206,8 +227,15 @@ export async function run(argv, { pool, config, password = readPassword }) {
       const name = localName()
       const provider = localProvider()
       if (await store.findLocalAccount(pool, provider.id, name)) throw new Error(`${name} already exists`)
-      await create(provider, name, { roles: list(opts.role) })
-      return [`added ${name}`]
+      const kept = await directory.findKeptUser(pool, provider.id, name)
+      if (kept && !opts.restore) {
+        throw new Error(
+          `a removed account named ${name} left its desktop; --restore gives it to the new account, "remove ${name} --with-desktop" deletes it`,
+        )
+      }
+      if (!kept && opts.restore) throw new Error(`no removed account named ${name} left a desktop`)
+      await create(provider, name, { roles: list(opts.role), ...(kept ? { restore: true, displayName: opts.name?.trim() || kept.display_name } : {}) })
+      return [kept ? `added ${name}, with the desktop that was kept` : `added ${name}`]
     }
     case 'passwd': {
       const user = await account()
@@ -233,7 +261,7 @@ export async function run(argv, { pool, config, password = readPassword }) {
       return [`unlocked ${user.username}`]
     }
     case 'remove': {
-      const user = await account()
+      const user = (opts.withDesktop && (await removedAccount())) || (await account())
       await directory[opts.withDesktop ? 'deleteUser' : 'removeAccount'](pool, by, user.id)
       return [opts.withDesktop ? `removed ${user.username} and their desktop` : `removed ${user.username}; their desktop is kept`]
     }
@@ -288,7 +316,11 @@ export async function run(argv, { pool, config, password = readPassword }) {
         const groupNames = at.requireGroups.slice(0, 1)
         const name = user?.username ?? localName(rawName.startsWith(`${at.id}:`) ? rawName.slice(at.id.length + 1) : rawName)
         if (!user?.account) {
-          await create(at, name, { roles: [ADMINISTRATOR], groupNames: [...groupNames, ...list(opts.groups)] })
+          await create(at, name, {
+            roles: [ADMINISTRATOR],
+            groupNames: [...groupNames, ...list(opts.groups)],
+            ...(user ? { restore: true, displayName: opts.name?.trim() || user.displayName } : {}),
+          })
           return [`made the account ${name}, an Administrator`]
         }
         await directory.setPassword(pool, by, user.id, await newPassword(at))
@@ -303,16 +335,24 @@ export async function run(argv, { pool, config, password = readPassword }) {
       if (!provider) out.push(`warning: ${user.provider} is not in AUTH_PROVIDERS, so there is no way for them to sign in`)
       return out
     }
+    case 'policies': {
+      const names = new Map((await directory.listGroups(pool)).map((g) => [g.id, g.name]))
+      return (await directory.listPolicies(pool)).map(
+        (p) => `${p.name}  ${p.everyone ? 'everyone' : `groups: ${p.groups.map((id) => names.get(id)).join(', ') || '-'}`}  ${JSON.stringify(p.settings)}`,
+      )
+    }
+    case 'assign':
+    case 'unassign': {
+      if (!rawName || !extra) throw new Error('say which group, and which policy')
+      const [target, given, on] = [await group(rawName), await policy(extra), command === 'assign']
+      const changed = await directory.setGroupPolicy(pool, by, target.id, given.id, on)
+      return [`${target.name} ${changed ? 'now' : 'already'} ${on ? 'has' : 'does not have'} the policy ${given.name}`]
+    }
     case 'reset-policy': {
-      if (!rawName) throw new Error('say which group, or everyone')
-      if (rawName.toLowerCase() === 'everyone') {
-        await directory.setPolicy(pool, by, null, directory.FIRST_POLICY)
-        return ["everyone's policy is what it was at first"]
-      }
-      const target = await group(rawName)
-      if (!target.policy) return [`${target.name} has no policy`]
-      await directory.deleteGroupPolicy(pool, by, target.id)
-      return [`${target.name} no longer has a policy`]
+      if (!rawName) throw new Error('say which policy, or everyone')
+      const target = await policy(rawName)
+      await directory.updatePolicy(pool, by, target.id, { settings: target.everyone ? OPEN : {} })
+      return [target.everyone ? "Everyone's policy is wide open, as it was at first" : `${target.name} decides nothing any more`]
     }
     default:
       throw new Error(`unknown command ${command}\n\n${HELP}`)

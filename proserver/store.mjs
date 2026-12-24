@@ -100,27 +100,18 @@ export async function userGroups(pool, userId) {
   return rows.map((r) => r.name)
 }
 
-export const policyRow = (r) => ({
-  name: r.name,
-  apps: r.apps,
-  allowInstall: r.allow_install,
-  allowFactoryReset: r.allow_factory_reset,
-  allowShutdown: r.allow_shutdown,
-  startup: r.startup,
-  priority: r.priority,
-  sharedDrive: r.shared_drive,
-  allowContainer: r.allow_container,
-})
-
-export async function groupPoliciesFor(pool, userId) {
+/** The policies a user's groups have, each once, with the groups it comes through. */
+export async function policiesFor(pool, userId) {
   const { rows } = await pool.query(
-    `SELECT DISTINCT g.name, p.* FROM user_groups ug
+    `SELECT p.name, p.settings, array_agg(DISTINCT g.name ORDER BY g.name) AS groups
+     FROM user_groups ug
      JOIN groups g ON g.id = ug.group_id
-     JOIN policies p ON p.group_id = g.id
-     WHERE ug.user_id = $1`,
+     JOIN group_policies gp ON gp.group_id = g.id
+     JOIN policies p ON p.id = gp.policy_id
+     WHERE ug.user_id = $1 GROUP BY p.id ORDER BY lower(p.name)`,
     [userId],
   )
-  return rows.map(policyRow)
+  return rows
 }
 
 /* --- sessions ------------------------------------------------------------- */

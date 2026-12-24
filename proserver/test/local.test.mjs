@@ -1,5 +1,7 @@
 import { test, describe, before, after } from 'node:test'
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import * as directory from '../directory.mjs'
 import { needsDb, startApp } from './helpers.mjs'
 import { checkPassword, hashPassword } from '../auth/local.mjs'
 import { run } from '../accounts.mjs'
@@ -144,6 +146,49 @@ describe('local sign-in', needsDb, () => {
     assert.equal((await login(app.client(), 'erin', 'a perfectly fine password')).status, 401)
     const kept = await app.pool.query(`SELECT 1 FROM user_state s JOIN users u ON u.id = s.user_id WHERE u.username = 'erin'`)
     assert.equal(kept.rows.length, 1)
+  })
+
+  test('a removed account keeps its name until it is restored or its desktop deleted', async () => {
+    const users = async () => (await app.pool.query(`SELECT id, display_name FROM users WHERE username LIKE 'gwen%'`)).rows
+    await accounts(['add', 'gwen', '--name', 'Gwen S'])
+    const [before] = await users()
+    await assert.rejects(accounts(['add', 'gwen', '--restore']), /already exists/)
+    await accounts(['remove', 'gwen'])
+
+    await assert.rejects(accounts(['add', 'Gwen']), /left its desktop/)
+    const direct = { provider: 'local', username: 'gwen', displayName: 'Other', passwordHash: 'x' }
+    await assert.rejects(directory.createLocalUser(app.pool, app.by, direct), { status: 409 })
+    assert.deepEqual(await users(), [before])
+    assert.ok(!(await accounts(['list'])).some((l) => l.startsWith('gwen')), 'a refusal must leave no account')
+
+    assert.match((await accounts(['add', 'gwen', '--restore']))[0], /desktop that was kept/)
+    assert.deepEqual(await users(), [before])
+    assert.equal((await login(app.client(), 'gwen', 'a perfectly fine password')).status, 200)
+
+    await accounts(['remove', 'gwen'])
+    await accounts(['remove', 'gwen', '--with-desktop'])
+    assert.deepEqual(await users(), [])
+    await assert.rejects(accounts(['add', 'gwen', '--restore']), /no removed account/)
+    await accounts(['add', 'gwen'])
+    assert.equal((await users()).length, 1)
+  })
+
+  test('two users who already share a name are told apart, and nothing is lost', async () => {
+    await accounts(['add', 'hal'])
+    const old = await app.pool.query(
+      `INSERT INTO users (provider, subject, username, display_name) VALUES ('local', '0', 'hal', 'Hal'), ('local', '00', 'ida', 'Ida'), ('local', '000', 'ida', 'Ida'), ('okta', 'x', 'hal', 'Hal') RETURNING id`,
+    )
+    await app.pool.query(readFileSync(new URL('../migrations/007_one_name_each.sql', import.meta.url), 'utf8'))
+    const { rows } = await app.pool.query(`SELECT provider, username, display_name FROM users WHERE username LIKE 'hal%' ORDER BY id`)
+    assert.deepEqual(rows, [
+      { provider: 'local', username: 'hal', display_name: 'Hal' },
+      { provider: 'local', username: `hal~${old.rows[0].id}`, display_name: 'Hal (removed)' },
+      { provider: 'okta', username: 'hal', display_name: 'Hal' },
+    ])
+    const idas = await app.pool.query(`SELECT username FROM users WHERE username LIKE 'ida%' ORDER BY id`)
+    assert.deepEqual(idas.rows.map((r) => r.username), [`ida~${old.rows[1].id}`, 'ida'], 'the newest keeps it')
+    await accounts(['remove', `hal~${old.rows[0].id}`, '--with-desktop'])
+    assert.equal((await login(app.client(), 'hal', 'a perfectly fine password')).status, 200)
   })
 
   test('the tool refuses short passwords, bad names and duplicates', async () => {

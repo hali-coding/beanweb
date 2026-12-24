@@ -138,13 +138,12 @@ AUTH_GUEST_PERSIST=false
 BOOTSTRAP_ADMIN=group:beanweb-admins
 ```
 
-What people may do is not in this file. It is kept in the database, as a policy
-for everyone and one per group, and **policies only ever widen**. Every signed-in
-person, the guest included, gets everyone's, and each group they are in can add
-to it but never take anything away. So the restricted case is what everyone gets,
-and staff are widened by a group (step 5). A new server starts out narrow:
-Tracker, StyledEdit, Terminal and Preferences, no shared drive, and no
-installing, resetting or shutting down.
+What people may do is not in this file. It is kept in the database, as **policies**
+with names. *Everyone* is the one each signed-in person has, the guest included,
+and on a new server it is wide open: every app, installing, resetting, shutting
+down, and the shared drive (which a guest never gets). Any other policy is given
+to groups, and decides only what it says, in place of Everyone's. So here staff
+need nothing, and the visitor gets a policy that takes things away (step 5).
 
 Every visitor at this address, not only the reception PC, sees the
 *Visitor* button. That is acceptable here because a guest gets two apps and
@@ -169,8 +168,10 @@ instead (`accounts.mjs add <name> --role administrator`). Administrators get eve
 app and every switch whatever the policies say.
 
 There are narrower roles too: a **user manager** looks after accounts and groups,
-a **policy manager** decides what groups may do, and an **auditor** sees
-everything and changes nothing. [proserver/README.md](../proserver/README.md#roles)
+a **policy manager** decides what people may do, and an **auditor** sees
+everything and changes nothing. None of them can change an Administrator or give
+anyone a role. **BeanContainer** is a role as well, and gives its holder a Linux
+shell and nothing to manage. [proserver/README.md](../proserver/README.md#roles)
 has the rules.
 
 A group named in someone's `groups` claim is created the first time a member
@@ -181,22 +182,24 @@ signs in. To set a policy before then, create the group yourself (below).
 Open **Organization** from the Be menu. It is there for anyone with a role, and
 greys what their role does not allow.
 
-- **Everyone's Policy…** is what every person gets, the visitor included. Tick
-  Tracker and StyledEdit, untick the rest, and save.
-- **Groups** lists what your identity provider has sent so far; a group appears
-  when its first member signs in. To prepare one earlier, make it with *New
-  Group…*, named exactly as the provider sends it.
-- Double-click `beanweb-staff`, choose *Policy* and *Add a Policy*. Tick *Every
-  app*, the three switches staff should have, and *Read and change* for the
-  shared drive. BeanContainer is a switch of its own.
+- **Policies** starts with *Everyone*. Leave it open, or narrow it if most people
+  should have less.
+- Choose *New Policy…* and call it `Reception`. Every setting starts as *Same as
+  Everyone*. Under *Apps* choose *Only these*, then *Remove All*, and
+  add Tracker and StyledEdit; say no to installing, resetting and shutting down;
+  and add StyledEdit under *Opens at login*. An installed package is added by its
+  identifier, such as `com.example.crm`. Save.
+- On its *Groups* tab, add `visitors`. A group appears when its first member
+  signs in. To prepare one earlier, make it under **Groups** with *New Group…*,
+  named exactly as the provider sends it.
 
-The visitor's `visitors` group needs no policy: everyone's already
-describes exactly what reception should see. To have the reception desktop
-open on StyledEdit, give that group a policy that adds no apps, and tick
-StyledEdit under *Opens at login*.
+**Do this before the address is known to strangers**: until the visitor has a
+policy, *Visitor* gets what everyone gets. The same can be given from the group's
+side, on its *Policies* tab. BeanContainer is not here: it is a role, on the
+*Roles* tab.
 
 A person's own Properties has *Effective Policy*, which says what they may do
-and which group gives it. People see a change when they next log in or reload.
+and which policy decides it. People see a change when they next log in or reload.
 
 ### 6. Keep a way back in
 
@@ -213,27 +216,31 @@ has the rest of them.
 
 ## Policies, precisely
 
-| Field | Meaning | How groups combine |
+Everyone's policy has every setting. Any other has the ones it decides, and for
+the rest its groups follow Everyone's, also when that changes later. A person in
+several groups may have several policies; where two decide the same setting, the
+more generous one holds, and Everyone's does not count for it.
+
+| Setting | Meaning | Where two policies decide it |
 |---|---|---|
-| `apps` | A list of app ids, or `null` for every app | Union. A group with `null` gives its members everything. |
-| `allowInstall` | May install and remove packages | On if any group turns it on |
-| `allowFactoryReset` | May wipe their own desktop | On if any group turns it on |
-| `allowShutdown` | *Restart* and *Shut Down* appear in the Be menu | On if any group turns it on |
-| `allowContainer` | Has a Linux shell, BeanContainer | On if any group turns it on |
-| `sharedDrive` | `none`, `read` or `write` | The most that any group gives |
-| `startup` | App ids opened at sign-in, replacing the person's own *Launch at Startup* list | Not combinable: the group with the lowest `priority` that sets one wins |
-| `priority` | 0–10000, default 100 | Only used to choose `startup` |
+| `apps` | `"*"` for every app, or a list of app ids | Both lists together; `"*"` beats a list |
+| `allowInstall` | May install and remove packages | On if either turns it on |
+| `allowFactoryReset` | May wipe their own desktop | On if either turns it on |
+| `allowShutdown` | *Restart* and *Shut Down* appear in the Be menu | On if either turns it on |
+| `sharedDrive` | `none`, `read` or `write` | The most that either gives |
+| `startup` | App ids opened at sign-in, or `"own"` for the person's own *Launch at Startup* list | Both lists are opened; a list beats `"own"` |
 
-Four things catch people out:
+Five things catch people out:
 
-- **Through the API, leaving out `apps` means every app.** A policy without an
-  `apps` field is stored as `null`, which is "everything". To change only a
-  switch, send `apps: []`. The Organization window does that for you.
-- **Every app does not include BeanContainer.** Only `allowContainer` does.
+- **A policy can take away.** Putting someone in a group whose policy lists three
+  apps leaves them those three. *Effective Policy* on a person says why.
+- **A guest's "every app" stops at Pro apps' data.** A service such as the CRM
+  answers a guest only if a policy names that app.
+- **Every app does not include BeanContainer.** Only the BeanContainer role does.
 - **An app list hides packages too.** An installed package registers under
   its own id (`com.example.timesheets`). Under a policy that lists apps, it
   installs but never appears unless that id is on the list. Give a group that
-  may install `apps: null`, or list the package ids.
+  may install every app, or list the package ids.
 - **The client hides; the server enforces.** An app a policy leaves out is
   not registered, so it is in no menu, icon or folder. But every app is code
   already in the page, so treat the app list as tidiness, not access control.
@@ -254,9 +261,9 @@ Everyone who may use it has a **shared** icon on the desktop and a `/shared`
 folder in Tracker, Terminal and every file panel. They all see the same files.
 What one person saves reaches the others' desktops within a few seconds.
 
-**Who gets it.** `sharedDrive` in everyone's policy is what anyone signed in may
-do with it, and is `none` until you change it. For a drive only some people can
-use or change, leave that at `none` or `read` and widen it with a group's.
+**Who gets it.** `sharedDrive` in Everyone's policy is what anyone signed in may
+do with it, and is `write` until you change it. For a drive only some people can
+use or change, set that to `none` or `read` and give their group a policy with more.
 A guest from an anonymous provider never gets it, whatever the policies say.
 Administrators always may write.
 
@@ -291,10 +298,12 @@ logging out leaves it as it is, and opening it again returns to the same shell.
 
 **Turning it on.** Set `BEANCONTAINER=on` and a `CONTAINER_SECRET` in `.env`,
 start the server with the `shells` profile
-(`docker compose --profile shells up -d --build`), then give it to a group:
+(`docker compose --profile shells up -d --build`), then add **BeanContainer** on
+the *Roles* tab of a person or a group, or by opening the role under *Roles*,
+which also lists everyone who holds it. Only an Administrator can. Or on the server:
 
-```js
-await api('/admin/groups/<id>/policy', 'PUT', { apps: null, allowContainer: true, /* and the rest */ })
+```bash
+docker compose exec proserver node accounts.mjs grant group:<name> beancontainer
 ```
 
 Administrators have it as soon as it is on. A guest never does. The first start takes a

@@ -9,7 +9,7 @@ import { zipSync } from 'fflate'
 import { loadConfig } from '../config.mjs'
 import { readCatalogueManifest, signIdentity, slugFor, specFromManifest } from '../apps.mjs'
 import * as directory from '../directory.mjs'
-import { needsDb, signedIn, startApp } from './helpers.mjs'
+import { give, setEveryone, needsDb, signedIn, startApp } from './helpers.mjs'
 
 /**
  * Pro apps on the server: the gateway a package's bw.api goes through, the
@@ -163,7 +163,7 @@ describe('the gateway', needsDb, () => {
     }, { everyone: { apps: ['tracker'] } })
     // The staff group gets the CRM; visitors keep only what everyone has.
     const staff = await directory.createGroup(app.pool, app.by, { name: 'staff' })
-    await directory.setPolicy(app.pool, app.by, staff, { ...directory.FIRST_POLICY, apps: [CRM] })
+    await give(app, staff, { apps: [CRM] })
   })
   after(async () => {
     await app.close()
@@ -208,6 +208,18 @@ describe('the gateway', needsDb, () => {
     const before = service.seen.length
     assert.equal((await c.fetch(`${PRO}/apps/${CRM}/companies`)).status, 403)
     assert.equal(service.seen.length, before)
+  })
+
+  test('refuses a guest whose policy is every app, unless one names it', async () => {
+    const { settings } = await directory.everyonePolicy(app.pool)
+    await setEveryone(app, { apps: '*' })
+    const c = await signIn(app, 'visitor')
+    const before = service.seen.length
+    assert.equal((await c.json(`${PRO}/session`)).body.policy.apps, '*')
+    assert.equal((await c.fetch(`${PRO}/apps/${CRM}/companies`)).status, 403)
+    assert.equal(service.seen.length, before)
+    assert.equal((await (await signIn(app, 'staff')).fetch(`${PRO}/apps/${CRM}/companies`)).status, 200)
+    await setEveryone(app, settings)
   })
 
   test('refuses nobody signed in, a foreign origin, and an app with no service', async () => {

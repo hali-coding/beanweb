@@ -18,7 +18,7 @@ proxies that path to it (`deploy/nginx/`); in development Vite's proxy does
 | `users` | One row per person per sign-in provider, keyed by the provider's stable `subject`, and whether they have been disabled. A local account has its row from the day it is made. |
 | `groups`, `user_groups` | Group memberships. Each membership comes either from the identity provider's groups claim, which is replaced on every sign-in, or from here. |
 | `roles`, `user_roles`, `group_roles` | What each role may do, and who holds one. |
-| `policies` | What everyone may do, and what each group adds. |
+| `policies`, `group_policies` | What each policy decides, as JSON, and which groups have it. |
 | `audit_log` | Every change to any of these: when, who, what. |
 | `sessions` | The SHA-256 of each session token. The token itself only ever lives in the user's cookie. |
 | `user_state` | The client's records (`beanweb.fs.v1`, `beanweb.settings.v1` and so on), one versioned row each. |
@@ -108,17 +108,21 @@ docker compose exec proserver node accounts.mjs list
 
 | Command | |
 |---|---|
-| `add <name> [--name "Display"] [--groups a,b] [--role r]` | A new account. Asks for the password. |
+| `add <name> [--name "Display"] [--groups a,b] [--role r] [--restore]` | A new account. Asks for the password. `--restore` gives it the desktop a removed account of that name left. |
 | `passwd <name>` | A new password. Ends every session the account has, and a lockout. |
 | `groups <name> <a,b>` | Replaces the groups it was given here (`-` for none). |
 | `rename <name> "Display"` | Changes the name shown on the desktop. |
 | `unlock <name>` | Clears a lockout. |
-| `remove <name> [--with-desktop]` | Deletes the account and ends its sessions. The desktop is kept unless asked. |
+| `remove <name> [--with-desktop]` | Deletes the account and ends its sessions. The desktop is kept unless asked, also for an account already removed. |
 | `list` | Every account, its groups, last login and current failures. |
 
 - **Passwords are never arguments.** On a terminal the tool asks twice,
   without echo. With `exec -T` it reads the first line of stdin instead.
 - **Names are case-insensitive** and stored in lower case.
+- **A name is one user's.** A removed account whose desktop was kept still has
+  its name, so it cannot be given to somebody else by accident: restore it, or
+  delete it with `remove <name> --with-desktop` or in the Organization window.
+  `rescue` restores it. The same name at another provider is another user.
 - **Hashing.** Passwords are hashed with scrypt from `node:crypto`
   (N=2^15, r=8, about 100 ms each). Each hash stores its own parameters.
 - **Unknown names.** A sign-in with a name that does not exist still costs a
@@ -139,7 +143,8 @@ people share it (`okta:ada`).
 | `signout <who>` | Ends their sessions. |
 | `roles`, `grant <who> <role>`, `revoke <who> <role>` | The roles there are, and who holds one. `group:<name>` in place of `<who>` gives one to a group. |
 | `rescue <who>` | Makes them a working Administrator, whatever has been done to them. |
-| `reset-policy <group>`, `reset-policy everyone` | Takes a group's policy away, or puts everyone's back to what it was at first. |
+| `policies`, `assign <group> <policy>`, `unassign <group> <policy>` | Lists the policies and who has each, gives a group one, takes it away. |
+| `reset-policy everyone`, `reset-policy <policy>` | Everyone's is wide open again, as at first. Any other then decides nothing. |
 
 **If nobody can get in or nobody is an Administrator any more**, run `rescue`.
 It enables and unlocks the person and gives them the role. For a local account
@@ -168,14 +173,21 @@ ever asks for a capability, never for a role by name.
 |---|---|
 | `administrator` | Everything, including who holds a role. Gets every app and switch whatever the policies say, is `admin` to Pro apps, and deploys them. |
 | `user-manager` | Accounts, groups and memberships. |
-| `policy-manager` | What everyone and each group may do. |
+| `policy-manager` | Policies, and which groups have them. |
 | `auditor` | Sees all of it and the log, and changes nothing. |
+| `beancontainer` | A Linux shell, [BeanContainer](../proshell/README.md). Manages nothing. |
 
-- **Someone who holds a role can only be changed by an Administrator**, and so
-  can a group that has one. Otherwise resetting the right password would be a
-  promotion.
-- **A policy manager cannot give what they do not have themselves.** What a
-  policy gave already may stay.
+- **Someone who manages something here can only be changed by an Administrator**,
+  and so can a group that makes people so. Otherwise resetting the right password
+  would be a promotion. `beancontainer` alone does not count, so a user manager
+  can still set a developer's password.
+- **Only an Administrator hands out a role**, `beancontainer` included. Putting
+  someone in a group that has one is handing it out, and so is making an account
+  in it.
+- **A policy manager cannot give what they do not have themselves**, by a policy's
+  settings, by giving it to a group, or by lifting one that holds people back
+  (their own included). What a policy gave already may stay. A policy that a group
+  with such a role has is out of their reach.
 - Nobody can disable, delete or demote themselves, and the last Administrator
   cannot be removed.
 - **A guest never holds a role**, not even through a group.
@@ -192,27 +204,39 @@ names the ones still set when it starts.
 
 ## Policy
 
-A user's policy starts from everyone's, and each of their groups' policies can
-only add to it:
-- an app is allowed if everyone's or any of the user's groups' allows it;
-- a switch is on if everyone's or any of the user's groups' turns it on;
-- `allowContainer` is on if any of them turns it on, and off by default. It is
-  not part of `apps`: every app does not include a shell, and the switch adds
-  `beancontainer` to a list that lacks it;
+A policy has a name and any of these settings: `apps`, `allowInstall`,
+`allowFactoryReset`, `allowShutdown`, `sharedDrive` and `startup`. **Everyone's has
+all of them, and is what a person gets. A policy given to one of their groups
+decides the settings it has, in place of Everyone's, and leaves the rest alone.**
+So it can take away as well as give. Where several of a person's policies decide
+the same setting, the most generous one holds:
+- `apps`: all their lists together, or every app (`"*"`) if one says so;
+- a switch is on if one of them turns it on;
 - `sharedDrive` is the most that any of them gives: `none`, `read` or `write`;
-- `startup` is the exception, because two different first screens cannot be
-  combined: the group policy with the lowest `priority` that sets one wins, and
-  everyone's counts only if none does.
+- `startup`: all their lists together; a list beats `"own"`, the person's own.
 
-So everyone's policy is the floor. A new server's gives Tracker, StyledEdit,
-Terminal and Preferences and nothing else. For a three-app kiosk, give everyone
-those three apps and staff more through a group. Policies belong to groups only,
-never to one person.
+A new server's Everyone is wide open: every app, every switch, the shared drive to
+write. **That includes a guest**, except for the shared drive, which no guest gets,
+and the data of Pro apps, which needs a policy that names the app. If the server has
+a guest button on a public address, narrow Everyone's or give the guest's group a
+policy first.
+
+BeanContainer is in no policy: it takes the `beancontainer` role. Every app does
+not include it, and the role adds it to a list that lacks it. The session still
+says `allowContainer`, and a policy sent with that on is refused.
+
+Everyone's policy cannot be renamed, deleted or given to a group. Policies belong to
+groups, never to one person.
+
+**Upgrading.** Migration 009 opens Everyone's policy if it is still exactly what a
+new server had before (four apps and nothing else), and keeps one that somebody has
+changed. Each group's own policy becomes one of the same name, holding only what it
+added. `priority` is gone.
 
 An app list covers packages too: a package a user installs from Coffee Shop
 registers under its own id, so under a list that does not name it, it
-installs but never appears. Give a group that may install `apps: null`
-(every app), or list the package ids it should see.
+installs but never appears. Give a group that may install every app
+(`"*"`), or list the package ids it should see.
 
 The client hides whatever the policy leaves out, but that is presentation, not
 security: every app is code already in the browser. The server enforces the
@@ -251,15 +275,16 @@ Every route is under `/api/pro`. Any request that is not a GET must carry an
 | `GET /apps` | `{ apps: [{ id, status, version, desiredVersion, previousVersion, detail? }] }`: every app service; `detail` (the last failure) for those who can deploy. |
 | `GET` … `DELETE /apps/:id/<path>` | The gateway to an app's service: session, policy and Origin checked, cookies stripped, `X-BeanWeb-Identity` signed in. 403 if the policy leaves the app out, 503 if it is not running. |
 | `PUT /admin/apps/:id`, `POST /admin/apps/:id/rollback`, `DELETE /admin/apps/:id` | Deploy or update from the catalogue, go back to the previous image, stop (data kept). 202; 501 while `APP_DEPLOY` is off. |
-| `GET /admin/users`, `GET /admin/users/:id/effective` | Everyone, with roles, memberships and who gave each (`idp`, `local`); and what one person may do and which policy gives it. |
+| `GET /admin/users`, `GET /admin/users/:id/effective` | Everyone, with roles, memberships and who gave each (`idp`, `local`); and what one person may do and which policy decides it. |
 | `POST /admin/users` `{username, displayName?, password, groups?, provider?}` | A local account. |
 | `PATCH /admin/users/:id` `{disabled}` or `{displayName}`, `DELETE /admin/users/:id` | Only a local account can be renamed. A deletion takes the desktop too. Someone from an identity provider is back at their next sign-in, so disable them instead. |
 | `PUT /admin/users/:id/password` `{password}`, `POST …/unlock`, `POST …/signout` | The first two for local accounts. |
 | `GET /admin/groups`, `POST /admin/groups` `{name, description?}`, `PATCH /admin/groups/:id` `{description}`, `DELETE /admin/groups/:id` | |
 | `PUT` / `DELETE /admin/groups/:id/members/:userId` | Memberships given here. The identity provider's cannot be removed. |
 | `GET /admin/roles`, `PUT` / `DELETE /admin/users/:id/roles/:role`, `PUT` / `DELETE /admin/groups/:id/roles/:role` | |
-| `GET` / `PUT /admin/policy` | Everyone's. |
-| `PUT /admin/groups/:id/policy` `{apps, allowInstall, allowFactoryReset, allowShutdown, allowContainer, sharedDrive, startup, priority}`, `DELETE …/policy` | `apps: null` is every app. |
+| `GET /admin/policies`, `POST /admin/policies` `{name, description?, settings?}` | Everyone's first, each with the ids of its `groups`. |
+| `PATCH /admin/policies/:id` `{name?, description?, settings?}`, `DELETE /admin/policies/:id` | `settings` replaces all of them. One that is missing or null is as in Everyone's; in Everyone's own none may be missing. |
+| `PUT` / `DELETE /admin/groups/:id/policies/:policyId` | Give a group a policy, or take it away. |
 | `GET /admin/providers` | How people sign in, without secrets. |
 | `GET /admin/audit[?before=<id>]` | The log, newest first, 200 at a time. |
 

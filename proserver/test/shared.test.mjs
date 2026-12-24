@@ -1,6 +1,6 @@
 import { test, describe, before, after, beforeEach } from 'node:test'
 import assert from 'node:assert/strict'
-import { needsDb, startApp } from './helpers.mjs'
+import { give, needsDb, startApp } from './helpers.mjs'
 import * as directory from '../directory.mjs'
 import * as store from '../store.mjs'
 
@@ -36,9 +36,7 @@ describe('shared drive', needsDb, () => {
     app = await startApp({ AUTH_PROVIDERS: 'local,kiosk', SHARED_QUOTA_BYTES: '20000' }, { everyone: { sharedDrive: 'read' } })
     ada = await person('ada', 'Ada', ['writers'])
     const groups = await directory.listGroups(app.pool)
-    await directory.setPolicy(app.pool, app.by, groups.find((g) => g.name === 'writers').id, {
-      apps: [], allowInstall: false, allowFactoryReset: false, allowShutdown: false, startup: null, priority: 1, sharedDrive: 'write', allowContainer: false,
-    })
+    await give(app, groups.find((g) => g.name === 'writers').id, { sharedDrive: 'write' })
     bea = await person('bea', 'Bea', ['writers'])
     guest = app.client()
     await guest.json('/api/pro/auth/kiosk/login', { method: 'POST' })

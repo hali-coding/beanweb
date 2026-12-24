@@ -1,7 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { loadAccountsConfig, loadConfig } from '../config.mjs'
-import { explainPolicy, overreach, resolvePolicy } from '../policy.mjs'
+import { explainPolicy, OPEN, overreach, resolvePolicy } from '../policy.mjs'
 import { cookie, parseCookies, sign, unsign } from '../http.mjs'
 
 const base = {
@@ -61,78 +61,71 @@ test('config: a rescue needs the database and the providers, and nothing else to
   assert.throws(() => loadAccountsConfig({}), /DATABASE_URL/)
 })
 
-test('policy: groups only ever widen the defaults', () => {
-  const defaults = { apps: ['tracker'], allowInstall: false, allowFactoryReset: false, allowShutdown: false, startup: null }
-  const p = resolvePolicy({
-    defaults,
-    groupPolicies: [
-      { name: 'b', apps: ['draw'], allowInstall: true, allowFactoryReset: false, allowShutdown: false, startup: ['draw'], priority: 50 },
-      { name: 'a', apps: ['basic'], allowInstall: false, allowFactoryReset: false, allowShutdown: true, startup: ['basic'], priority: 50 },
-      { name: 'c', apps: ['tetris'], allowInstall: false, allowFactoryReset: false, allowShutdown: false, startup: ['tetris'], priority: 10 },
-    ],
-  })
-  assert.deepEqual(p.apps, ['basic', 'draw', 'tetris', 'tracker'])
-  assert.equal(p.allowInstall, true)
-  assert.equal(p.allowShutdown, true)
-  assert.equal(p.allowFactoryReset, false)
-  // Lowest priority wins startup; name breaks ties.
-  assert.deepEqual(p.startup, ['tetris'])
-
-  const all = resolvePolicy({ defaults, groupPolicies: [{ name: 'x', apps: null, priority: 1, startup: null }] })
-  assert.equal(all.apps, '*')
-  assert.equal(resolvePolicy({ defaults, persist: false }).persist, false)
-  assert.equal(resolvePolicy({ defaults, unrestricted: true }).apps, '*')
+const NOTHING = { apps: [], allowInstall: false, allowFactoryReset: false, allowShutdown: false, sharedDrive: 'none', startup: 'own' }
+/** Everyone's settings, then one object for each policy of theirs: a, b, c. */
+const given = (settings, ...own) => ({
+  everyone: { name: 'Everyone', settings },
+  policies: own.map((s, i) => ({ name: 'abc'[i], settings: s })),
 })
 
-test('policy: the shared drive goes to the highest rung anyone grants, and never to a guest', () => {
-  const at = (sharedDrive, over = {}) =>
-    resolvePolicy({
-      defaults: { apps: null, sharedDrive },
-      groupPolicies: (over.groups ?? []).map((s, i) => ({ name: `g${i}`, apps: [], startup: null, priority: 1, sharedDrive: s })),
-      ...over,
-    }).sharedDrive
-  assert.equal(at('none'), 'none')
-  assert.equal(at('read', { groups: ['none', 'write', 'read'] }), 'write')
-  assert.equal(at('write', { groups: ['none'] }), 'write', 'a group takes nothing away')
-  assert.equal(at('none', { unrestricted: true }), 'write')
-  assert.equal(at('write', { unrestricted: true, shared: false }), 'none')
-  assert.equal(at('write', { groups: ['write'], shared: false }), 'none')
+test('policy: one that is given decides what it sets, both ways, and leaves the rest', () => {
+  assert.deepEqual(resolvePolicy(given(OPEN)), { ...OPEN, startup: null, persist: true, allowContainer: false })
+  const kiosk = resolvePolicy(given(OPEN, { apps: ['tracker'], allowInstall: false, startup: ['tracker'] }))
+  assert.deepEqual(kiosk.apps, ['tracker'])
+  assert.deepEqual([kiosk.allowInstall, kiosk.allowShutdown, kiosk.sharedDrive, kiosk.startup], [false, true, 'write', ['tracker']])
+  const more = resolvePolicy(given(NOTHING, { apps: '*', sharedDrive: 'read' }))
+  assert.deepEqual([more.apps, more.sharedDrive, more.allowInstall], ['*', 'read', false])
+  assert.deepEqual(resolvePolicy(given(OPEN, {})), resolvePolicy(given(OPEN)), 'one that sets nothing does nothing')
+  assert.equal(resolvePolicy(given({}, {})).allowInstall, false, 'what nobody decided is off')
 })
 
-const nothing = { apps: [], allowInstall: false, allowFactoryReset: false, allowShutdown: false, allowContainer: false, sharedDrive: 'none', startup: null, priority: 100 }
-
-test('policy: a role brings the Organization window with it, whatever is listed', () => {
-  assert.deepEqual(resolvePolicy({ defaults: nothing, organization: true }).apps, ['organization'])
-  assert.deepEqual(resolvePolicy({ defaults: nothing }).apps, [])
+test('policy: of several that set the same thing, the most generous holds', () => {
+  const p = resolvePolicy(given(
+    { ...NOTHING, startup: ['pulse'] },
+    { apps: ['draw'], allowInstall: true, sharedDrive: 'write', startup: ['draw', 'tracker'] },
+    { apps: ['basic'], allowInstall: false, sharedDrive: 'none', startup: ['tracker', 'basic'] },
+    { startup: 'own' },
+  ))
+  assert.deepEqual([p.apps, p.allowInstall, p.sharedDrive, p.startup], [['basic', 'draw'], true, 'write', ['draw', 'tracker', 'basic']])
+  assert.equal(resolvePolicy(given({ ...OPEN, startup: ['pulse'] }, { startup: 'own' })).startup, null)
+  assert.equal(resolvePolicy(given(NOTHING, { apps: ['draw'] }, { apps: '*' })).apps, '*')
 })
 
-test('policy: says who grants what', () => {
-  const from = explainPolicy({
-    defaults: { ...nothing, apps: ['tracker'] },
-    groupPolicies: [
-      { ...nothing, name: 'art', apps: ['draw', 'tracker'], allowInstall: true },
-      { ...nothing, name: 'it', apps: null, sharedDrive: 'write' },
-    ],
-  })
-  assert.deepEqual(from.apps, { draw: ['art'], tracker: [null, 'art'] })
-  assert.deepEqual([from.everyApp, from.allowInstall, from.allowShutdown, from.sharedWrite], [['it'], ['art'], [], ['it']])
+test('policy: a role has everything, and a guest never the shared drive', () => {
+  const boss = resolvePolicy({ ...given(OPEN, NOTHING), unrestricted: true })
+  assert.deepEqual([boss.apps, boss.allowInstall, boss.sharedDrive], ['*', true, 'write'])
+  assert.equal(resolvePolicy({ ...given(OPEN, { sharedDrive: 'write' }), shared: false }).sharedDrive, 'none')
+  assert.equal(resolvePolicy({ ...given(OPEN), unrestricted: true, shared: false }).sharedDrive, 'none')
+  assert.equal(resolvePolicy({ ...given(OPEN), persist: false }).persist, false)
+  assert.deepEqual(resolvePolicy({ ...given(NOTHING), organization: true }).apps, ['organization'])
+})
+
+test('policy: says which one each part is from', () => {
+  const from = explainPolicy(given({ ...OPEN, apps: ['tracker'] }, { apps: ['draw'], allowInstall: false }, { apps: ['draw', 'basic'], allowInstall: true }))
+  assert.deepEqual(from.apps, { basic: ['b'], draw: ['a', 'b'] })
+  assert.deepEqual([from.allowInstall, from.allowShutdown, from.sharedDrive, from.startup], [['b'], ['Everyone'], ['Everyone'], ['Everyone']])
+  assert.deepEqual(explainPolicy(given(OPEN)).apps, { '*': ['Everyone'] })
 })
 
 test('policy: nobody gives more than they have, but may keep what is there', () => {
-  const own = { ...nothing, apps: ['tracker', 'draw'], allowInstall: true, sharedDrive: 'read' }
-  const at = (next, before = null) => overreach({ ...nothing, ...next }, before && { ...nothing, ...before }, own)
+  const own = { ...NOTHING, apps: ['tracker', 'draw'], allowInstall: true, sharedDrive: 'read' }
+  const at = (next, before = {}, everyone = OPEN) => overreach(next, before, everyone, own)
   assert.equal(at({ apps: ['draw'], allowInstall: true, sharedDrive: 'read' }), null)
   assert.equal(at({ apps: ['basic'] }), 'basic')
   assert.equal(at({ apps: ['basic'] }, { apps: ['basic'] }), null)
-  assert.equal(at({ apps: null }), 'every app')
-  assert.equal(at({ apps: null }, { apps: ['basic'] }), 'every app')
-  assert.equal(at({ apps: null }, { apps: null }), null)
-  assert.equal(at({ apps: ['basic'] }, { apps: null }), null, 'narrower than it was')
-  assert.equal(at({ allowContainer: true }), 'BeanContainer')
-  assert.equal(at({ allowContainer: true }, { allowContainer: true }), null)
+  assert.equal(at({ apps: '*' }, { apps: ['basic'] }), 'every app')
+  assert.equal(at({ apps: '*' }), 'every app', 'not even where it is what everyone has: it may be more than another policy gives')
+  assert.equal(at({ apps: ['basic'] }, { apps: '*' }), null, 'narrower than it was')
   assert.equal(at({ sharedDrive: 'write' }), 'the shared drive')
   assert.equal(at({ sharedDrive: 'write' }, { sharedDrive: 'write' }), null)
-  assert.equal(overreach({ ...nothing, apps: null }, null, { ...own, apps: '*' }), null)
+  assert.equal(at({ allowShutdown: true }), 'shutdown')
+  // No longer deciding is giving whatever everyone has.
+  assert.equal(at({}, { apps: ['draw'] }), 'every app')
+  assert.equal(at({}, { allowShutdown: false }), 'shutdown')
+  assert.equal(at({}, { sharedDrive: 'none' }), 'the shared drive')
+  assert.equal(at({}, { apps: ['basic'], allowShutdown: true }, { ...NOTHING, apps: ['tracker'] }), null)
+  assert.equal(at({}, {}), null)
+  assert.equal(overreach({ apps: '*' }, {}, OPEN, { ...own, apps: '*' }), null)
 })
 
 test('http: signed values refuse tampering and expiry', () => {

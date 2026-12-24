@@ -334,7 +334,7 @@ environment** and run its Pro server deploy. The workflow adds `shells` to
 `COMPOSE_PROFILES`, sets `BEANCONTAINER=on`, generates `CONTAINER_SECRET` once,
 and fails unless the broker comes up ready. Check first that the host has the
 memory (`SHELLSD_MEMORY`, 5 GB) and disk (`SHELLS_DISK`, 50 GB) to spare, and
-set lower ones in `.env` if not. Then turn on `allowContainer` for a group.
+set lower ones in `.env` if not. Then give a group the `beancontainer` role.
 
 Names this adds on sysweb1: the containers `beanweb-pro-test-shellsd-1` and
 `beanweb-pro-test-proshell-1`, and the volumes `beanweb-pro-test_shellsd-disk`

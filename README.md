@@ -21,7 +21,7 @@ BeanWeb comes in two editions built from the same source:
   desktop, kept in one browser, and most of this README is about it.
 - **BeanWeb Pro** is the same desktop for a small company. People sign in,
   users and groups live on a central server, each person's desktop follows
-  them from one browser to the next, and a group policy decides which apps
+  them from one browser to the next, and policies decide which apps
   they see. See [BeanWeb Pro](#beanweb-pro) below, and
   [docs/pro.md](docs/pro.md) for running it in an office.
 
@@ -237,10 +237,10 @@ whose desktop it is:
   session. If two tabs edit the same desktop, the second one is told to
   reload instead of silently overwriting the first.
 - **Groups decide what people see.** Groups come from the identity provider
-  or are managed on the server. A policy says which apps a group's members
-  get, and whether they may install packages, factory-reset or shut down.
-  It can also set the apps that open when they sign in. The company-wide
-  defaults are the floor, and each group can only widen them.
+  or are managed on the server. A policy has a name, is given to groups, and says which
+  apps their members get, and whether they may install packages, factory-reset or shut down.
+  It can also set the apps that open when they sign in. Everyone starts
+  with a policy that allows it all, and any other can take away or give.
 - **Internal apps ship as packages.** Put a company's own `.pkg` files in
   the Coffee Shop catalogue, and staff install them from *Browse* like
   anything else.
