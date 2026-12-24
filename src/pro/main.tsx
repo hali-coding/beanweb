@@ -211,7 +211,7 @@ async function boot() {
   })
 
   // Pro apps: a package's bw.api goes to the server's gateway, and Coffee
-  // Shop can see (and an admin can deploy) the organisation's services.
+  // Shop can see (and an Administrator can deploy) the organisation's services.
   setAppTransport(appApi)
   setOrgApps(orgApps)
 
@@ -225,8 +225,16 @@ async function boot() {
     const { installBeanContainer } = await import('./BeanContainer')
     installBeanContainer(session.policy.allowContainer)
   } else {
-    const { listInApps } = await import('./containerListing')
-    listInApps(false)
+    const { BEANCONTAINER, listInApps } = await import('./appListing')
+    listInApps(BEANCONTAINER, false)
+  }
+  // The same for the Organization window, which is for people with a role.
+  if (session.user.capabilities.includes('directory.read')) {
+    const { installOrganization } = await import('./Organization')
+    installOrganization()
+  } else {
+    const { ORGANIZATION, listInApps } = await import('./appListing')
+    listInApps(ORGANIZATION, false)
   }
   await import('../boot')
 }

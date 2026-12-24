@@ -126,7 +126,6 @@ ENV PUBLIC_ORIGIN=http://localhost:8080 \
     DATABASE_URL=postgres://beanweb@127.0.0.1:5432/beanweb \
     AUTH_PROVIDERS=local \
     AUTH_LOCAL_KIND=local \
-    ADMIN_GROUPS=beanweb-admins \
     BEANWEB_ADMIN_USER=admin \
     BEANWEB_ADMIN_PASSWORD=beanweb-admin \
     BEANWEB_GUEST_USER=guest \

@@ -5,6 +5,8 @@ import { loadConfig } from '../config.mjs'
 import { createPool, migrate } from '../db.mjs'
 import { createProviders } from '../auth/index.mjs'
 import { createApp } from '../app.mjs'
+import * as directory from '../directory.mjs'
+import { createSession, upsertUser } from '../store.mjs'
 
 /**
  * The database tests need a real Postgres: `TEST_DATABASE_URL`, which CI sets
@@ -18,9 +20,9 @@ export const needsDb = DB ? {} : { skip: 'TEST_DATABASE_URL is not set' }
  * A server on a free port, in a schema of its own, with `env` on top of a
  * working config. `withOrigin` is for what needs the server's address before
  * it is configured -- an identity provider's registered redirect URI -- and
- * returns more env.
+ * returns more env. `everyone` is on top of the policy a new database has.
  */
-export async function startApp(env = {}, { withOrigin, recheckMs } = {}) {
+export async function startApp(env = {}, { withOrigin, recheckMs, everyone } = {}) {
   const schema = `t_${randomBytes(6).toString('hex')}`
   const admin = new pg.Client({ connectionString: DB })
   await admin.connect()
@@ -42,6 +44,8 @@ export async function startApp(env = {}, { withOrigin, recheckMs } = {}) {
   const pool = createPool(DB, { schema })
   await migrate(pool)
   const providers = createProviders(config, { pool })
+  const by = { cli: true, name: 'test', config }
+  if (everyone) await directory.setPolicy(pool, by, null, { ...directory.FIRST_POLICY, ...everyone })
   const app = createApp({ config, pool, providers, recheckMs })
   server.on('request', app)
   server.on('upgrade', app.upgrade)
@@ -51,6 +55,8 @@ export async function startApp(env = {}, { withOrigin, recheckMs } = {}) {
     config,
     pool,
     app,
+    /** For directory.mjs, as the command line would be. */
+    by,
     client: () => new Client(origin),
     async close() {
       app.close()
@@ -59,6 +65,19 @@ export async function startApp(env = {}, { withOrigin, recheckMs } = {}) {
       await pool.end()
     },
   }
+}
+
+/** Someone signed in, without the password dance local.test.mjs is about. */
+export async function signedIn(app, username, { groups = [], role, provider = 'local', displayName = username } = {}) {
+  const id =
+    provider === 'local'
+      ? await directory.createLocalUser(app.pool, app.by, { provider, username, displayName, passwordHash: '', groupNames: groups })
+      : Number((await upsertUser(app.pool, { provider, subject: username, username, displayName, groups })).id)
+  if (role) await directory.setRole(app.pool, app.by, 'user', id, role, true)
+  const token = await createSession(app.pool, { userId: id, provider, hours: 1 })
+  const client = app.client()
+  client.jar.set(app.origin, new Map([['beanweb_pro_session', token]]))
+  return { id, client, token }
 }
 
 /**

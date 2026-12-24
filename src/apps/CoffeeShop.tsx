@@ -9,7 +9,7 @@ import { packageRoot } from '@/lib/packages/bridge'
 import { compareVersions, isProOnly } from '@/lib/packages/manifest'
 import { getOrgApps, type OrgAppService } from '@/lib/packages/orgApps'
 import { isPro } from '@/lib/edition'
-import { getPolicy } from '@/lib/policy'
+import { can } from '@/lib/policy'
 import { Box, Button, StatusBar, TextControl } from '@/widgets/controls'
 import { MenuBar, type MenuDef } from '@/widgets/Menu'
 import { useDesktop } from '@/store/desktop'
@@ -131,7 +131,7 @@ export function CoffeeShop({ windowId }: AppProps) {
   const [services, setServices] = useState<Map<string, OrgAppService> | null>(null)
 
   const orgApps = getOrgApps()
-  const admin = isPro && getPolicy().user?.admin === true
+  const admin = isPro && can('services.manage')
 
   const installedById = useMemo(() => new Map(installed.map((p) => [p.manifest.id, p])), [installed])
   const catalogueById = useMemo(() => new Map(catalogue.map((l) => [l.id, l])), [catalogue])

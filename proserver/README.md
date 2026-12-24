@@ -15,15 +15,17 @@ proxies that path to it (`deploy/nginx/`); in development Vite's proxy does
 
 | Table | What |
 |---|---|
-| `users` | One row per person per sign-in provider, keyed by the provider's stable `subject`. |
-| `groups`, `user_groups` | Group memberships. Each membership comes either from the identity provider's groups claim, which is replaced on every sign-in, or from an admin. |
-| `group_policy` | What a group's members may do. |
+| `users` | One row per person per sign-in provider, keyed by the provider's stable `subject`, and whether they have been disabled. A local account has its row from the day it is made. |
+| `groups`, `user_groups` | Group memberships. Each membership comes either from the identity provider's groups claim, which is replaced on every sign-in, or from here. |
+| `roles`, `user_roles`, `group_roles` | What each role may do, and who holds one. |
+| `policies` | What everyone may do, and what each group adds. |
+| `audit_log` | Every change to any of these: when, who, what. |
 | `sessions` | The SHA-256 of each session token. The token itself only ever lives in the user's cookie. |
 | `user_state` | The client's records (`beanweb.fs.v1`, `beanweb.settings.v1` and so on), one versioned row each. |
 | `user_payloads` | Installed packages' files, as one opaque zip per package. |
 | `container_removals` | Deleted users whose container is still to be removed. The containers themselves are in `shellsd`, not here. |
 | `shared_drive`, `shared_nodes` | The shared drive: its revision counter, and a row per file and folder. Deleted rows stay without their content for a week or more, so open desktops hear about them. |
-| `local_accounts` | Names, scrypt password hashes and groups for the `local` sign-in module. |
+| `local_accounts` | Names and scrypt password hashes for the `local` sign-in module. |
 
 Migrations are numbered `.sql` files in `migrations/`. They are applied in
 order at startup, under an advisory lock. To change the schema, add the next
@@ -45,18 +47,12 @@ wrong, naming each one.
 | `AUTH_DEFAULT` | the `local` provider, else the first oidc one | Where the login screen sends a name nothing else claims; see *Name first*, below. |
 | `AUTH_AUTO_LOGIN` | the only provider, if it is anonymous | An anonymous provider that signs visitors in on their first request, so they never see the login screen. |
 | `SESSION_HOURS` / `SESSION_IDLE_MINUTES` | `12` / `120` | Absolute and idle lifetime of a session. |
-| `ADMIN_GROUPS` | | Members of these groups are admins. |
-| `ADMIN_SUBJECTS` | | `provider:subject` pairs who are admins. Use this to bootstrap the first admin before any group exists. |
-| `DEFAULT_APPS` | `*` | The apps everyone may use: `*` or a comma-separated list of app ids. |
-| `DEFAULT_ALLOW_INSTALL` / `_FACTORY_RESET` / `_SHUTDOWN` | `true` | What everyone may do before a group widens it. |
-| `DEFAULT_SHARED_DRIVE` | `write` | What everyone signed in may do with the shared drive: `none`, `read` or `write`. Never applies to an anonymous guest, who gets none. |
-| `DEFAULT_ALLOW_CONTAINER` | `false` | Whether everyone signed in gets a Linux shell. Never applies to an anonymous guest. |
-| `DEFAULT_STARTUP` | unset | App ids opened at boot for everyone, replacing each user's own list. |
+| `BOOTSTRAP_ADMIN` | | The first Administrator: `group:<name>`, or `<provider>:<subject>`, the provider's id for one person. Only looked at when someone signs in while there is no Administrator; see *Roles*, below. |
 | `STATE_QUOTA_BYTES` / `PAYLOAD_QUOTA_BYTES` | 16 MiB / 64 MiB | Storage limits per user. |
 | `SHARED_QUOTA_BYTES` | 16 MiB | Storage limit for the whole shared drive. Every open desktop downloads all of it. |
 | `BEANCONTAINER` | `false` | Turns BeanContainer on. An image built with the build argument `WITH_BEANCONTAINER=false` has none, and refuses to start with this on. Needs the next one, and the `shells` compose profile. |
 | `CONTAINER_SECRET` / `CONTAINER_URL` | / `http://proshell:8096` | Signs requests to the broker (at least 32 characters), and where that is. Its own settings are in [proshell/README.md](../proshell/README.md). |
-| `APP_DEPLOY` | `false` | Lets admins deploy Pro app services from Coffee Shop ([docs/pro-apps.md](../docs/pro-apps.md)). Needs the next two, and the `apps` compose profile running the deployer. |
+| `APP_DEPLOY` | `false` | Lets Administrators deploy Pro app services from Coffee Shop ([docs/pro-apps.md](../docs/pro-apps.md)). Needs the next two, and the `apps` compose profile running the deployer. |
 | `CATALOGUE_DIR` | | The Coffee Shop catalogue folder, mounted read-only (`/catalogue` in compose). A deploy reads the service description from the `.pkg` here, never from the browser. |
 | `APP_IMAGE_PREFIXES` | | The only registries/repositories a service image may come from, e.g. `ghcr.io/acme/beanweb-app-`. |
 | `APPS_HOST` / `APP_PORT_RANGE` | `appsd` / `18000-18999` | Where deployed services are published, and the ports handed out on it. |
@@ -76,7 +72,7 @@ is the provider's id in upper case:
 | `GROUPS_CLAIM` | oidc | Default `groups`. |
 | `ALLOW_INSECURE` | oidc | Allows a plain-http issuer. **Only** for `dev/idp.mjs`. |
 | `MAX_ATTEMPTS`, `LOCK_MINUTES` | local | Default `5` and `15`: after that many failed passwords in a row, the account refuses every attempt until that many minutes after the last one. |
-| `MIN_PASSWORD` | local | Default `10`. The shortest password `accounts.mjs` will set. |
+| `MIN_PASSWORD` | local | Default `10`. The shortest password that can be set. |
 | `USERNAME`, `DISPLAY_NAME`, `GROUPS` | anonymous | Who a guest is. |
 | `PERSIST` | anonymous | Default `false`. When false, a guest's desktop is never stored, on the server or in the browser. Set it to `true` only if every visitor should share one saved desktop. |
 
@@ -101,21 +97,20 @@ out.
 ## Local accounts
 
 With a provider of kind `local` (`AUTH_PROVIDERS=local`), people sign in
-with a name and password kept in this database. There is no sign-up page
-and no admin window for these accounts yet. They are managed with
-`accounts.mjs` on the server:
+with a name and password kept in this database. There is no sign-up page. The
+accounts are managed through the API, or with `accounts.mjs` on the server:
 
 ```bash
 cd /var/www/beanweb-proserver-test        # where docker-compose.yml is
-docker compose exec proserver node accounts.mjs add ada --name "Ada Lovelace" --groups beanweb-admins
+docker compose exec proserver node accounts.mjs add ada --name "Ada Lovelace" --role administrator
 docker compose exec proserver node accounts.mjs list
 ```
 
 | Command | |
 |---|---|
-| `add <name> [--name "Display"] [--groups a,b]` | A new account. Asks for the password. |
-| `passwd <name>` | A new password. Ends every session the account has. |
-| `groups <name> <a,b>` | Replaces the account's groups (`-` for none). Takes effect from the next sign-in. |
+| `add <name> [--name "Display"] [--groups a,b] [--role r]` | A new account. Asks for the password. |
+| `passwd <name>` | A new password. Ends every session the account has, and a lockout. |
+| `groups <name> <a,b>` | Replaces the groups it was given here (`-` for none). |
 | `rename <name> "Display"` | Changes the name shown on the desktop. |
 | `unlock <name>` | Clears a lockout. |
 | `remove <name> [--with-desktop]` | Deletes the account and ends its sessions. The desktop is kept unless asked. |
@@ -128,25 +123,91 @@ docker compose exec proserver node accounts.mjs list
   (N=2^15, r=8, about 100 ms each). Each hash stores its own parameters.
 - **Unknown names.** A sign-in with a name that does not exist still costs a
   hash, so its timing and answer match a wrong password.
-- **Groups.** An account's groups are sent at sign-in the way an identity
-  provider's claim is. `ADMIN_GROUPS` and group policies therefore work
-  unchanged, and memberships an admin adds through the API are kept as well.
+- **Groups.** An account's groups are ordinary memberships, there from the day
+  it is made.
+
+## Command line, and the way back in
+
+The rest of `accounts.mjs` is for anyone, however they sign in. `<who>` is a
+name, an email address or the provider's id, with the provider in front when two
+people share it (`okta:ada`).
+
+| Command | |
+|---|---|
+| `users` | Everyone who has signed in or has an account, with their roles and groups. |
+| `disable <who>`, `enable <who>` | Ends their sessions and refuses to sign them in, or undoes that. |
+| `signout <who>` | Ends their sessions. |
+| `roles`, `grant <who> <role>`, `revoke <who> <role>` | The roles there are, and who holds one. `group:<name>` in place of `<who>` gives one to a group. |
+| `rescue <who>` | Makes them a working Administrator, whatever has been done to them. |
+| `reset-policy <group>`, `reset-policy everyone` | Takes a group's policy away, or puts everyone's back to what it was at first. |
+
+**If nobody can get in or nobody is an Administrator any more**, run `rescue`.
+It enables and unlocks the person and gives them the role. For a local account
+it also asks for a new password, and makes the account if there is none:
+
+```bash
+docker compose exec proserver node accounts.mjs rescue ada
+docker compose run --rm proserver node accounts.mjs rescue ada    # when the server will not start
+```
+
+It needs only `DATABASE_URL` and the `AUTH_*` settings to be right. For someone
+who signs in with an identity provider it cannot help while that is down, so keep
+one local account for the day it is: add `local` to `AUTH_PROVIDERS`.
+
+These commands do not ask for a role, as whoever can run them can already reach
+the database. What they change is in the log as `cli`. Leaving nobody who can
+manage roles takes `--force`.
+
+## Roles
+
+A role is a set of capabilities, held by a user or by a group. Giving one to a
+group is how an identity provider's group comes to carry it. The server only
+ever asks for a capability, never for a role by name.
+
+| Role | |
+|---|---|
+| `administrator` | Everything, including who holds a role. Gets every app and switch whatever the policies say, is `admin` to Pro apps, and deploys them. |
+| `user-manager` | Accounts, groups and memberships. |
+| `policy-manager` | What everyone and each group may do. |
+| `auditor` | Sees all of it and the log, and changes nothing. |
+
+- **Someone who holds a role can only be changed by an Administrator**, and so
+  can a group that has one. Otherwise resetting the right password would be a
+  promotion.
+- **A policy manager cannot give what they do not have themselves.** What a
+  policy gave already may stay.
+- Nobody can disable, delete or demote themselves, and the last Administrator
+  cannot be removed.
+- **A guest never holds a role**, not even through a group.
+
+The first Administrator comes from `BOOTSTRAP_ADMIN`, or from
+`accounts.mjs add <name> --role administrator`.
+
+**Upgrading from a server with `ADMIN_GROUPS`.** Migration 006 is a fresh start:
+groups, memberships, group policies and admin flags are dropped. People, their
+desktops and passwords, the shared drive and app services stay. Set
+`BOOTSTRAP_ADMIN` before the upgrade, or run `rescue` after it. `ADMIN_GROUPS`,
+`ADMIN_SUBJECTS` and every `DEFAULT_*` setting are no longer read, and the server
+names the ones still set when it starts.
 
 ## Policy
 
-A user's policy starts from the `DEFAULT_*` values, and each of their groups'
-policies can only add to it:
-- an app is allowed if the defaults or any of the user's groups allow it;
-- a switch is on if the defaults or any of the user's groups turn it on;
+A user's policy starts from everyone's, and each of their groups' policies can
+only add to it:
+- an app is allowed if everyone's or any of the user's groups' allows it;
+- a switch is on if everyone's or any of the user's groups' turns it on;
 - `allowContainer` is on if any of them turns it on, and off by default. It is
   not part of `apps`: every app does not include a shell, and the switch adds
   `beancontainer` to a list that lacks it;
 - `sharedDrive` is the most that any of them gives: `none`, `read` or `write`;
 - `startup` is the exception, because two different first screens cannot be
-  combined: the group policy with the lowest `priority` that sets one wins.
+  combined: the group policy with the lowest `priority` that sets one wins, and
+  everyone's counts only if none does.
 
-So the defaults are the floor. For a three-app kiosk, set `DEFAULT_APPS` to
-those three apps and give staff more through a group. Admins get everything.
+So everyone's policy is the floor. A new server's gives Tracker, StyledEdit,
+Terminal and Preferences and nothing else. For a three-app kiosk, give everyone
+those three apps and staff more through a group. Policies belong to groups only,
+never to one person.
 
 An app list covers packages too: a package a user installs from Coffee Shop
 registers under its own id, so under a list that does not name it, it
@@ -160,9 +221,12 @@ rest:
   whose `sharedDrive` allows it;
 - it refuses package uploads when `allowInstall` is off;
 - it refuses every write to the records of a session that does not persist;
-- it checks admin on every `/admin` route.
+- it checks a capability on every `/admin` route.
 
 ## API
+
+The Organization window (`src/pro/Organization.tsx`) uses the admin routes and
+nothing else, so anything it does can be scripted.
 
 Every route is under `/api/pro`. Any request that is not a GET must carry an
 `Origin` equal to `PUBLIC_ORIGIN`.
@@ -174,7 +238,7 @@ Every route is under `/api/pro`. Any request that is not a GET must carry an
 | `POST /auth/discover` `{username}` | `{ provider: { id, kind, label } }`: which provider that name signs in with. |
 | `GET /auth/:id/login[?login_hint=…]` → `GET /auth/:id/callback` | Sign-in for redirect providers. Failures are sent back to `/?login_error=…`. |
 | `POST /auth/:id/login` | Sign-in for `auto` and `credentials` providers. |
-| `GET /session` | `{ user, policy }`, or `{ user: null }` when nobody is signed in. |
+| `GET /session` | `{ user, policy }`, with `user.capabilities`, or `{ user: null }` when nobody is signed in. |
 | `POST /logout` | Ends the session on the server. |
 | `GET /state` | Every record the user has: `{ state: { key: { value, version } } }`. |
 | `PUT /state/:key`, `DELETE /state/:key` | Require `If-Match: <version last seen>` (0 for a new record). Returns 409 if another session wrote first and 413 if over quota. |
@@ -184,13 +248,20 @@ Every route is under `/api/pro`. Any request that is not a GET must carry an
 | `GET /container/attach?id&cols&rows` | The shell, as a WebSocket. Checks `Origin` itself, being a GET, and closes with 4001 once the session or the permission is gone. |
 | `GET /container`, `POST /container/{resize,stop,reset,erase}` | The user's own container. A reset loses everything but `~/storage`, and an erase, which a factory reset does, that too. |
 | `POST /shared/folder` `{path}`, `POST /shared/rename` `{path, name}` | 409 if the name is taken. |
-| `GET /apps` | `{ apps: [{ id, status, version, desiredVersion, previousVersion, detail? }] }`: every app service; `detail` (the last failure) for admins only. |
+| `GET /apps` | `{ apps: [{ id, status, version, desiredVersion, previousVersion, detail? }] }`: every app service; `detail` (the last failure) for those who can deploy. |
 | `GET` … `DELETE /apps/:id/<path>` | The gateway to an app's service: session, policy and Origin checked, cookies stripped, `X-BeanWeb-Identity` signed in. 403 if the policy leaves the app out, 503 if it is not running. |
 | `PUT /admin/apps/:id`, `POST /admin/apps/:id/rollback`, `DELETE /admin/apps/:id` | Deploy or update from the catalogue, go back to the previous image, stop (data kept). 202; 501 while `APP_DEPLOY` is off. |
-| `GET /admin/users`, `PATCH /admin/users/:id` `{admin}`, `DELETE /admin/users/:id` | |
-| `GET /admin/groups`, `POST /admin/groups` `{name}`, `DELETE /admin/groups/:id` | |
-| `PUT` / `DELETE /admin/groups/:id/members/:userId` | An admin's membership. Memberships from the identity provider return at the user's next sign-in. |
-| `PUT /admin/groups/:id/policy` `{apps, allowInstall, allowFactoryReset, allowShutdown, allowContainer, sharedDrive, startup, priority}`, `DELETE …/policy` | |
+| `GET /admin/users`, `GET /admin/users/:id/effective` | Everyone, with roles, memberships and who gave each (`idp`, `local`); and what one person may do and which policy gives it. |
+| `POST /admin/users` `{username, displayName?, password, groups?, provider?}` | A local account. |
+| `PATCH /admin/users/:id` `{disabled}` or `{displayName}`, `DELETE /admin/users/:id` | Only a local account can be renamed. A deletion takes the desktop too. Someone from an identity provider is back at their next sign-in, so disable them instead. |
+| `PUT /admin/users/:id/password` `{password}`, `POST …/unlock`, `POST …/signout` | The first two for local accounts. |
+| `GET /admin/groups`, `POST /admin/groups` `{name, description?}`, `PATCH /admin/groups/:id` `{description}`, `DELETE /admin/groups/:id` | |
+| `PUT` / `DELETE /admin/groups/:id/members/:userId` | Memberships given here. The identity provider's cannot be removed. |
+| `GET /admin/roles`, `PUT` / `DELETE /admin/users/:id/roles/:role`, `PUT` / `DELETE /admin/groups/:id/roles/:role` | |
+| `GET` / `PUT /admin/policy` | Everyone's. |
+| `PUT /admin/groups/:id/policy` `{apps, allowInstall, allowFactoryReset, allowShutdown, allowContainer, sharedDrive, startup, priority}`, `DELETE …/policy` | `apps: null` is every app. |
+| `GET /admin/providers` | How people sign in, without secrets. |
+| `GET /admin/audit[?before=<id>]` | The log, newest first, 200 at a time. |
 
 ## Writing a sign-in module
 
@@ -204,7 +275,8 @@ in `FACTORIES`, that returns:
   - **auto**: `authenticate()`.
 
 Each method returns an Identity:
-`{ provider, subject, username, displayName, email?, groups }`.
+`{ provider, subject, username, displayName, email?, groups }`. Its `groups` are
+recorded as the provider's; `local` sends none, its accounts' being here already.
 
 A factory is called as `factory(providerConfig, config, { pool })`.
 

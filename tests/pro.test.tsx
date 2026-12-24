@@ -203,10 +203,10 @@ describe('writeState', () => {
 describe('parseSession', () => {
   it('reads a session and never lets a policy offer Claude', () => {
     const s = parseSession({
-      user: { name: 'ada', displayName: 'Ada L', groups: ['staff', 7], admin: true },
+      user: { name: 'ada', displayName: 'Ada L', groups: ['staff', 7], admin: true, capabilities: ['audit.read', 7] },
       policy: { apps: '*', allowInstall: true, allowShutdown: true, allowFactoryReset: false, startup: ['draw'] },
     })!
-    expect(s.user).toEqual({ name: 'ada', displayName: 'Ada L', groups: ['staff'], admin: true })
+    expect(s.user).toEqual({ name: 'ada', displayName: 'Ada L', groups: ['staff'], admin: true, capabilities: ['audit.read'] })
     expect(s.policy.apps).toBe('*')
     expect(s.policy.deny).toContain('claude')
     expect(s.policy.startup).toEqual(['draw'])
@@ -287,7 +287,7 @@ describe('policy', () => {
   })
 
   it('takes Restart and Shut Down away, and offers Log Out by name', async () => {
-    setPolicy(policy({ allowShutdown: false, user: { name: 'ada', displayName: 'Ada', groups: [], admin: false } }))
+    setPolicy(policy({ allowShutdown: false, user: { name: 'ada', displayName: 'Ada', groups: [], admin: false, capabilities: [] } }))
     setSignOutHandler(async () => undefined)
     vi.useFakeTimers()
     try {
@@ -325,7 +325,7 @@ describe('policy', () => {
   })
 
   it('whoami names the signed-in user', () => {
-    setPolicy(policy({ user: { name: 'grace', displayName: 'Grace', groups: [], admin: false } }))
+    setPolicy(policy({ user: { name: 'grace', displayName: 'Grace', groups: [], admin: false, capabilities: [] } }))
     expect(getPolicy().user?.name).toBe('grace')
   })
 })

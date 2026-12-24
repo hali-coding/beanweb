@@ -84,7 +84,7 @@ function fakeOrg(initial: OrgAppService | null) {
 }
 
 const asUser = (admin: boolean) =>
-  setPolicy({ ...OPEN_POLICY, user: { name: 'ada', displayName: 'Ada', groups: [], admin } })
+  setPolicy({ ...OPEN_POLICY, user: { name: 'ada', displayName: 'Ada', groups: [], admin, capabilities: admin ? ['services.manage'] : [] } })
 
 async function launch() {
   render(<Desktop />)

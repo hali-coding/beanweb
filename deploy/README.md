@@ -221,14 +221,14 @@ would fail on every push. Both run by hand at any time; prod is manual only.
    claim named `groups`, included in the *ID Token*, value type *Groups*,
    filter e.g. *Starts with* `beanweb-` -- and add `groups` to
    `AUTH_OKTA_SCOPES` if the claim is tied to a scope. Without it every user
-   arrives with no groups, which is the defaults and no admins.
+   arrives with no groups, which is everyone's policy and no Administrator.
 6. **The server's `.env`**, from `proserver/.env.example`, never committed:
    ```bash
    cd /var/www/beanweb-proserver-test
    install -m 600 /dev/null .env && $EDITOR .env
    # PORT=8084, PUBLIC_ORIGIN=https://beanweb-pro-test.halicode.com,
    # DB_PASSWORD=$(openssl rand -hex 24), SESSION_SECRET=$(openssl rand -base64 48),
-   # the AUTH_OKTA_* values from step 5, ADMIN_GROUPS=…
+   # the AUTH_OKTA_* values from step 5, BOOTSTRAP_ADMIN=group:…
    ```
    The deploy refuses to run without it, and excludes it from `rsync --delete`.
    Losing `DB_PASSWORD` does not lose data -- the volume keeps it -- but the
@@ -242,8 +242,18 @@ would fail on every push. Both run by hand at any time; prod is manual only.
    ```bash
    ssh -t ci@sysweb1.halicode.com
    cd /var/www/beanweb-proserver-test
-   docker compose -p beanweb-pro-test exec proserver node accounts.mjs add <name> --groups beanweb-admins
+   docker compose -p beanweb-pro-test exec proserver node accounts.mjs add <name> --role administrator
    ```
+
+**Before deploying the version with roles** (migration 006) to a host that ran an
+earlier one, put `BOOTSTRAP_ADMIN` in its `.env` and take out `ADMIN_GROUPS`,
+`ADMIN_SUBJECTS` and `DEFAULT_*`. It drops groups, memberships and policies, and
+until someone matching signs in nobody is an Administrator. With local accounts,
+run `accounts.mjs rescue <name>` after the deploy instead. Take a backup first
+(`deploy/backup/`): the previous server cannot run on the new schema.
+
+If nobody can get in, `accounts.mjs rescue <name>` is the way back
+(proserver/README.md).
 
 Verify as for any sysweb1 site, plus:
 

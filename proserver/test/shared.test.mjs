@@ -1,6 +1,7 @@
 import { test, describe, before, after, beforeEach } from 'node:test'
 import assert from 'node:assert/strict'
 import { needsDb, startApp } from './helpers.mjs'
+import * as directory from '../directory.mjs'
 import * as store from '../store.mjs'
 
 /** The shared drive over HTTP, as two people in one organisation and a guest. */
@@ -32,11 +33,11 @@ describe('shared drive', needsDb, () => {
   }
 
   before(async () => {
-    app = await startApp({ AUTH_PROVIDERS: 'local,kiosk', SHARED_QUOTA_BYTES: '20000', DEFAULT_SHARED_DRIVE: 'read' })
+    app = await startApp({ AUTH_PROVIDERS: 'local,kiosk', SHARED_QUOTA_BYTES: '20000' }, { everyone: { sharedDrive: 'read' } })
     ada = await person('ada', 'Ada', ['writers'])
-    const admin = await store.listGroups(app.pool)
-    await store.setGroupPolicy(app.pool, admin.find((g) => g.name === 'writers').id, {
-      apps: [], allowInstall: false, allowFactoryReset: false, allowShutdown: false, startup: null, priority: 1, sharedDrive: 'write',
+    const groups = await directory.listGroups(app.pool)
+    await directory.setPolicy(app.pool, app.by, groups.find((g) => g.name === 'writers').id, {
+      apps: [], allowInstall: false, allowFactoryReset: false, allowShutdown: false, startup: null, priority: 1, sharedDrive: 'write', allowContainer: false,
     })
     bea = await person('bea', 'Bea', ['writers'])
     guest = app.client()
@@ -210,7 +211,7 @@ describe('shared drive', needsDb, () => {
     const { version } = (await temp.write('/keep.txt', 'kept')).body.node
     await temp.write('/drop.txt', 'x')
     await temp.remove('/drop.txt', version + 1)
-    await store.deleteUser(app.pool, users.temp.id)
+    await directory.deleteUser(app.pool, app.by, users.temp.id)
     assert.deepEqual((await ada.all()).nodes.map((n) => [n.path, n.by]), [['/keep.txt', 'Temp']])
     assert.equal(await store.purgeShared(app.pool, 12), 0, 'not while a desktop may not have heard')
     await app.pool.query(`UPDATE shared_nodes SET modified_at = now() - interval '30 days'`)

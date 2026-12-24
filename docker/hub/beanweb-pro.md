@@ -22,7 +22,7 @@ accounts:
 
 | Name | Password | |
 |---|---|---|
-| `admin` | `beanweb-admin` | Administrator (group `beanweb-admins`) |
+| `admin` | `beanweb-admin` | Administrator |
 | `guest` | `beanweb-guest` | An ordinary user |
 
 > **These passwords are published right here.** Change them before anyone
@@ -71,9 +71,13 @@ does not match the address in your browser's address bar.
 ```bash
 docker exec -it beanweb-pro beanweb-accounts list
 docker exec -it beanweb-pro beanweb-accounts add ada --name "Ada Lovelace"
-docker exec -it beanweb-pro beanweb-accounts add grace --groups beanweb-admins
+docker exec -it beanweb-pro beanweb-accounts add grace --role administrator
 docker exec -it beanweb-pro beanweb-accounts remove ada
+docker exec -it beanweb-pro beanweb-accounts rescue admin
 ```
+
+`rescue` is the way back in when nobody is an Administrator any more: it enables
+and unlocks the account, gives it the role and asks for a new password.
 
 `add` asks for the new password. Run the command with no arguments to see
 every option. Groups and the policies that decide what each group may do are
@@ -89,9 +93,9 @@ server's own deployment. A few that matter here:
 | `PUBLIC_ORIGIN` | `http://localhost:8080` | The address users open |
 | `BEANWEB_ADMIN_USER` / `_PASSWORD` | `admin` / `beanweb-admin` | The first admin, made on the first start only |
 | `BEANWEB_GUEST_USER` / `_PASSWORD` | `guest` / `beanweb-guest` | The first ordinary user, made on the first start only |
-| `DEFAULT_APPS` | `*` | The apps everyone sees before a group widens it |
-| `DEFAULT_ALLOW_INSTALL` | `true` | Whether everyone may install packages |
-| `DEFAULT_SHARED_DRIVE` | `write` | What everyone signed in may do with the shared drive: `none`, `read` or `write` |
+
+What people may do is not set here but in the database. At first everyone but an
+Administrator has four apps: Tracker, StyledEdit, Terminal and Preferences.
 
 To sign in through Okta, Entra ID, Google or Keycloak instead, see the
 [Pro server's reference](https://github.com/hali-coding/beanweb/blob/main/proserver/README.md).

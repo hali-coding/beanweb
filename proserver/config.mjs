@@ -13,7 +13,6 @@
  */
 
 import { existsSync } from 'node:fs'
-import { SHARED_ACCESS } from './shared.mjs'
 
 /**
  * Whether this build has BeanContainer. An image built with
@@ -41,12 +40,6 @@ const int = (v, fallback) => {
   return n
 }
 
-/** `*` for every app, else a list of app ids. */
-const apps = (v, fallback) => {
-  if (v === undefined || v === '') return fallback
-  return v.trim() === '*' ? '*' : list(v)
-}
-
 const ID = /^[a-z][a-z0-9-]{0,31}$/
 
 /** `id=url,id=url`: the static service upstreams, for development and the tests. */
@@ -71,12 +64,6 @@ const upstreams = (v) => {
   return out
 }
 
-const access = (v, fallback) => {
-  if (v === undefined || v === '') return fallback
-  if (!SHARED_ACCESS.includes(v.trim())) throw new Error(`expected none, read or write, got "${v}"`)
-  return v.trim()
-}
-
 /** `18000-18999`. */
 const range = (v, fallback) => {
   if (v === undefined || v === '') return fallback
@@ -85,31 +72,17 @@ const range = (v, fallback) => {
   return [Number(m[1]), Number(m[2])]
 }
 
-export function loadConfig(env = process.env) {
-  const problems = []
-  const read = (name, fn) => {
-    try {
-      return fn(env[name])
-    } catch (e) {
-      problems.push(`${name}: ${e.message}`)
-      return undefined
-    }
-  }
-
-  const publicOrigin = env.PUBLIC_ORIGIN ?? ''
-  let origin
+const reader = (env, problems) => (name, fn) => {
   try {
-    origin = new URL(publicOrigin)
-    if (origin.origin !== publicOrigin.replace(/\/$/, '')) throw new Error()
-  } catch {
-    problems.push('PUBLIC_ORIGIN: required, the address users open, e.g. https://beanweb-pro.halicode.com')
+    return fn(env[name])
+  } catch (e) {
+    problems.push(`${name}: ${e.message}`)
+    return undefined
   }
+}
 
-  const sessionSecret = env.SESSION_SECRET ?? ''
-  if (sessionSecret.length < 32) problems.push('SESSION_SECRET: required, at least 32 characters')
-
-  if (!env.DATABASE_URL) problems.push('DATABASE_URL: required, e.g. postgres://beanweb:…@db:5432/beanweb')
-
+function readProviders(env, problems) {
+  const read = reader(env, problems)
   const providers = []
   const ids = list(env.AUTH_PROVIDERS)
   if (!ids.length) problems.push('AUTH_PROVIDERS: required, e.g. okta or okta,kiosk')
@@ -176,6 +149,60 @@ export function loadConfig(env = process.env) {
       problems.push(`${P}KIND: "${kind || '(unset)'}" -- expected oidc, local or anonymous`)
     }
   }
+  return providers
+}
+
+/**
+ * `BOOTSTRAP_ADMIN`: `group:beanweb-admins`, or a provider and the id it knows a
+ * person by, `okta:00u1abcd`. Never a name, which people can change.
+ */
+const firstAdmin = (v) => {
+  if (v === undefined || v === '') return null
+  const i = v.indexOf(':')
+  const [kind, id] = [v.slice(0, i).trim(), v.slice(i + 1).trim()]
+  if (i < 1 || !id) throw new Error(`expected group:<name> or <provider>:<subject>, got "${v}"`)
+  return kind === 'group' ? { group: id } : { provider: kind, subject: id }
+}
+
+/** Read once, now kept in the database. Named at startup, so nobody wonders why they do nothing. */
+export const RETIRED = [
+  'ADMIN_GROUPS', 'ADMIN_SUBJECTS', 'DEFAULT_APPS', 'DEFAULT_ALLOW_INSTALL', 'DEFAULT_ALLOW_FACTORY_RESET',
+  'DEFAULT_ALLOW_SHUTDOWN', 'DEFAULT_ALLOW_CONTAINER', 'DEFAULT_SHARED_DRIVE', 'DEFAULT_STARTUP',
+]
+
+/**
+ * All that accounts.mjs needs: the database, and who may sign in how. Anything
+ * else that is wrong must not stand in the way of a rescue.
+ */
+export function loadAccountsConfig(env = process.env) {
+  if (!env.DATABASE_URL) throw new Error('DATABASE_URL is not set')
+  const ignored = []
+  return {
+    databaseUrl: env.DATABASE_URL,
+    providers: readProviders(env, ignored),
+    bootstrapAdmin: reader(env, ignored)('BOOTSTRAP_ADMIN', firstAdmin) ?? null,
+  }
+}
+
+export function loadConfig(env = process.env) {
+  const problems = []
+  const read = reader(env, problems)
+
+  const publicOrigin = env.PUBLIC_ORIGIN ?? ''
+  let origin
+  try {
+    origin = new URL(publicOrigin)
+    if (origin.origin !== publicOrigin.replace(/\/$/, '')) throw new Error()
+  } catch {
+    problems.push('PUBLIC_ORIGIN: required, the address users open, e.g. https://beanweb-pro.halicode.com')
+  }
+
+  const sessionSecret = env.SESSION_SECRET ?? ''
+  if (sessionSecret.length < 32) problems.push('SESSION_SECRET: required, at least 32 characters')
+
+  if (!env.DATABASE_URL) problems.push('DATABASE_URL: required, e.g. postgres://beanweb:…@db:5432/beanweb')
+
+  const providers = readProviders(env, problems)
 
   const config = {
     port: read('PORT', (v) => int(v, 8090)),
@@ -205,23 +232,8 @@ export function loadConfig(env = process.env) {
       null,
     sessionHours: read('SESSION_HOURS', (v) => int(v, 12)),
     idleMinutes: read('SESSION_IDLE_MINUTES', (v) => int(v, 120)),
-    admin: {
-      groups: list(env.ADMIN_GROUPS),
-      /** `provider:subject` pairs, for bootstrapping before any group exists. */
-      subjects: list(env.ADMIN_SUBJECTS),
-    },
-    /** What every signed-in user may do before any group widens it. */
-    defaults: {
-      apps: read('DEFAULT_APPS', (v) => apps(v, '*')),
-      allowInstall: read('DEFAULT_ALLOW_INSTALL', (v) => bool(v, true)),
-      allowFactoryReset: read('DEFAULT_ALLOW_FACTORY_RESET', (v) => bool(v, true)),
-      allowShutdown: read('DEFAULT_ALLOW_SHUTDOWN', (v) => bool(v, true)),
-      startup: env.DEFAULT_STARTUP === undefined ? null : list(env.DEFAULT_STARTUP),
-      /** The shared drive. Never reaches an anonymous guest, whatever it says. */
-      sharedDrive: read('DEFAULT_SHARED_DRIVE', (v) => access(v, 'write')),
-      /** A Linux shell. Never reaches an anonymous guest either. */
-      allowContainer: read('DEFAULT_ALLOW_CONTAINER', (v) => bool(v, false)),
-    },
+    /** Made Administrator at sign-in while there is none: `{ group }` or `{ provider, subject }`. */
+    bootstrapAdmin: read('BOOTSTRAP_ADMIN', firstAdmin) ?? null,
     quota: {
       stateBytes: read('STATE_QUOTA_BYTES', (v) => int(v, 16 * 1024 * 1024)),
       payloadBytes: read('PAYLOAD_QUOTA_BYTES', (v) => int(v, 64 * 1024 * 1024)),
@@ -269,6 +281,11 @@ export function loadConfig(env = process.env) {
 
   if (config.autoLogin && !providers.some((p) => p.id === config.autoLogin && p.kind === 'anonymous')) {
     problems.push(`AUTH_AUTO_LOGIN: "${config.autoLogin}" is not an anonymous provider in AUTH_PROVIDERS`)
+  }
+
+  const first = config.bootstrapAdmin?.provider
+  if (first && !providers.some((p) => p.id === first && p.kind !== 'anonymous')) {
+    problems.push(`BOOTSTRAP_ADMIN: "${first}" is not an oidc or local provider in AUTH_PROVIDERS`)
   }
 
   if (env.AUTH_DEFAULT && !providers.some((p) => p.id === env.AUTH_DEFAULT && p.kind !== 'anonymous')) {

@@ -27,6 +27,8 @@ import { createLocalProvider } from './local.mjs'
  *
  *   { provider, subject, username, displayName, email?, groups: string[] }
  *
+ * (`local` adds `memberOf`, its groups being in the database already.)
+ *
  * `subject` is the provider's stable id for the person -- never the username,
  * which people change. `persist` on the provider says whether its sessions
  * keep a desktop on the server.

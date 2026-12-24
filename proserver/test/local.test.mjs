@@ -37,9 +37,8 @@ describe('local sign-in', needsDb, () => {
     app = await startApp({
       AUTH_PROVIDERS: 'local',
       AUTH_LOCAL_MAX_ATTEMPTS: '3',
-      ADMIN_GROUPS: 'beanweb-admins',
     })
-    await accounts(['add', 'Ada', '--name', 'Ada Lovelace', '--groups', 'beanweb-admins,staff'])
+    await accounts(['add', 'Ada', '--name', 'Ada Lovelace', '--groups', 'helpers,staff', '--role', 'administrator'])
     await accounts(['add', 'bob'])
   })
   after(() => app.close())
@@ -80,7 +79,7 @@ describe('local sign-in', needsDb, () => {
     const { body } = await c.json(`${PRO}/session`)
     assert.equal(body.user.name, 'ada')
     assert.equal(body.user.displayName, 'Ada Lovelace')
-    assert.deepEqual(body.user.groups, ['beanweb-admins', 'staff'])
+    assert.deepEqual(body.user.groups, ['helpers', 'staff'])
     assert.equal(body.user.admin, true)
     assert.equal(body.policy.persist, true)
   })
@@ -124,7 +123,7 @@ describe('local sign-in', needsDb, () => {
     assert.equal((await login(app.client(), 'bob', 'an entirely new password')).status, 200)
   })
 
-  test('groups and the display name change from the next sign-in', async () => {
+  test('groups and the display name change at once', async () => {
     await accounts(['groups', 'bob', 'sales'])
     await accounts(['rename', 'bob', 'Robert'])
     const c = app.client()
@@ -153,6 +152,6 @@ describe('local sign-in', needsDb, () => {
     await assert.rejects(accounts(['add', 'ada']), /already exists/)
     await assert.rejects(accounts(['passwd', 'nobody']), /no account named nobody/)
     const listed = await accounts(['list'])
-    assert.ok(listed.some((l) => l.startsWith('ada ') && l.includes('beanweb-admins,staff')), listed.join('\n'))
+    assert.ok(listed.some((l) => l.startsWith('ada ') && l.includes('helpers,staff')), listed.join('\n'))
   })
 })
