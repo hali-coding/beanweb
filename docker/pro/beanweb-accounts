@@ -1,14 +1,7 @@
 #!/bin/sh
-# Manage the Pro image's local accounts from outside it:
+# Manage the Pro image's people from outside it, and get back in when nobody can:
 #
 #   docker exec -it <container> beanweb-accounts list
 #   docker exec -it <container> beanweb-accounts passwd admin
-#
-# accounts.mjs reads the same configuration the server does, and the session
-# secret the entrypoint generated lives in /data rather than in the
-# environment `docker exec` starts with.
-if [ -z "${SESSION_SECRET:-}" ] && [ -s /data/session-secret ]; then
-	SESSION_SECRET="$(cat /data/session-secret)"
-	export SESSION_SECRET
-fi
+#   docker exec -it <container> beanweb-accounts rescue admin
 exec node /srv/proserver/accounts.mjs "$@"

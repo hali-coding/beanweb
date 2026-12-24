@@ -8,10 +8,9 @@ import * as store from '../store.mjs'
  * with no identity provider to lean on. Kind `credentials`: the login screen
  * shows a form and posts it here.
  *
- * Accounts are made and changed with `accounts.mjs` on the server; there is no
- * sign-up. A local account's groups are stored with it and sent on every
- * sign-in the way an identity provider's claim would be, so `ADMIN_GROUPS` and
- * group policies work unchanged.
+ * Accounts are made and changed in the Organization window, or with
+ * `accounts.mjs` on the server; there is no sign-up. An account's groups are
+ * ordinary memberships, there from the day it is made.
  *
  * Passwords are hashed with scrypt from `node:crypto` -- memory-hard, and no
  * native dependency to build in the image. The parameters are stored in each
@@ -36,6 +35,14 @@ export const MAX_PASSWORD = 1024
 
 export const USERNAME = /^[a-z0-9][a-z0-9._-]{0,63}$/
 export const normalizeUsername = (s) => String(s ?? '').trim().toLowerCase()
+
+/** Why a new password will not do, or null. For the window and accounts.mjs both. */
+export function passwordProblem(password, provider) {
+  const min = provider.minPassword ?? 10
+  if (typeof password !== 'string' || password.length < min) return `a password needs at least ${min} characters`
+  if (password.length > MAX_PASSWORD) return `a password can have at most ${MAX_PASSWORD} characters`
+  return null
+}
 
 export async function hashPassword(password) {
   const salt = randomBytes(16)
@@ -101,7 +108,9 @@ export function createLocalProvider(p, config, { pool } = {}) {
         subject: String(account.id),
         username: account.username,
         displayName: account.display_name,
-        groups: [...account.groups],
+        groups: [],
+        // Nothing to record; only for AUTH_<ID>_REQUIRE_GROUPS to look at.
+        memberOf: await store.groupsBySubject(pool, p.id, String(account.id)),
       }
     },
   }

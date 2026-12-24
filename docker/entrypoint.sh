@@ -44,21 +44,19 @@ die() {
 
 # One account, made only on the first start. One that already exists is left
 # alone, so a rerun after a start that stopped between the two accounts
-# carries on. It is found by name in `list`, because accounts.mjs reports
-# every failure, "already exists" included, as "operation failed".
-seed_account() { # name password display-name groups default-password
+# carries on.
+seed_account() { # name password display-name role default-password
 	if beanweb-accounts list 2>/dev/null | awk '{ print $1 }' | grep -qix -- "$1"; then
 		return 0
 	fi
-	out="$(printf '%s\n' "$2" | beanweb-accounts add "$1" --name "$3" ${4:+--groups "$4"} 2>&1)" ||
+	out="$(printf '%s\n' "$2" | beanweb-accounts add "$1" --name "$3" ${4:+--role "$4"} 2>&1)" ||
 		die "could not create the account \"$1\": $out"
 	echo "beanweb: created the account \"$1\""
 	[ "$2" != "$5" ] || defaults=1
 }
 
-# Both checked before either account is made: accounts.mjs would refuse a
-# short one with nothing better than "operation failed", and checking the
-# second only after making the first would leave half a seed behind.
+# Both checked before either account is made: finding the second too short only
+# after making the first would leave half a seed behind.
 check_password() { # name password
 	min="${AUTH_LOCAL_MIN_PASSWORD:-10}"
 	[ "${#2}" -ge "$min" ] || die "the password for \"$1\" needs at least $min characters"
@@ -94,8 +92,7 @@ pro_init() {
 		createdb -h 127.0.0.1 -U beanweb beanweb || die "could not create the database"
 	fi
 
-	# Kept in the volume so sessions survive a restart, and exported because
-	# accounts.mjs reads the same configuration the server does.
+	# Kept in the volume so sessions survive a restart.
 	if [ -z "${SESSION_SECRET:-}" ]; then
 		f=/data/session-secret
 		if [ ! -s "$f" ]; then
@@ -112,12 +109,23 @@ pro_init() {
 		check_password "$BEANWEB_ADMIN_USER" "$BEANWEB_ADMIN_PASSWORD"
 		check_password "$BEANWEB_GUEST_USER" "$BEANWEB_GUEST_PASSWORD"
 		defaults=''
-		seed_account "$BEANWEB_ADMIN_USER" "$BEANWEB_ADMIN_PASSWORD" Administrator beanweb-admins beanweb-admin
+		seed_account "$BEANWEB_ADMIN_USER" "$BEANWEB_ADMIN_PASSWORD" Administrator administrator beanweb-admin
 		seed_account "$BEANWEB_GUEST_USER" "$BEANWEB_GUEST_PASSWORD" Guest '' beanweb-guest
-		touch /data/.accounts-seeded
+		touch /data/.accounts-seeded /data/.roles-seeded
 		if [ -n "$defaults" ]; then
 			echo "beanweb: WARNING: an account was created with its published default password." >&2
 			echo "beanweb: change it: docker exec -it <container> beanweb-accounts passwd <name>" >&2
+		fi
+	fi
+
+	# A volume from before there were roles: its admin was one through a setting
+	# that is gone. Once, so a role taken away later stays away.
+	if [ ! -e /data/.roles-seeded ]; then
+		if beanweb-accounts grant "local:$BEANWEB_ADMIN_USER" administrator; then
+			touch /data/.roles-seeded
+		else
+			echo "beanweb: WARNING: nobody may be an Administrator. To make one:" >&2
+			echo "beanweb: docker exec -it <container> beanweb-accounts rescue <name>" >&2
 		fi
 	fi
 

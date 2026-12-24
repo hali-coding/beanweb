@@ -5,7 +5,8 @@ import { parentOf } from './shared.mjs'
 /**
  * Every query the server makes, in one place. Route handlers call these and
  * never write SQL of their own, so what the server can do to the database is
- * readable in a single file.
+ * readable in a single file. The directory -- who may do what, and changing it --
+ * is its other half, directory.mjs.
  */
 
 export const hashToken = (token) => createHash('sha256').update(token).digest('hex')
@@ -14,14 +15,14 @@ export const hashToken = (token) => createHash('sha256').update(token).digest('h
 
 /**
  * Record a sign-in: create or update the user, and replace their identity
- * provider's group memberships with the ones the provider just sent. Local
- * memberships -- an admin's -- are left alone.
+ * provider's group memberships with the ones the provider just sent. Those
+ * given here are left alone.
  */
 export async function upsertUser(pool, identity) {
   return tx(pool, async (c) => {
     const { rows } = await c.query(
-      `INSERT INTO users (provider, subject, username, display_name, email)
-       VALUES ($1, $2, $3, $4, $5)
+      `INSERT INTO users (provider, subject, username, display_name, email, last_login)
+       VALUES ($1, $2, $3, $4, $5, now())
        ON CONFLICT (provider, subject) DO UPDATE
          SET username = EXCLUDED.username, display_name = EXCLUDED.display_name,
              email = EXCLUDED.email, last_login = now()
@@ -71,7 +72,8 @@ export async function clearLocalFailures(pool, id) {
 
 export async function listLocalAccounts(pool, provider) {
   const { rows } = await pool.query(
-    `SELECT a.id, a.username, a.display_name, a.groups, a.failed_count, a.created_at, u.last_login
+    `SELECT a.id, a.username, a.display_name, a.failed_count, a.created_at, u.last_login, u.disabled_at,
+            ARRAY(SELECT DISTINCT g.name FROM user_groups ug JOIN groups g ON g.id = ug.group_id WHERE ug.user_id = u.id ORDER BY g.name) AS groups
      FROM local_accounts a LEFT JOIN users u ON u.provider = a.provider AND u.subject = a.id::text
      WHERE a.provider = $1 ORDER BY a.username`,
     [provider],
@@ -79,67 +81,14 @@ export async function listLocalAccounts(pool, provider) {
   return rows
 }
 
-/** Null if the name is taken. */
-export async function createLocalAccount(pool, { provider, username, displayName, groups, passwordHash }) {
+/** The groups of a user known by who they are to their provider. */
+export async function groupsBySubject(pool, provider, subject) {
   const { rows } = await pool.query(
-    `INSERT INTO local_accounts (provider, username, display_name, groups, password_hash)
-     VALUES ($1, $2, $3, $4, $5) ON CONFLICT (provider, username) DO NOTHING RETURNING id`,
-    [provider, username, displayName, groups, passwordHash],
+    `SELECT DISTINCT g.name FROM users u JOIN user_groups ug ON ug.user_id = u.id JOIN groups g ON g.id = ug.group_id
+     WHERE u.provider = $1 AND u.subject = $2`,
+    [provider, subject],
   )
-  return rows[0]?.id ?? null
-}
-
-/** Ends every session the account has: whoever knew the old password is out. */
-async function endLocalSessions(c, provider, id) {
-  await c.query(
-    `DELETE FROM sessions WHERE user_id IN (SELECT id FROM users WHERE provider = $1 AND subject = $2::text)`,
-    [provider, String(id)],
-  )
-}
-
-export async function updateLocalAccount(pool, { provider, username, passwordHash, groups, displayName }) {
-  return tx(pool, async (c) => {
-    const { rows } = await c.query(
-      `UPDATE local_accounts
-         SET password_hash = coalesce($3, password_hash),
-             groups = coalesce($4, groups),
-             display_name = coalesce($5, display_name),
-             failed_count = CASE WHEN $3::text IS NULL THEN failed_count ELSE 0 END,
-             updated_at = now()
-       WHERE provider = $1 AND username = $2 RETURNING id`,
-      [provider, username, passwordHash ?? null, groups ?? null, displayName ?? null],
-    )
-    if (!rows.length) return false
-    if (passwordHash) await endLocalSessions(c, provider, rows[0].id)
-    return true
-  })
-}
-
-export async function unlockLocalAccount(pool, provider, username) {
-  const { rowCount } = await pool.query(
-    `UPDATE local_accounts SET failed_count = 0, last_failed_at = NULL WHERE provider = $1 AND username = $2`,
-    [provider, username],
-  )
-  return rowCount > 0
-}
-
-/**
- * The account goes and its sessions end at once. The user's desktop stays
- * unless `withDesktop`: deleting someone's files is a separate decision.
- */
-export async function deleteLocalAccount(pool, { provider, username, withDesktop }) {
-  return tx(pool, async (c) => {
-    const { rows } = await c.query(`DELETE FROM local_accounts WHERE provider = $1 AND username = $2 RETURNING id`, [
-      provider,
-      username,
-    ])
-    if (!rows.length) return false
-    await endLocalSessions(c, provider, rows[0].id)
-    if (withDesktop) {
-      await c.query(`DELETE FROM users WHERE provider = $1 AND subject = $2::text`, [provider, String(rows[0].id)])
-    }
-    return true
-  })
+  return rows.map((r) => r.name)
 }
 
 export async function userGroups(pool, userId) {
@@ -151,7 +100,7 @@ export async function userGroups(pool, userId) {
   return rows.map((r) => r.name)
 }
 
-const policyRow = (r) => ({
+export const policyRow = (r) => ({
   name: r.name,
   apps: r.apps,
   allowInstall: r.allow_install,
@@ -167,7 +116,7 @@ export async function groupPoliciesFor(pool, userId) {
   const { rows } = await pool.query(
     `SELECT DISTINCT g.name, p.* FROM user_groups ug
      JOIN groups g ON g.id = ug.group_id
-     JOIN group_policy p ON p.group_id = g.id
+     JOIN policies p ON p.group_id = g.id
      WHERE ug.user_id = $1`,
     [userId],
   )
@@ -204,7 +153,7 @@ export async function sessionUser(pool, token, idleMinutes, { touch = true } = {
             (s.last_seen < now() - interval '1 minute') AS stale,
             u.*
      FROM sessions s JOIN users u ON u.id = s.user_id
-     WHERE s.token_hash = $1`,
+     WHERE s.token_hash = $1 AND u.disabled_at IS NULL`,
     [hash, idleMinutes],
   )
   const row = rows[0]
@@ -507,108 +456,6 @@ export function purgeShared(pool, hours) {
     }
     return rows.length
   })
-}
-
-/* --- administration ------------------------------------------------------- */
-
-export async function listUsers(pool) {
-  const { rows } = await pool.query(
-    `SELECT u.id, u.provider, u.username, u.display_name, u.email, u.is_admin, u.created_at, u.last_login,
-            coalesce(array_agg(DISTINCT g.name) FILTER (WHERE g.name IS NOT NULL), '{}') AS groups
-     FROM users u
-     LEFT JOIN user_groups ug ON ug.user_id = u.id
-     LEFT JOIN groups g ON g.id = ug.group_id
-     GROUP BY u.id ORDER BY u.username`,
-  )
-  return rows.map((r) => ({
-    id: Number(r.id),
-    provider: r.provider,
-    username: r.username,
-    displayName: r.display_name,
-    email: r.email,
-    admin: r.is_admin,
-    groups: r.groups,
-    createdAt: r.created_at,
-    lastLogin: r.last_login,
-  }))
-}
-
-export async function setUserAdmin(pool, userId, admin) {
-  const { rowCount } = await pool.query('UPDATE users SET is_admin = $2 WHERE id = $1', [userId, admin])
-  return rowCount > 0
-}
-
-/** Deleting a user takes their sessions, records and payloads with them. */
-export async function deleteUser(pool, userId) {
-  const { rowCount } = await pool.query('DELETE FROM users WHERE id = $1', [userId])
-  return rowCount > 0
-}
-
-export async function listGroups(pool) {
-  const { rows } = await pool.query(
-    `SELECT g.id, g.name, p.apps, p.allow_install, p.allow_factory_reset, p.allow_shutdown, p.startup, p.priority, p.shared_drive, p.allow_container,
-            (p.group_id IS NOT NULL) AS has_policy,
-            (SELECT count(DISTINCT user_id) FROM user_groups WHERE group_id = g.id)::int AS members
-     FROM groups g LEFT JOIN group_policy p ON p.group_id = g.id
-     ORDER BY g.name`,
-  )
-  return rows.map((r) => ({
-    id: Number(r.id),
-    name: r.name,
-    members: r.members,
-    policy: r.has_policy ? policyRow(r) : null,
-  }))
-}
-
-export async function createGroup(pool, name) {
-  const { rows } = await pool.query(
-    'INSERT INTO groups (name) VALUES ($1) ON CONFLICT (name) DO NOTHING RETURNING id',
-    [name],
-  )
-  return rows[0] ? Number(rows[0].id) : null
-}
-
-export async function deleteGroup(pool, groupId) {
-  const { rowCount } = await pool.query('DELETE FROM groups WHERE id = $1', [groupId])
-  return rowCount > 0
-}
-
-export async function addMember(pool, groupId, userId) {
-  const { rowCount } = await pool.query(
-    `INSERT INTO user_groups (user_id, group_id, source)
-     SELECT u.id, g.id, 'local' FROM users u, groups g WHERE u.id = $1 AND g.id = $2
-     ON CONFLICT DO NOTHING`,
-    [userId, groupId],
-  )
-  return rowCount > 0
-}
-
-/** Removes an admin's membership only; the identity provider's comes back on sign-in anyway. */
-export async function removeMember(pool, groupId, userId) {
-  const { rowCount } = await pool.query(
-    `DELETE FROM user_groups WHERE group_id = $1 AND user_id = $2 AND source = 'local'`,
-    [groupId, userId],
-  )
-  return rowCount > 0
-}
-
-export async function setGroupPolicy(pool, groupId, p) {
-  const { rowCount } = await pool.query(
-    `INSERT INTO group_policy (group_id, apps, allow_install, allow_factory_reset, allow_shutdown, startup, priority, shared_drive, allow_container)
-     SELECT id, $2, $3, $4, $5, $6, $7, $8, $9 FROM groups WHERE id = $1
-     ON CONFLICT (group_id) DO UPDATE SET
-       apps = EXCLUDED.apps, allow_install = EXCLUDED.allow_install,
-       allow_factory_reset = EXCLUDED.allow_factory_reset, allow_shutdown = EXCLUDED.allow_shutdown,
-       startup = EXCLUDED.startup, priority = EXCLUDED.priority,
-       shared_drive = EXCLUDED.shared_drive, allow_container = EXCLUDED.allow_container, updated_at = now()`,
-    [groupId, p.apps, p.allowInstall, p.allowFactoryReset, p.allowShutdown, p.startup, p.priority, p.sharedDrive, p.allowContainer ?? false],
-  )
-  return rowCount > 0
-}
-
-export async function deleteGroupPolicy(pool, groupId) {
-  const { rowCount } = await pool.query('DELETE FROM group_policy WHERE group_id = $1', [groupId])
-  return rowCount > 0
 }
 
 /* --- BeanContainer (containers.mjs) --------------------------------------- */

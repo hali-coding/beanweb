@@ -8,7 +8,8 @@ import { join } from 'node:path'
 import { zipSync } from 'fflate'
 import { loadConfig } from '../config.mjs'
 import { readCatalogueManifest, signIdentity, slugFor, specFromManifest } from '../apps.mjs'
-import { needsDb, startApp } from './helpers.mjs'
+import * as directory from '../directory.mjs'
+import { needsDb, signedIn, startApp } from './helpers.mjs'
 
 /**
  * Pro apps on the server: the gateway a package's bw.api goes through, the
@@ -141,6 +142,7 @@ const anon = (id, groups) => ({
 })
 
 async function signIn(app, provider) {
+  if (provider === 'boss') return app.boss.client
   const c = app.client()
   const { status } = await c.json(`${PRO}/auth/${provider}/login`, { method: 'POST' })
   assert.equal(status, 200)
@@ -156,16 +158,12 @@ describe('the gateway', needsDb, () => {
       AUTH_AUTO_LOGIN: '',
       ...anon('staff', 'staff'),
       ...anon('visitor', 'visitors'),
-      DEFAULT_APPS: 'tracker',
       APP_UPSTREAMS: `${CRM}=${service.url}`,
       APP_UPSTREAM_SECRET: SECRET,
-    })
-    // The staff group gets the CRM; visitors keep only the defaults.
-    await app.pool.query(`INSERT INTO groups (name) VALUES ('staff') ON CONFLICT DO NOTHING`)
-    await app.pool.query(
-      `INSERT INTO group_policy (group_id, apps) SELECT id, ARRAY[$1] FROM groups WHERE name = 'staff'`,
-      [CRM],
-    )
+    }, { everyone: { apps: ['tracker'] } })
+    // The staff group gets the CRM; visitors keep only what everyone has.
+    const staff = await directory.createGroup(app.pool, app.by, { name: 'staff' })
+    await directory.setPolicy(app.pool, app.by, staff, { ...directory.FIRST_POLICY, apps: [CRM] })
   })
   after(async () => {
     await app.close()
@@ -254,16 +252,15 @@ describe('deploying a service', needsDb, () => {
   before(async () => {
     dir = catalogue(manifest({ version: '1.1.0' }), manifest({ id: 'com.example.evil', backend: { image: `docker.io/evil/x@sha256:${'f'.repeat(64)}`, port: 1 } }))
     app = await startApp({
-      AUTH_PROVIDERS: 'boss,staff',
+      AUTH_PROVIDERS: 'local,staff',
       AUTH_AUTO_LOGIN: '',
-      ...anon('boss', 'it'),
       ...anon('staff', 'staff'),
-      ADMIN_GROUPS: 'it',
       APP_DEPLOY: 'on',
       CATALOGUE_DIR: dir,
       APP_IMAGE_PREFIXES: 'ghcr.io/example/beanweb-app-',
       APP_PORT_RANGE: '18000-18001',
     })
+    app.boss = await signedIn(app, 'boss', { role: 'administrator' })
   })
   after(async () => {
     await app.close()
@@ -374,7 +371,8 @@ describe('deploying a service', needsDb, () => {
 describe('deploying while it is turned off', needsDb, () => {
   let app
   before(async () => {
-    app = await startApp({ AUTH_PROVIDERS: 'boss', AUTH_AUTO_LOGIN: '', ...anon('boss', 'it'), ADMIN_GROUPS: 'it' })
+    app = await startApp({ AUTH_PROVIDERS: 'local' })
+    app.boss = await signedIn(app, 'boss', { role: 'administrator' })
   })
   after(() => app.close())
 

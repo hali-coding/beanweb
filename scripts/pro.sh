@@ -92,9 +92,9 @@ up() {
   echo $! > "$STATE/client.pid"
   wait_for 30 'The client' client_answers
   say 'Making the accounts'
-  account admin Admin beanweb-admins
-  account power Power power-users
-  account staff Staff staff
+  account admin Admin --role administrator
+  account power Power --groups power-users
+  account staff Staff --groups staff
   allow_shell power-users
   if [ "$WITH_BEANCONTAINER" = true ]; then
     say "Building the users' Linux image (a few minutes)"
@@ -103,8 +103,11 @@ up() {
   details
 }
 
+# account <name> <display name> <what to add it with...>
 account() {
-  printf '%s\n' "$PASSWORD" | compose exec -T proserver node accounts.mjs add "$1" --name "$2" --groups "$3" >/dev/null
+  local name="$1" shown="$2"
+  shift 2
+  printf '%s\n' "$PASSWORD" | compose exec -T proserver node accounts.mjs add "$name" --name "$shown" "$@" >/dev/null
 }
 
 # As an admin would, through the API.
@@ -114,15 +117,15 @@ const { ORIGIN, PASSWORD, GROUP } = process.env
 let cookie = ''
 async function api(path, method, body) {
   const res = await fetch(`${ORIGIN}/api/pro${path}`, {
-    method, headers: { 'content-type': 'application/json', origin: ORIGIN, cookie }, body: JSON.stringify(body),
+    method, headers: { 'content-type': 'application/json', origin: ORIGIN, cookie }, body: body && JSON.stringify(body),
   })
   if (!res.ok) throw new Error(`${method} ${path}: ${res.status} ${await res.text()}`)
   cookie = res.headers.getSetCookie().map((c) => c.split(';')[0]).join('; ') || cookie
   return res.json()
 }
 await api('/auth/local/login', 'POST', { username: 'admin', password: PASSWORD })
-const made = await api('/admin/groups', 'POST', { name: GROUP })
-await api(`/admin/groups/${(made.group ?? made).id}/policy`, 'PUT', {
+const { groups } = await api('/admin/groups', 'GET')
+await api(`/admin/groups/${groups.find((g) => g.name === GROUP).id}/policy`, 'PUT', {
   apps: null, allowInstall: true, allowFactoryReset: true, allowShutdown: true,
   allowContainer: true, sharedDrive: 'write', startup: null, priority: 100,
 })
@@ -155,7 +158,7 @@ details() {
   ${b}Sign in${n}       password for all: ${b}$PASSWORD${n}
     admin       administrator$has
     power       in power-users$group
-    staff       ordinary user$without
+    staff       ordinary user, with what everyone has: four apps$without
 
   ${b}Addresses${n}
     client        $URL   (vite, hot reload, pid $pid)
@@ -169,7 +172,7 @@ $(compose ps -a --format '{{.Service}}	{{.Status}}' | expand -t 14 | sed 's/^/  
     npm run pro logs                      follow the servers' logs
     tail -f $STATE/client.log
     docker exec -it $PROJECT-db-1 psql -U beanweb
-    docker exec -it $PROJECT-proserver-1 node accounts.mjs list$containers
+    docker exec -it $PROJECT-proserver-1 node accounts.mjs users$containers
     npm run pro down                      stop, and ${b}delete everything${n}
 
   Client changes show at once. After changing a server: down, then up.

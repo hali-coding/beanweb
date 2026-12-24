@@ -247,7 +247,7 @@ whose desktop it is:
 
 The client only hides what a policy leaves out. The server is what enforces
 it: each person reaches only their own data, installs are refused where they
-are not allowed, and every admin route checks for admin.
+are not allowed, and every admin route checks for the role it needs.
 
 [docs/pro.md](docs/pro.md) walks through setting Pro up for an office: a
 worked example, the choices to make and what is not built yet.

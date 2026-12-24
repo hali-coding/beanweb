@@ -29,7 +29,7 @@ describe('OIDC sign-in', needsDb, () => {
         AUTH_DEV_SCOPES: 'openid profile email groups',
         AUTH_DEV_ALLOW_INSECURE: 'true',
         AUTH_DEV_REQUIRE_GROUPS: 'staff',
-        ADMIN_GROUPS: 'it',
+        BOOTSTRAP_ADMIN: 'group:it',
       },
       {
         // The issuer registers our callback, so it starts once our address is known.
@@ -73,7 +73,7 @@ describe('OIDC sign-in', needsDb, () => {
     return c.fetch(location)
   }
 
-  test('signs in, records the user and their groups, and makes an admin by group', async () => {
+  test('signs in, records the user and their groups, and BOOTSTRAP_ADMIN makes their group Administrators', async () => {
     who = { username: 'ada', groups: ['staff', 'it'] }
     const c = app.client()
     const res = await login(c)
@@ -90,7 +90,7 @@ describe('OIDC sign-in', needsDb, () => {
     assert.equal(body.user.admin, true)
   })
 
-  test('replaces the identity provider\'s groups on the next sign-in, keeping an admin\'s', async () => {
+  test('replaces the identity provider\'s groups on the next sign-in, keeping the ones given here', async () => {
     who = { username: 'bob', groups: ['staff', 'sales'] }
     const c = app.client()
     await login(c)

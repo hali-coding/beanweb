@@ -104,8 +104,8 @@ Okta sends no groups until you add that claim; the clicks are in
 Group names are whatever strings arrive in the claim. Entra ID sends group
 object IDs rather than names unless it is configured otherwise, and Google
 sends no groups claim at all. With Google, add people to groups through
-the admin API instead (an admin's memberships are kept across sign-ins), or
-leave everyone on the defaults.
+the admin API instead (memberships given there are kept across sign-ins), or
+leave everyone with the same policy.
 
 ### 2. Configure the server
 
@@ -134,25 +134,21 @@ AUTH_GUEST_LABEL=Visitor
 AUTH_GUEST_GROUPS=visitors
 AUTH_GUEST_PERSIST=false
 
-ADMIN_GROUPS=beanweb-admins
-
-# The floor everyone stands on, the guest included.
-DEFAULT_APPS=tracker,styledit
-DEFAULT_ALLOW_INSTALL=false
-DEFAULT_ALLOW_FACTORY_RESET=false
-DEFAULT_ALLOW_SHUTDOWN=false
-DEFAULT_SHARED_DRIVE=none
+# The first Administrator: whoever signs in from this group while there is none.
+BOOTSTRAP_ADMIN=group:beanweb-admins
 ```
 
-The defaults are deliberately narrow, because **policies only ever widen**.
-Every signed-in person, the guest included, gets the defaults, and each group
-they are in can add to them but never take anything away. So the restricted
-case goes in the defaults, and staff are widened by a group (step 5). If the
-defaults said `*`, no group policy could hide anything from the visitor.
+What people may do is not in this file. It is kept in the database, as a policy
+for everyone and one per group, and **policies only ever widen**. Every signed-in
+person, the guest included, gets everyone's, and each group they are in can add
+to it but never take anything away. So the restricted case is what everyone gets,
+and staff are widened by a group (step 5). A new server starts out narrow:
+Tracker, StyledEdit, Terminal and Preferences, no shared drive, and no
+installing, resetting or shutting down.
 
 Every visitor at this address, not only the reception PC, sees the
-*Visitor* button. That is acceptable here because a guest gets the two-app
-floor and keeps nothing.
+*Visitor* button. That is acceptable here because a guest gets two apps and
+keeps nothing.
 
 ### 3. Start it
 
@@ -167,20 +163,24 @@ Put `dist-pro/` in the web root, install the proxy site, and start
 
 ### 4. Sign in as the admin
 
-The office manager is in `beanweb-admins`, so they are an admin from their
-first sign-in. With local accounts, create the first one in that group
-(`accounts.mjs add <name> --groups beanweb-admins`). `ADMIN_SUBJECTS`
-(`provider:subject` pairs) names an admin directly when no group fits.
-Admins get every app and every switch whatever the policies say.
+The office manager is in `beanweb-admins`, so the group becomes Administrators
+when they first sign in. With local accounts, make the first one on the server
+instead (`accounts.mjs add <name> --role administrator`). Administrators get every
+app and every switch whatever the policies say.
+
+There are narrower roles too: a **user manager** looks after accounts and groups,
+a **policy manager** decides what groups may do, and an **auditor** sees
+everything and changes nothing. [proserver/README.md](../proserver/README.md#roles)
+has the rules.
 
 A group named in someone's `groups` claim is created the first time a member
 signs in. To set a policy before then, create the group yourself (below).
 
-### 5. Give staff more than the floor
+### 5. Decide what everyone gets, and give staff more
 
 There is no admin window yet. The admin API is complete, though, and the
 simplest way to call it is from the browser console on the Pro page while
-signed in as an admin. The session cookie and the `Origin` header come along
+signed in as an Administrator. The session cookie and the `Origin` header come along
 by themselves.
 
 ```js
@@ -190,6 +190,9 @@ const api = (path, method = 'GET', body) =>
     headers: { 'content-type': 'application/json' },
     body: body && JSON.stringify(body),
   }).then((r) => r.json())
+
+// everyone, the visitor included: two apps
+await api('/admin/policy', 'PUT', { apps: ['tracker', 'styledit'] })
 
 await api('/admin/groups')                                 // ids, members, policies
 await api('/admin/groups', 'POST', { name: 'beanweb-staff' })   // only if it does not exist yet
@@ -201,13 +204,26 @@ await api('/admin/groups/<id>/policy', 'PUT', {
 })
 ```
 
-The visitor's `visitors` group needs no policy: the defaults already
-describe exactly what reception should see. To have the reception desktop
+The visitor's `visitors` group needs no policy: everyone's already
+describes exactly what reception should see. To have the reception desktop
 open on StyledEdit, give that group a startup list:
 
 ```js
 await api('/admin/groups/<visitors id>/policy', 'PUT', { apps: [], startup: ['styledit'] })
 ```
+
+### 6. Keep a way back in
+
+Add a local account for the day the identity provider is down (`local` in
+`AUTH_PROVIDERS`), and know this command, which makes someone a working
+Administrator again whatever has been changed, disabled or locked:
+
+```bash
+docker compose exec proserver node accounts.mjs rescue <name>
+```
+
+[proserver/README.md](../proserver/README.md#command-line-and-the-way-back-in)
+has the rest of them.
 
 ## Policies, precisely
 
@@ -224,7 +240,7 @@ await api('/admin/groups/<visitors id>/policy', 'PUT', { apps: [], startup: ['st
 
 Four things catch people out:
 
-- **Leaving out `apps` means every app.** A group policy without an `apps`
+- **Leaving out `apps` means every app.** A policy without an `apps`
   field is stored as `null`, which is "everything". To change only a switch,
   send `apps: []`.
 - **Every app does not include BeanContainer.** Only `allowContainer` does.
@@ -239,7 +255,7 @@ Four things catch people out:
   package uploads are refused without `allowInstall`, a guest that does not
   persist cannot write at all, the shared drive is served only to those who
   may read it and changed only by those who may write, and every admin route
-  checks for admin.
+  checks for the role it needs.
 
 The app ids are `tracker`, `terminal`, `styledit`, `draw`, `basic`, `pulse`,
 `preferences`, `coffeeshop`, `tetris` and `beanchallenge`, plus the id of any
@@ -252,11 +268,11 @@ Everyone who may use it has a **shared** icon on the desktop and a `/shared`
 folder in Tracker, Terminal and every file panel. They all see the same files.
 What one person saves reaches the others' desktops within a few seconds.
 
-**Who gets it.** `DEFAULT_SHARED_DRIVE` is what everyone signed in may do with
-it, and is `write` unless you set it. For a drive only some people can use or
-change, set it to `none` or `read` and widen it with a group's `sharedDrive`.
-A guest from an anonymous provider never gets it, whatever the settings say.
-Admins always may write.
+**Who gets it.** `sharedDrive` in everyone's policy is what anyone signed in may
+do with it, and is `none` until you change it. For a drive only some people can
+use or change, leave that at `none` or `read` and widen it with a group's.
+A guest from an anonymous provider never gets it, whatever the policies say.
+Administrators always may write.
 
 **Two people, one file.** A save is refused if someone else saved the file
 after you opened it. The editor then says who, and offers to replace their
@@ -295,7 +311,7 @@ start the server with the `shells` profile
 await api('/admin/groups/<id>/policy', 'PUT', { apps: null, allowContainer: true, /* and the rest */ })
 ```
 
-Admins have it as soon as it is on. A guest never does. The first start takes a
+Administrators have it as soon as it is on. A guest never does. The first start takes a
 few minutes, while the server builds the image.
 
 **What is kept.** The account in the container has the person's BeanWeb name.
@@ -336,7 +352,7 @@ It is not usable in the all-in-one `halicode/beanweb-pro` image, which has no Do
 | Provider kind | Use it for | Notes |
 |---|---|---|
 | `oidc` | Anyone with Okta, Entra ID, Google Workspace, Keycloak… | Groups come from the provider's claim and are refreshed at every sign-in. PKCE, state and nonce are handled by `openid-client`. |
-| `local` | An office with no identity provider | Accounts are managed on the server with `accounts.mjs` (`add`, `passwd`, `groups`, `unlock`, `remove`). Passwords are scrypt-hashed and repeated failures lock the account. There is no sign-up page and no self-service password change yet. |
+| `local` | An office with no identity provider | Accounts are managed through the admin API, or on the server with `accounts.mjs`. Passwords are scrypt-hashed and repeated failures lock the account. There is no sign-up page and no self-service password change yet. |
 | `anonymous` | A shared screen: reception, a meeting room, a demo | Everyone signing in this way is the same user. With `PERSIST=false` (the default) nothing is kept, on the server or in the browser. `AUTH_AUTO_LOGIN` skips the login screen entirely. |
 
 You can offer more than one. The login screen asks for a name first, then

@@ -1,6 +1,7 @@
 import { test, describe, before, after } from 'node:test'
 import assert from 'node:assert/strict'
 import { needsDb, startApp } from './helpers.mjs'
+import * as directory from '../directory.mjs'
 
 /**
  * The routes, over a real socket against a real Postgres, signed in through
@@ -56,12 +57,8 @@ describe('signed-in user', needsDb, () => {
       AUTH_GUEST_PERSIST: 'true',
       AUTH_GUEST_GROUPS: 'front-desk',
       AUTH_AUTO_LOGIN: '',
-      DEFAULT_APPS: 'tracker,styledit',
-      DEFAULT_ALLOW_INSTALL: 'false',
-      DEFAULT_ALLOW_SHUTDOWN: 'false',
       STATE_QUOTA_BYTES: '1000',
-      ADMIN_GROUPS: 'it',
-    })
+    }, { everyone: { apps: ['tracker', 'styledit'] } })
   })
   after(() => app.close())
 
@@ -90,7 +87,7 @@ describe('signed-in user', needsDb, () => {
     }
   })
 
-  test('the policy is the defaults until a group widens it', async () => {
+  test('the policy is everyone\'s until a group widens it', async () => {
     const c = await signIn()
     const { body } = await c.json(`${PRO}/session`)
     assert.deepEqual(body.policy.apps, ['styledit', 'tracker'])
@@ -130,42 +127,13 @@ describe('signed-in user', needsDb, () => {
     assert.equal(res.status, 403)
   })
 
-  test('admin routes are for admins, and a group policy reaches its members', async () => {
+  test('a group policy reaches its members', async () => {
     const c = await signIn()
     assert.equal((await c.json(`${PRO}/admin/users`)).status, 403)
-
-    // Bootstrap the way README.md describes: by configuration, here a group.
-    await app.pool.query(`INSERT INTO groups (name) VALUES ('it') ON CONFLICT DO NOTHING`)
-    const { rows } = await app.pool.query(`SELECT id FROM users WHERE username = 'guest'`)
-    const userId = rows[0].id
-    await app.pool.query(
-      `INSERT INTO user_groups (user_id, group_id, source) SELECT $1, id, 'local' FROM groups WHERE name = 'it'`,
-      [userId],
-    )
-    const users = await c.json(`${PRO}/admin/users`)
-    assert.equal(users.status, 200)
-    assert.deepEqual(users.body.users[0].groups.sort(), ['front-desk', 'it'])
-
-    const groups = (await c.json(`${PRO}/admin/groups`)).body.groups
-    const desk = groups.find((g) => g.name === 'front-desk')
+    const desk = (await directory.listGroups(app.pool)).find((g) => g.name === 'front-desk')
     assert.equal(desk.policy, null)
-    const set = await c.json(`${PRO}/admin/groups/${desk.id}/policy`, {
-      method: 'PUT',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ apps: ['draw'], allowInstall: true, startup: ['draw'] }),
-    })
-    assert.equal(set.status, 200)
-    const bad = await c.json(`${PRO}/admin/groups/${desk.id}/policy`, {
-      method: 'PUT',
-      body: JSON.stringify({ apps: 'everything' }),
-    })
-    assert.equal(bad.status, 400)
-
-    // Drop the admin membership again; the group policy still applies.
-    const it = groups.find((g) => g.name === 'it')
-    assert.equal((await c.json(`${PRO}/admin/groups/${it.id}/members/${userId}`, { method: 'DELETE' })).status, 200)
+    await directory.setPolicy(app.pool, app.by, desk.id, { ...directory.FIRST_POLICY, apps: ['draw'], allowInstall: true, startup: ['draw'] })
     const { body } = await c.json(`${PRO}/session`)
-    assert.equal(body.user.admin, false)
     assert.deepEqual(body.policy.apps, ['draw', 'styledit', 'tracker'])
     assert.equal(body.policy.allowInstall, true)
     assert.deepEqual(body.policy.startup, ['draw'])

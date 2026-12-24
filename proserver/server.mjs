@@ -6,10 +6,11 @@
  */
 
 import { createServer } from 'node:http'
-import { loadConfig } from './config.mjs'
+import { loadConfig, RETIRED } from './config.mjs'
 import { createPool, migrate } from './db.mjs'
 import { createProviders } from './auth/index.mjs'
 import { createApp } from './app.mjs'
+import { countAdministrators } from './directory.mjs'
 import { purgeSessions, purgeShared } from './store.mjs'
 
 let config
@@ -35,6 +36,14 @@ for (let attempt = 1; ; attempt++) {
     }
     await new Promise((r) => setTimeout(r, 2000))
   }
+}
+
+const retired = RETIRED.filter((name) => process.env[name])
+if (retired.length) {
+  console.warn(`[proserver] no longer read, as roles and policies are in the database now: ${retired.join(', ')}. See README.md.`)
+}
+if (!(await countAdministrators(pool, config)) && !config.bootstrapAdmin) {
+  console.warn('[proserver] nobody is an Administrator, and BOOTSTRAP_ADMIN is not set. To make one: node accounts.mjs rescue <name>')
 }
 
 const providers = createProviders(config, { pool })

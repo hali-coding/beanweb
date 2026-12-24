@@ -5,6 +5,7 @@ import { createServer as createTcp } from 'node:net'
 import { createHmac, randomUUID } from 'node:crypto'
 import { WebSocket, WebSocketServer } from 'ws'
 import { needsDb, startApp } from './helpers.mjs'
+import * as directory from '../directory.mjs'
 import * as store from '../store.mjs'
 import { containerKey, createContainers } from '../containers.mjs'
 import { resolvePolicy } from '../policy.mjs'
@@ -45,10 +46,10 @@ async function startBroker() {
 }
 
 test('a container is a switch of its own, never part of "every app"', () => {
-  const defaults = { apps: '*', allowInstall: true, allowFactoryReset: true, allowShutdown: true, startup: null }
+  const defaults = { apps: null, allowInstall: true, allowFactoryReset: true, allowShutdown: true, startup: null }
   assert.equal(resolvePolicy({ defaults, containers: true }).allowContainer, false)
-  assert.equal(resolvePolicy({ defaults, admin: true, containers: true }).allowContainer, true)
-  assert.equal(resolvePolicy({ defaults, admin: true }).allowContainer, false, 'not on a server without them')
+  assert.equal(resolvePolicy({ defaults, unrestricted: true, containers: true }).allowContainer, true)
+  assert.equal(resolvePolicy({ defaults, unrestricted: true }).allowContainer, false, 'not on a server without them')
   const listed = resolvePolicy({
     defaults: { ...defaults, apps: ['tracker'] }, containers: true,
     groupPolicies: [{ name: 'power', apps: [], priority: 1, startup: null, allowContainer: true }],
@@ -74,7 +75,7 @@ describe('BeanContainer', needsDb, () => {
     return { user, client, token, key: containerKey(user) }
   }
   const allow = (allowContainer) =>
-    store.setGroupPolicy(app.pool, power, {
+    directory.setPolicy(app.pool, app.by, power, {
       apps: [], allowInstall: false, allowFactoryReset: false, allowShutdown: false, startup: null, priority: 1, sharedDrive: 'none', allowContainer,
     })
 
@@ -103,12 +104,12 @@ describe('BeanContainer', needsDb, () => {
   before(async () => {
     broker = await startBroker()
     app = await startApp(
-      { AUTH_PROVIDERS: 'local,kiosk', AUTH_KIOSK_PERSIST: 'true', BEANCONTAINER: 'on', CONTAINER_URL: broker.url, CONTAINER_SECRET: SECRET, DEFAULT_ALLOW_CONTAINER: 'false' },
+      { AUTH_PROVIDERS: 'local,kiosk', AUTH_KIOSK_PERSIST: 'true', BEANCONTAINER: 'on', CONTAINER_URL: broker.url, CONTAINER_SECRET: SECRET },
       { recheckMs: 60 },
     )
     ada = await person('ada', ['power'])
     bob = await person('bob')
-    power = (await store.listGroups(app.pool)).find((g) => g.name === 'power').id
+    power = (await directory.listGroups(app.pool)).find((g) => g.name === 'power').id
     guest = app.client()
     await guest.json('/api/pro/auth/kiosk/login', { method: 'POST' })
   })
@@ -143,7 +144,7 @@ describe('BeanContainer', needsDb, () => {
     assert.equal(await attach(ada.token, null), 403)
     assert.deepEqual(await told(bob.token), [4001, 'Your account may not use BeanContainer.'])
     // A guest, even one that keeps a desktop and is in an allowed group.
-    await store.addMember(app.pool, power, (await store.listUsers(app.pool)).find((u) => u.provider === 'kiosk').id)
+    await directory.addMember(app.pool, app.by, power, (await directory.listUsers(app.pool)).find((u) => u.provider === 'kiosk').id)
     assert.equal((await told(guest.cookies().get('beanweb_pro_session')))[0], 4001)
     assert.equal((await guest.json('/api/pro/container')).status, 403)
     assert.equal((await bob.client.json('/api/pro/container/reset', { method: 'POST' })).status, 403)
@@ -202,7 +203,7 @@ describe('BeanContainer', needsDb, () => {
   test('the session says so, and a group policy round-trips', async () => {
     assert.equal((await ada.client.json('/api/pro/session')).body.policy.allowContainer, true)
     assert.equal((await bob.client.json('/api/pro/session')).body.policy.allowContainer, false)
-    assert.equal((await store.listGroups(app.pool)).find((g) => g.name === 'power').policy.allowContainer, true)
+    assert.equal((await directory.listGroups(app.pool)).find((g) => g.name === 'power').policy.allowContainer, true)
   })
 })
 

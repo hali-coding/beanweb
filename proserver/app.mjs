@@ -1,7 +1,9 @@
 import { HttpError, cookie, parseCookies, readBody, readJson, redirect, sendJson, sign, unsign } from './http.mjs'
-import { isAdmin, resolvePolicy } from './policy.mjs'
+import { explainPolicy, resolvePolicy } from './policy.mjs'
 import { chooseProvider } from './auth/index.mjs'
+import { hashPassword, normalizeUsername, passwordProblem, USERNAME } from './auth/local.mjs'
 import { HAS_CONTAINERS } from './config.mjs'
+import * as directory from './directory.mjs'
 import * as store from './store.mjs'
 import { newGatewaySecret, readCatalogueManifest, signIdentity, slugFor, specFromManifest } from './apps.mjs'
 import { forward } from './gateway.mjs'
@@ -25,8 +27,8 @@ import { MAX_SHARED_FILE, SHARED_ACCESS, sharedName, sharedPath, sharedText } fr
  *
  * What the client hides because of a policy (an app, the install button) is
  * presentation; what is refused *here* -- a payload upload without
- * `allowInstall`, any write from a session that does not persist, every admin
- * route without admin -- is the enforcement.
+ * `allowInstall`, any write from a session that does not persist, an admin
+ * route without the capability it names -- is the enforcement.
  */
 
 export const BASE = '/api/pro'
@@ -65,18 +67,31 @@ export function createApp({ config, pool, providers, recheckMs }) {
     // one this server will honour any more.
     const provider = providers.get(user.session_provider)
     if (!provider) return null
-    const groups = await store.userGroups(pool, user.id)
-    const admin = isAdmin({ config, user, groups })
+    return { token, user, groups: await store.userGroups(pool, user.id), ...(await standing(user, provider)) }
+  }
+
+  /**
+   * What a user may do. `provider` is the one they sign in with, which may be
+   * gone from the configuration when it is asked about someone else.
+   */
+  async function standing(user, provider) {
+    // `auto` is a sign-in nobody had to say who they were for: a guest, who
+    // therefore never holds a role, whatever groups it is in.
+    const guest = provider?.kind === 'auto'
+    const persist = provider?.persist !== false
+    const capabilities = guest ? new Set() : await directory.capabilitiesOf(pool, user.id)
+    const defaults = await directory.everyonePolicy(pool)
+    const groupPolicies = await store.groupPoliciesFor(pool, user.id)
     const policy = resolvePolicy({
-      defaults: config.defaults,
-      groupPolicies: await store.groupPoliciesFor(pool, user.id),
-      admin,
-      persist: provider.persist !== false,
-      // `auto` is a sign-in nobody had to say who they were for: a guest.
-      shared: provider.kind !== 'auto',
-      containers: !!containers && provider.kind !== 'auto' && provider.persist !== false,
+      defaults,
+      groupPolicies,
+      unrestricted: capabilities.has('desktop.unrestricted'),
+      organization: capabilities.has('directory.read'),
+      persist,
+      shared: !guest,
+      containers: !!containers && !guest && persist,
     })
-    return { token, user, groups, admin, policy }
+    return { capabilities, policy, defaults, groupPolicies }
   }
 
   async function required(req, options) {
@@ -86,17 +101,21 @@ export function createApp({ config, pool, providers, recheckMs }) {
   }
 
   const sessionBody = (ctx) => ({
-    user: { name: ctx.user.username, displayName: ctx.user.display_name, groups: ctx.groups, admin: ctx.admin },
+    user: { name: ctx.user.username, displayName: ctx.user.display_name, groups: ctx.groups, admin: ctx.capabilities.has('apps.admin'), capabilities: [...ctx.capabilities].sort() },
     policy: ctx.policy,
   })
 
   /** Record the sign-in and start a session: the token and its Set-Cookie. */
   async function signIn(provider, identity) {
     if (!identity?.subject) throw new HttpError(401, 'The sign-in did not say who you are.')
-    if (provider.requireGroups.length && !identity.groups.some((g) => provider.requireGroups.includes(g))) {
+    if (provider.requireGroups.length && !(identity.memberOf ?? identity.groups).some((g) => provider.requireGroups.includes(g))) {
       throw new HttpError(403, 'Your account is not in a group allowed to use this BeanWeb.')
     }
     const user = await store.upsertUser(pool, identity)
+    if (user.disabled_at) throw new HttpError(403, 'Your account has been turned off. Ask whoever runs this BeanWeb.')
+    if (provider.kind !== 'auto' && (await directory.bootstrap(pool, config, user))) {
+      console.log(`[proserver] BOOTSTRAP_ADMIN: ${provider.id}:${user.username} is an Administrator`)
+    }
     const token = await store.createSession(pool, { userId: user.id, provider: provider.id, hours: config.sessionHours })
     console.log(`[proserver] sign-in: ${provider.id}:${user.username}`)
     return { token, set: sessionCookie(token, config.sessionHours * 3600) }
@@ -411,7 +430,7 @@ export function createApp({ config, pool, providers, recheckMs }) {
   route('GET', /^\/apps$/, async (req, res) => {
     const ctx = await required(req)
     const rows = await store.listAppBackends(pool)
-    const apps = rows.map((r) => serviceView(r, ctx.admin))
+    const apps = rows.map((r) => serviceView(r, ctx.capabilities.has('services.manage')))
     // A service run by hand (development) is up as far as anyone can tell,
     // at a version nobody declared.
     for (const id of config.apps.upstreams.keys()) {
@@ -464,14 +483,14 @@ export function createApp({ config, pool, providers, recheckMs }) {
       name: ctx.user.username,
       displayName: ctx.user.display_name,
       groups: ctx.groups,
-      admin: ctx.admin,
+      admin: ctx.capabilities.has('apps.admin'),
       iat: Math.floor(Date.now() / 1000),
     })
     await forward(req, res, { upstream, path: rest + url.search, identity })
   })
 
   const deployable = async (req) => {
-    const ctx = await admin(req)
+    const ctx = await holder(req, 'services.manage')
     if (!config.apps.deploy) throw new HttpError(501, 'deploying app services is turned off on this server')
     return ctx
   }
@@ -493,6 +512,7 @@ export function createApp({ config, pool, providers, recheckMs }) {
     })
     if (result.full) throw new HttpError(507, 'no free port is left for another app service')
     console.log(`[proserver] app deploy requested: ${id} ${spec.version} by ${ctx.user.username}`)
+    await directory.audit(pool, by(ctx), 'app.deploy', id, { version: spec.version })
     sendJson(res, 202, { status: 'pending', version: spec.version })
   })
 
@@ -502,95 +522,209 @@ export function createApp({ config, pool, providers, recheckMs }) {
       throw new HttpError(409, 'there is no previous version to go back to')
     }
     console.log(`[proserver] app rollback requested: ${id} by ${ctx.user.username}`)
+    await directory.audit(pool, by(ctx), 'app.rollback', id)
     sendJson(res, 202, { status: 'pending' })
   })
 
   route('DELETE', /^\/admin\/apps\/([^/]+)$/, async (req, res, [id]) => {
     const ctx = await deployable(req)
-    found(await store.requestAppStop(pool, { appId: appId(id), userId: ctx.user.id }))
+    if (!(await store.requestAppStop(pool, { appId: appId(id), userId: ctx.user.id }))) throw new HttpError(404, 'not found')
     console.log(`[proserver] app stop requested: ${id} by ${ctx.user.username}`)
+    await directory.audit(pool, by(ctx), 'app.stop', id)
     sendJson(res, 202, { status: 'pending' })
   })
 
   /* --- administration ------------------------------------------------------ */
 
-  const admin = async (req) => {
+  /** Signed in, with a role that has `need`. directory.mjs asks again, under its lock. */
+  async function holder(req, need) {
     const ctx = await required(req)
-    if (!ctx.admin) throw new HttpError(403, 'admins only')
+    if (!ctx.capabilities.has(need)) throw new HttpError(403, 'Your role does not allow that.')
     return ctx
   }
+  const by = (ctx) => ({ id: ctx.user.id, name: `${ctx.user.provider}:${ctx.user.username}`, policy: ctx.policy, config })
+
   const numericId = (s) => {
     if (!/^\d{1,18}$/.test(s)) throw new HttpError(400, 'not an id')
     return s
   }
-  const found = (ok) => {
-    if (!ok) throw new HttpError(404, 'not found')
+  const text = (v, what, max, { empty = false } = {}) => {
+    const out = typeof v === 'string' ? v.trim() : null
+    if (out === null || (!out && !empty) || out.length > max || /[\u0000-\u001f\u007f]/.test(out)) {
+      throw new HttpError(400, `${what}: expected text of up to ${max} characters`)
+    }
+    return out
   }
 
-  route('GET', /^\/admin\/users$/, async (req, res) => {
-    await admin(req)
-    sendJson(res, 200, { users: await store.listUsers(pool) })
-  })
+  /** A route that only reads. */
+  const view = (pattern, need, answer) =>
+    route('GET', pattern, async (req, res, params) => {
+      const ctx = await holder(req, need)
+      sendJson(res, 200, await answer({ ctx, req, params }))
+    })
+  /** A route that changes something. What it returns is sent, or `{ ok: true }`. */
+  const act = (method, pattern, need, run) =>
+    route(method, pattern, async (req, res, params) => {
+      const ctx = await holder(req, need)
+      sendJson(res, 200, (await run({ by: by(ctx), req, params })) ?? { ok: true })
+    })
 
-  route('PATCH', /^\/admin\/users\/([^/]+)$/, async (req, res, [id]) => {
-    await admin(req)
+  const localProvider = (id) => {
+    const locals = config.providers.filter((p) => p.kind === 'local')
+    const p = id === undefined && locals.length === 1 ? locals[0] : locals.find((x) => x.id === id)
+    if (!p) throw new HttpError(400, 'provider: expected one that keeps passwords here')
+    return p
+  }
+  const newPassword = async (password, provider) => {
+    const problem = passwordProblem(password, provider)
+    if (problem) throw new HttpError(400, `${problem[0].toUpperCase()}${problem.slice(1)}.`)
+    return hashPassword(password)
+  }
+
+  view(/^\/admin\/users$/, 'directory.read', async ({ ctx }) => ({
+    self: Number(ctx.user.id),
+    users: (await directory.listUsers(pool)).map((u) => {
+      const p = config.providers.find((x) => x.id === u.provider)
+      const { account, ...rest } = u
+      const locked =
+        !!account && account.failures >= p?.maxAttempts && Date.now() - account.lastFailed?.getTime() < p.lockMinutes * 60_000
+      return { ...rest, account: account ? { failures: account.failures, locked } : null }
+    }),
+  }))
+
+  act('POST', /^\/admin\/users$/, 'users.manage', async ({ by, req }) => {
     const body = await readJson(req)
-    if (typeof body.admin !== 'boolean') throw new HttpError(400, 'expected { admin: boolean }')
-    found(await store.setUserAdmin(pool, numericId(id), body.admin))
-    sendJson(res, 200, { ok: true })
+    const provider = localProvider(body.provider)
+    const username = normalizeUsername(body.username)
+    if (!USERNAME.test(username)) {
+      throw new HttpError(400, 'A name is a-z, 0-9, . _ - (up to 64), starting with a letter or digit.')
+    }
+    const groups = body.groups ?? []
+    if (!Array.isArray(groups)) throw new HttpError(400, 'groups: expected a list of ids')
+    const id = await directory.createLocalUser(pool, by, {
+      provider: provider.id,
+      username,
+      displayName: body.displayName ? text(body.displayName, 'displayName', 200) : username,
+      groups: groups.map((g) => numericId(String(g))),
+      passwordHash: await newPassword(body.password, provider),
+    })
+    return { id }
   })
 
-  route('DELETE', /^\/admin\/users\/([^/]+)$/, async (req, res, [id]) => {
-    const ctx = await admin(req)
-    if (String(ctx.user.id) === id) throw new HttpError(400, 'you cannot delete yourself')
-    found(await store.deleteUser(pool, numericId(id)))
-    sendJson(res, 200, { ok: true })
+  act('PATCH', /^\/admin\/users\/([^/]+)$/, 'users.manage', async ({ by, req, params: [id] }) => {
+    const { disabled, displayName } = await readJson(req)
+    if ((disabled === undefined) === (displayName === undefined)) throw new HttpError(400, 'expected { disabled } or { displayName }')
+    if (displayName !== undefined) return void (await directory.renameUser(pool, by, numericId(id), text(displayName, 'displayName', 200)))
+    if (typeof disabled !== 'boolean') throw new HttpError(400, 'disabled: expected true or false')
+    await directory.setDisabled(pool, by, numericId(id), disabled)
+  })
+
+  act('PUT', /^\/admin\/users\/([^/]+)\/password$/, 'users.manage', async ({ by, req, params: [id] }) => {
+    const user = await directory.getUser(pool, numericId(id))
+    if (!user) throw new HttpError(404, 'That user no longer exists.')
+    const provider = config.providers.find((p) => p.id === user.provider && p.kind === 'local')
+    if (!provider) throw new HttpError(409, `${user.username} does not have a password kept here.`)
+    await directory.setPassword(pool, by, id, await newPassword((await readJson(req)).password, provider))
+  })
+
+  act('POST', /^\/admin\/users\/([^/]+)\/unlock$/, 'users.manage', async ({ by, params: [id] }) => {
+    await directory.unlockUser(pool, by, numericId(id))
+  })
+
+  act('POST', /^\/admin\/users\/([^/]+)\/signout$/, 'users.manage', async ({ by, params: [id] }) => ({
+    sessions: await directory.signOutUser(pool, by, numericId(id)),
+  }))
+
+  act('DELETE', /^\/admin\/users\/([^/]+)$/, 'users.manage', async ({ by, params: [id] }) => {
+    await directory.deleteUser(pool, by, numericId(id))
     // Now if it can be; server.mjs asks again for as long as it cannot.
     void removeContainers().catch((err) => console.error('[proserver] container removal:', err.message))
   })
 
-  route('GET', /^\/admin\/groups$/, async (req, res) => {
-    await admin(req)
-    sendJson(res, 200, { groups: await store.listGroups(pool) })
+  /** What it all comes to for one person, and which policy each part is from. */
+  view(/^\/admin\/users\/([^/]+)\/effective$/, 'directory.read', async ({ params: [id] }) => {
+    const user = await directory.getUser(pool, numericId(id))
+    if (!user) throw new HttpError(404, 'That user no longer exists.')
+    const { capabilities, policy, defaults, groupPolicies } = await standing(user, providers.get(user.provider))
+    return {
+      policy,
+      capabilities: [...capabilities].sort(),
+      unrestricted: capabilities.has('desktop.unrestricted'),
+      from: explainPolicy({ defaults, groupPolicies }),
+    }
   })
 
-  route('POST', /^\/admin\/groups$/, async (req, res) => {
-    await admin(req)
-    const { name } = await readJson(req)
+  view(/^\/admin\/groups$/, 'directory.read', async () => ({ groups: await directory.listGroups(pool) }))
+
+  act('POST', /^\/admin\/groups$/, 'groups.manage', async ({ by, req }) => {
+    const { name, description } = await readJson(req)
     if (typeof name !== 'string' || !GROUP_NAME.test(name.trim())) throw new HttpError(400, 'expected { name }')
-    const id = await store.createGroup(pool, name.trim())
-    if (!id) throw new HttpError(409, 'a group with that name exists')
-    sendJson(res, 201, { id })
+    const id = await directory.createGroup(pool, by, {
+      name: name.trim(),
+      description: text(description ?? '', 'description', 500, { empty: true }),
+    })
+    return { id }
   })
 
-  route('DELETE', /^\/admin\/groups\/([^/]+)$/, async (req, res, [id]) => {
-    await admin(req)
-    found(await store.deleteGroup(pool, numericId(id)))
-    sendJson(res, 200, { ok: true })
+  act('PATCH', /^\/admin\/groups\/([^/]+)$/, 'groups.manage', async ({ by, req, params: [id] }) => {
+    const { description } = await readJson(req)
+    await directory.describeGroup(pool, by, numericId(id), text(description, 'description', 500, { empty: true }))
   })
 
-  route('PUT', /^\/admin\/groups\/([^/]+)\/members\/([^/]+)$/, async (req, res, [id, userId]) => {
-    await admin(req)
-    await store.addMember(pool, numericId(id), numericId(userId))
-    sendJson(res, 200, { ok: true })
+  act('DELETE', /^\/admin\/groups\/([^/]+)$/, 'groups.manage', async ({ by, params: [id] }) => {
+    await directory.deleteGroup(pool, by, numericId(id))
   })
 
-  route('DELETE', /^\/admin\/groups\/([^/]+)\/members\/([^/]+)$/, async (req, res, [id, userId]) => {
-    await admin(req)
-    found(await store.removeMember(pool, numericId(id), numericId(userId)))
-    sendJson(res, 200, { ok: true })
+  act('PUT', /^\/admin\/groups\/([^/]+)\/members\/([^/]+)$/, 'groups.manage', async ({ by, params: [id, userId] }) => {
+    await directory.addMember(pool, by, numericId(id), numericId(userId))
   })
 
-  route('PUT', /^\/admin\/groups\/([^/]+)\/policy$/, async (req, res, [id]) => {
-    await admin(req)
-    found(await store.setGroupPolicy(pool, numericId(id), parsePolicy(await readJson(req))))
-    sendJson(res, 200, { ok: true })
+  act('DELETE', /^\/admin\/groups\/([^/]+)\/members\/([^/]+)$/, 'groups.manage', async ({ by, params: [id, userId] }) => {
+    await directory.removeMember(pool, by, numericId(id), numericId(userId))
   })
 
-  route('DELETE', /^\/admin\/groups\/([^/]+)\/policy$/, async (req, res, [id]) => {
-    await admin(req)
-    found(await store.deleteGroupPolicy(pool, numericId(id)))
-    sendJson(res, 200, { ok: true })
+  view(/^\/admin\/roles$/, 'directory.read', async () => ({ roles: await directory.listRoles(pool) }))
+
+  act('PUT', /^\/admin\/(user|group)s\/([^/]+)\/roles\/([^/]+)$/, 'roles.manage', async ({ by, params: [what, id, role] }) => {
+    await directory.setRole(pool, by, what, numericId(id), role, true)
+  })
+
+  act('DELETE', /^\/admin\/(user|group)s\/([^/]+)\/roles\/([^/]+)$/, 'roles.manage', async ({ by, params: [what, id, role] }) => {
+    await directory.setRole(pool, by, what, numericId(id), role, false)
+  })
+
+  view(/^\/admin\/policy$/, 'directory.read', async () => ({ policy: await directory.everyonePolicy(pool) }))
+
+  act('PUT', /^\/admin\/policy$/, 'policies.manage', async ({ by, req }) => {
+    await directory.setPolicy(pool, by, null, parsePolicy(await readJson(req)))
+  })
+
+  act('PUT', /^\/admin\/groups\/([^/]+)\/policy$/, 'policies.manage', async ({ by, req, params: [id] }) => {
+    await directory.setPolicy(pool, by, numericId(id), parsePolicy(await readJson(req)))
+  })
+
+  act('DELETE', /^\/admin\/groups\/([^/]+)\/policy$/, 'policies.manage', async ({ by, params: [id] }) => {
+    await directory.deleteGroupPolicy(pool, by, numericId(id))
+  })
+
+  /** How people sign in. Set in the server's configuration; never a secret here. */
+  view(/^\/admin\/providers$/, 'directory.read', async () => ({
+    containers: !!containers,
+    providers: config.providers.map((p) => ({
+      id: p.id,
+      kind: p.kind,
+      label: p.label,
+      domains: p.domains,
+      requireGroups: p.requireGroups,
+      ...(p.kind === 'oidc' ? { issuer: p.issuer, groupsClaim: p.groupsClaim } : {}),
+      ...(p.kind === 'local' ? { minPassword: p.minPassword, maxAttempts: p.maxAttempts, lockMinutes: p.lockMinutes } : {}),
+      ...(p.kind === 'anonymous' ? { persist: p.persist } : {}),
+    })),
+  }))
+
+  view(/^\/admin\/audit$/, 'audit.read', async ({ req }) => {
+    const before = queryOf(req).get('before')
+    return { entries: await directory.readAudit(pool, { before: before === null ? null : numericId(before) }) }
   })
 
   /* --- dispatch ------------------------------------------------------------ */
