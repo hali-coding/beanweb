@@ -11,7 +11,7 @@
  * code already in the browser, and anyone with devtools can launch one the
  * menu does not list. What must hold is held by the server: it serves only the
  * session's own records, refuses a package payload when installs are off, and
- * checks the admin group on every admin call. Hiding an app is for a kiosk that
+ * checks the user's role on every admin call. Hiding an app is for a kiosk that
  * should look like it has three apps on it, not a lock.
  */
 
@@ -23,6 +23,8 @@ export interface PolicyUser {
   displayName: string
   groups: string[]
   admin: boolean
+  /** What their roles let them do on the server (proserver/roles.mjs). */
+  capabilities: string[]
 }
 
 export interface Policy {
@@ -83,6 +85,11 @@ export function appAllowed(id: string, hidden = false): boolean {
   if (current.deny.includes(id)) return false
   if (hidden) return true
   return current.apps === '*' || current.apps.includes(id)
+}
+
+/** Whether the user holds a role with this capability. Never in the desktop edition. */
+export function can(capability: string): boolean {
+  return current.user?.capabilities.includes(capability) ?? false
 }
 
 /** Where this session's disk lives, as About and Preferences put it. */

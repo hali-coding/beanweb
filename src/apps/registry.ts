@@ -1,7 +1,7 @@
 import { useSyncExternalStore, type ComponentType } from 'react'
 import type { IconProps } from '@/lib/icons'
 import { useDesktop } from '@/store/desktop'
-import { appAllowed } from '@/lib/policy'
+import { appAllowed, getPolicy } from '@/lib/policy'
 
 export interface AppProps {
   windowId: string
@@ -48,6 +48,8 @@ export interface AppDef {
  * notice, and a plain Map cannot tell them.
  */
 const apps = new Map<string, AppDef>()
+/** Every app there is to have but packages, by name, whoever is signed in. */
+const builtIn = new Map<string, string>()
 const listeners = new Set<() => void>()
 
 /**
@@ -67,6 +69,7 @@ function emit() {
 }
 
 export function registerApp(def: AppDef) {
+  if (def.category !== 'package' && !def.hidden) builtIn.set(def.id, def.name)
   // An app the signed-in user's policy leaves out is never registered, so
   // nothing that lists or launches apps has to check it again (lib/policy.ts).
   if (!appAllowed(def.id, def.hidden)) return
@@ -77,6 +80,15 @@ export function registerApp(def: AppDef) {
 /** Remove an app, for a package being uninstalled. Built-ins never call this. */
 export function unregisterApp(id: string) {
   if (apps.delete(id)) emit()
+}
+
+/**
+ * What a policy can offer, including what this user's own leaves out: someone
+ * who manages policies need not have every app themselves.
+ */
+export function builtInApps(): { id: string; name: string }[] {
+  const { deny } = getPolicy()
+  return [...builtIn].filter(([id]) => !deny.includes(id)).map(([id, name]) => ({ id, name }))
 }
 
 export function getApp(id: string): AppDef | undefined {

@@ -6,7 +6,7 @@ import { useDesktop } from '@/store/desktop'
 import { Button } from '@/widgets/controls'
 import { MenuBar } from '@/widgets/Menu'
 import { setContainer } from '@/lib/container'
-import { APP_ID, listInApps } from './containerListing'
+import { BEANCONTAINER, listInApps } from './appListing'
 import { attachUrl, CLOSE, containerApi, windowId } from './container'
 import './beancontainer.css'
 
@@ -287,10 +287,10 @@ function BeanContainerIcon({ size = 32, className }: IconProps) {
 
 /** Called by `pro/main.tsx` before the desktop's first render, so a startup list can name it. */
 export function installBeanContainer(allowed: boolean) {
-  listInApps(allowed)
+  listInApps(BEANCONTAINER, allowed)
   if (!allowed) return
   registerApp({
-    id: APP_ID,
+    id: BEANCONTAINER.id,
     name: 'BeanContainer',
     component: BeanContainer,
     icon: BeanContainerIcon,
@@ -302,7 +302,7 @@ export function installBeanContainer(allowed: boolean) {
   })
   setContainer({
     async erase() {
-      listInApps(true)
+      listInApps(BEANCONTAINER, true)
       await containerApi.erase()
     },
   })

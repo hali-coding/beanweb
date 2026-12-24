@@ -178,39 +178,25 @@ signs in. To set a policy before then, create the group yourself (below).
 
 ### 5. Decide what everyone gets, and give staff more
 
-There is no admin window yet. The admin API is complete, though, and the
-simplest way to call it is from the browser console on the Pro page while
-signed in as an Administrator. The session cookie and the `Origin` header come along
-by themselves.
+Open **Organization** from the Be menu. It is there for anyone with a role, and
+greys what their role does not allow.
 
-```js
-const api = (path, method = 'GET', body) =>
-  fetch('/api/pro' + path, {
-    method,
-    headers: { 'content-type': 'application/json' },
-    body: body && JSON.stringify(body),
-  }).then((r) => r.json())
-
-// everyone, the visitor included: two apps
-await api('/admin/policy', 'PUT', { apps: ['tracker', 'styledit'] })
-
-await api('/admin/groups')                                 // ids, members, policies
-await api('/admin/groups', 'POST', { name: 'beanweb-staff' })   // only if it does not exist yet
-
-// staff: every app, the shared drive, and may install, reset and shut down
-await api('/admin/groups/<id>/policy', 'PUT', {
-  apps: null, allowInstall: true, allowFactoryReset: true, allowShutdown: true,
-  sharedDrive: 'write',
-})
-```
+- **Everyone's Policy…** is what every person gets, the visitor included. Tick
+  Tracker and StyledEdit, untick the rest, and save.
+- **Groups** lists what your identity provider has sent so far; a group appears
+  when its first member signs in. To prepare one earlier, make it with *New
+  Group…*, named exactly as the provider sends it.
+- Double-click `beanweb-staff`, choose *Policy* and *Add a Policy*. Tick *Every
+  app*, the three switches staff should have, and *Read and change* for the
+  shared drive. BeanContainer is a switch of its own.
 
 The visitor's `visitors` group needs no policy: everyone's already
 describes exactly what reception should see. To have the reception desktop
-open on StyledEdit, give that group a startup list:
+open on StyledEdit, give that group a policy that adds no apps, and tick
+StyledEdit under *Opens at login*.
 
-```js
-await api('/admin/groups/<visitors id>/policy', 'PUT', { apps: [], startup: ['styledit'] })
-```
+A person's own Properties has *Effective Policy*, which says what they may do
+and which group gives it. People see a change when they next log in or reload.
 
 ### 6. Keep a way back in
 
@@ -240,9 +226,9 @@ has the rest of them.
 
 Four things catch people out:
 
-- **Leaving out `apps` means every app.** A policy without an `apps`
-  field is stored as `null`, which is "everything". To change only a switch,
-  send `apps: []`.
+- **Through the API, leaving out `apps` means every app.** A policy without an
+  `apps` field is stored as `null`, which is "everything". To change only a
+  switch, send `apps: []`. The Organization window does that for you.
 - **Every app does not include BeanContainer.** Only `allowContainer` does.
 - **An app list hides packages too.** An installed package registers under
   its own id (`com.example.timesheets`). Under a policy that lists apps, it
@@ -409,8 +395,8 @@ Deploying needs the `apps` profile on the server (deploy/README.md).
 
 ## Not built yet
 
-- An admin window. The API under `/api/pro/admin` is complete; only the UI
-  is missing.
+- Custom roles. The four there are cover managing people, policies, both, and
+  only looking.
 - Pushing a package to a group from the catalogue. Today each person installs
   their own, so a package cannot be waiting on a guest desktop that does not
   persist.

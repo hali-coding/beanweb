@@ -20,7 +20,7 @@ npm run build:pro  # the Pro edition       -> dist-pro/
 npm run preview    # serve the production build
 npm run build:pkgs # pack pkgs/* into installable .pkg files
 npm run typecheck  # types only
-npm test           # vitest run  (986 tests)
+npm test           # vitest run  (1004 tests)
 npm run test:watch # vitest, watch mode
 ```
 
@@ -1173,15 +1173,14 @@ options do.
   ids are on it. But every app is code already in
   the page; what has to hold -- a user reaching only their own rows, no
   payload without `allowInstall`, no write from a non-persisting session,
-  admin on every admin route -- is checked in `proserver/app.mjs`.
+  the right capability on every admin route -- is checked in `proserver/`.
 - **Claude is never offered in Pro** (`PRO_EXCLUDED_APPS` in `pro/api.ts`).
   The sealed key is one browser's and cannot roam, and a key in the browser on
   a public host is what the Claude section below rules out. It comes back
   with a server-side proxy holding an org key.
 - **Sign-in is modular on both sides, by *kind*.** The server's
   `auth/index.mjs` maps a provider kind to a module (`oidc` for Okta, Entra,
-  Google, Keycloak; `local` for names and passwords in Postgres, managed
-  with `accounts.mjs` on the server; `anonymous` for a kiosk guest); the client's
+  Google, Keycloak; `local` for names and passwords in Postgres; `anonymous` for a kiosk guest); the client's
   `pro/authKinds.tsx` maps a provider's `kind` -- `redirect`, `credentials`,
   `auto` -- to what the login screen shows. A new provider of an existing kind
   is configuration only. OIDC goes through `openid-client` (PKCE, state,
@@ -1194,8 +1193,31 @@ options do.
   visitor to one user; persisting that on a public address means strangers
   sharing a disk, so it is opt-in (`AUTH_<ID>_PERSIST`). A non-persisting
   session gets the memory backends and the server refuses its writes.
-- **Policies are a union.** Defaults are the floor and each group can only
-  widen them, so adding someone to a group never takes anything away.
+- **Policies are a union.** Everyone's (a row with no group) is the floor and
+  each group can only widen it, so adding someone to a group never takes
+  anything away. There are none for single users, on purpose.
+- **Code checks capabilities, never a role's name.** The four roles are rows
+  (`proserver/roles.mjs`), held by a user or a group, so custom roles need only
+  an editor. `user.admin` is for Pro apps; the client asks `can('…')`.
+- **Every change to the directory goes through `change()` in `directory.mjs`**,
+  which holds its rules: one at a time under a lock, a role holder is out of
+  reach of whoever cannot hand out roles, nobody removes themselves or the last
+  Administrator, a policy cannot give more than its author has, and the log is
+  written in the same transaction. A new admin route uses it or has none of them.
+- **`accounts.mjs` is the way back in, and must work when the window does not.**
+  It reads only the database and sign-in settings, skips the rules about rank,
+  and logs as `cli`. `rescue <name>` undoes any lockout. `BOOTSTRAP_ADMIN` acts
+  only while there is no Administrator.
+- **The Organization window** (`pro/Organization.tsx`, `OrgProperties.tsx`,
+  `OrgParts.tsx`, with `org.ts` for the API, the store and the rules) is
+  registered like BeanContainer, for sessions with `directory.read`.
+  - It must not poll: a request counts as use, and an Administrator's session
+    is the last that should never go idle.
+  - Ticks for roles and memberships apply at once; a name, a description and a
+    policy are saved. A save reloads first and asks if the policy has moved.
+  - `builtInApps()` in `registry.ts` is recorded *before* the policy check, or a
+    policy manager could offer only the apps they have themselves. Ids it does
+    not know are packages, and an edit keeps them.
 - **The shared drive is mounted at `/shared`, through a seam like the others.**
   `lib/sharedDrive.ts` imports nothing; `pro/sharedDrive.ts` holds the whole
   drive in memory and polls `?since=<revision>`; `store/fs.ts` merges its nodes
@@ -1244,8 +1266,7 @@ options do.
   `proserver/dev/idp.mjs` is a throwaway OIDC issuer for development and the
   tests, which run the whole OIDC round trip against it.
 
-Not built yet: an admin window over `/api/pro/admin` (the API is there;
-bootstrap admins come from `ADMIN_GROUPS`/`ADMIN_SUBJECTS`), packages pushed to
+Not built yet: custom roles, packages pushed to
 a group from the catalogue, an idle auto-logout and a single-app kiosk mode,
 Claude through a server proxy, a self-service password change for local
 accounts, per-file sync instead of whole-disk writes for a user's own disk, folder

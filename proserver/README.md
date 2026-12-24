@@ -225,6 +225,9 @@ rest:
 
 ## API
 
+The Organization window (`src/pro/Organization.tsx`) uses the admin routes and
+nothing else, so anything it does can be scripted.
+
 Every route is under `/api/pro`. Any request that is not a GET must carry an
 `Origin` equal to `PUBLIC_ORIGIN`.
 

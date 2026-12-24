@@ -72,6 +72,7 @@ export function parseSession(body: unknown): Session | null {
       displayName: typeof u.displayName === 'string' ? u.displayName : (u.name as string),
       groups: strings(u.groups),
       admin: u.admin === true,
+      capabilities: strings(u.capabilities),
     },
     policy: {
       apps: p.apps === '*' ? '*' : strings(p.apps),
