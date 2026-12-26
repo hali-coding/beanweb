@@ -14,62 +14,11 @@ permissions:
 
 jobs:
   verify:
-    name: Typecheck, test, build
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
-        with:
-          node-version: '24'
-          cache: npm
-
-
-      - name: Install dependencies
-        run: |
-          npm config set audit false
-          npm config set fund false
-          npm ci
-
-      - name: Typecheck
-        run: npm run typecheck
-
-      - name: Test
-        run: npm test
-
-      - name: Build
-        run: npm run build
-
-      - name: Build the Pro edition
-        run: npm run build:pro
-
-      # The desktop edition must carry none of Pro: separate entry files keep
-      # it out by construction (vite.config.ts), and this is the check.
-      - name: Desktop build holds no Pro code
-        run: |
-          if grep -rl '/api/pro' dist; then
-            echo "::error::the desktop build references /api/pro"
-            exit 1
-          fi
-
-      # And a Pro build told to leave the Linux shell out must have none of it.
-      - name: Pro build without BeanContainer
-        run: |
-          WITH_BEANCONTAINER=false npx vite build --mode pro --outDir dist-pro-noshell
-          if grep -rlE 'container/(attach|\$)|xterm' dist-pro-noshell; then
-            echo "::error::a build with WITH_BEANCONTAINER=false still holds BeanContainer"
-            exit 1
-          fi
-
-      - name: Upload build output
-        if: success()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # 7.0.2
-        with:
-          name: dist
-          path: dist
-          retention-days: 7
+    name: App
+    # Typecheck, tests and the builds of both editions: see ci in mise.toml.
+    uses: hali-coding/github-workflows/.github/workflows/vite.yml@7c8722bd01932ffa5b06682d0f161795eaa1e052 # v1.1.0
+    with:
+      artifact-path: dist
 
   # The public images release.yml pushes, built and smoke-tested the same way
   # and never pushed, so a Dockerfile that no longer builds is found here and
