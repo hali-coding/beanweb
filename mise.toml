@@ -1,0 +1,29 @@
+[tools]
+node = "24" # also in the other workflows
+
+[tasks.ci]
+description = "Typecheck, test and build both editions, like the pull request check"
+run = '''
+#!/usr/bin/env bash
+set -euo pipefail
+
+npm ci --no-audit --no-fund
+npm run typecheck
+npm test
+npm run build
+npm run build:pro
+
+# The desktop edition must carry none of Pro: separate entry files keep it out
+# by construction (vite.config.ts), and this is the check.
+if grep -rl '/api/pro' dist; then
+  echo "::error::the desktop build references /api/pro"
+  exit 1
+fi
+
+# And a Pro build told to leave the Linux shell out must have none of it.
+WITH_BEANCONTAINER=false npx vite build --mode pro --outDir dist-pro-noshell
+if grep -rlE 'container/(attach|\$)|xterm' dist-pro-noshell; then
+  echo "::error::a build with WITH_BEANCONTAINER=false still holds BeanContainer"
+  exit 1
+fi
+'''
