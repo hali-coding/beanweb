@@ -748,7 +748,7 @@ export function createApp({ config, pool, providers, recheckMs }) {
       domains: p.domains,
       requireGroups: p.requireGroups,
       ...(p.kind === 'oidc' ? { issuer: p.issuer, groupsClaim: p.groupsClaim } : {}),
-      ...(p.kind === 'local' ? { minPassword: p.minPassword, maxAttempts: p.maxAttempts, lockMinutes: p.lockMinutes } : {}),
+      ...(p.kind === 'local' ? { minPassword: p.minLength, maxAttempts: p.maxAttempts, lockMinutes: p.lockMinutes } : {}),
       ...(p.kind === 'anonymous' ? { persist: p.persist } : {}),
     })),
   }))

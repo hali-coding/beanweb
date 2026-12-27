@@ -38,7 +38,7 @@ export const normalizeUsername = (s) => String(s ?? '').trim().toLowerCase()
 
 /** Why a new password will not do, or null. For the window and accounts.mjs both. */
 export function passwordProblem(password, provider) {
-  const min = provider.minPassword ?? 10
+  const min = provider.minLength ?? 10
   if (typeof password !== 'string' || password.length < min) return `a password needs at least ${min} characters`
   if (password.length > MAX_PASSWORD) return `a password can have at most ${MAX_PASSWORD} characters`
   return null
