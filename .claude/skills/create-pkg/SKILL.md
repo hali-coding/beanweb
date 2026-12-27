@@ -27,8 +27,8 @@ Pick, from the purpose sentence:
   document* (a todo list that saves files, a small drawing tool). A pure tool
   with no document of its own (a calculator, a dice roller, a color picker)
   gets none. Invent a short extension that reads as belonging to the app, e.g.
-  `.todo`, `.jots` — never reuse `.bicon`, `.svg`, `.bas`, `.bcl`, which
-  BeanWeb's own apps already claim.
+  `.todo`, `.jots` — never reuse `.bicon`, `.wireup`, `.svg`, `.bas`, `.bcl`,
+  which BeanWeb's own apps and packages already claim.
 
 Then run:
 
@@ -60,17 +60,19 @@ constraints — they are load-bearing, not style:
   `bw.close()`, `bw.alert(text, kind, buttons)`, `bw.setMenus()`,
   `bw.popupMenu()`, `bw.setDirty()`, `bw.onSave()`; with the `documents`
   permission `bw.openPanel()` and `bw.savePanel()`; and with `fs`
-  `bw.fs.read/write/list/remove(path)` in its own folder. Nothing else crosses
-  the boundary.
+  `bw.fs.read/write/list/remove(path)` in its own folder. A Pro app has
+  `bw.api` as well (below). Nothing else crosses the boundary.
 - **No `alert()`, `confirm()`, `prompt()`.** The sandbox has no `allow-modals`.
   Ask a question with `bw.alert`, for one line of text with `ui.prompt`, and
   for anything longer with `ui.sheet`.
 - **No `<form>`.** There is no `allow-forms` either, and a blocked
   submission never fires `submit`, so an `onsubmit` handler is dead code even
   with `preventDefault()`. `ui.sheet` handles Enter and Esc.
-- **No network.** `connect-src 'none'` means `fetch` never leaves the frame.
-  If the purpose implies calling out anywhere, that part of it cannot be built
-  as a package; say so rather than writing a `fetch` that will silently fail.
+- **No network.** `connect-src 'none'` means `fetch` never leaves the frame. An
+  app that needs a server is a Pro app: a package plus a service image, reached
+  through `bw.api` (`docs/pro-apps.md`), which this scaffold does not make. If
+  the purpose implies calling out anywhere else, that part cannot be built as a
+  package; say so rather than writing a `fetch` that will silently fail.
 - **Look like the desktop, which is the easy way.** Keep `"format": 2`: the page
   then has BeanWeb's own stylesheet, and `bw.ui` builds its buttons, fields,
   lists, tabs, boxes and status line. Put every command in the menu bar with
@@ -108,9 +110,10 @@ npx vitest run tests/pkgs.test.ts     # the format itself still holds
 menus — passing it proves the *build tool*, not the new app.
 For the app itself, install and drive it in a real browser: the `run-beanweb`
 skill's driver can open Coffee Shop, feed it `pkgs/dist/<id>.pkg` through
-*File → Install from This computer…*'s file chooser, launch the app from the
-Deskbar, and drive `.sandbox-frame` with
-`page.frameLocator(...)`. This matters more here than almost anywhere else in
+*File → Install from This computer…*'s file chooser, and launch the app from the
+Deskbar. Its commands stop at the edge of the frame, so drive the inside with a
+short `playwright-core` script that uses `page.frameLocator('.sandbox-frame')`.
+This matters more here than almost anywhere else in
 the repo — jsdom never executes an iframe's scripts, so nothing about whether
 the entry script actually runs can be caught any other way. Look at it in
 light and in dark (*Preferences → Appearance*), and switch with work in the
