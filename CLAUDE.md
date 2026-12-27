@@ -85,7 +85,7 @@ WINDOW, and a unit test on `Screen.pset` would miss every one.
 
 Five things bite repeatedly here, all learned the hard way:
 
-- **Both Zustand stores are module singletons.** `tests/setup.ts` resets them
+- **The Zustand stores are module singletons.** `tests/setup.ts` resets them
   and `localStorage` before every test, otherwise state leaks between tests.
 - **Use `fireEvent.change` / `fireEvent.click`, never assign `.value` or
   `.checked` yourself.** React keeps a value tracker; writing the property
@@ -148,9 +148,11 @@ proapps/      Pro apps' service images; proapps/crm is the sample
 The CSS import order in `main.tsx` is load-bearing — `tokens` must come first,
 and `shell`/`wm` override `widgets`. Do not reorder them.
 
-State lives in two Zustand stores. `desktop.ts` owns windows, z-order, focus and
-the alert queue. `fs.ts` owns a flat path-keyed node map persisted to
-`localStorage` under `beanweb.fs.v1` (writes are debounced 250 ms).
+The desktop's state lives in four Zustand stores in `src/store/`. `desktop.ts`
+owns windows, z-order, focus and the alert queue. `fs.ts` owns a flat path-keyed
+node map persisted to `localStorage` under `beanweb.fs.v1` (writes are debounced
+250 ms). `settings.ts` owns the preferences and the API key, and `packages.ts`
+the installed packages.
 
 ## Invariants
 
@@ -240,11 +242,10 @@ holds the listing and nothing else; `apps/BasicScreen.tsx` is the program's
 whole output, text and pixels together, the way QBasic's output screen was a
 separate thing from its editor.
 
-- **There is one output, and it is the screen.** The editor had a console pane
-  under the listing for a while; it was a second transcript of what the screen
-  already showed, since the interpreter writes every PRINT into the screen's
-  text layer as well. Errors and `Break` go there too — the status line under
-  the listing says which row failed, not what went wrong.
+- **There is one output, and it is the screen.** The interpreter writes every
+  PRINT into the screen's text layer, and the editor has no console pane.
+  Errors and `Break` go to the screen too — the status line under the listing
+  says which row failed, not what went wrong.
 - **The screen window opens with the editor and closes with it.** It is not
   waited for: a program that only prints has as much to show as one that
   draws. It stays closable, and `host.show()` — called when a program starts
@@ -938,16 +939,15 @@ uploads.
 ## Coffee Shop
 
 The app store, and the only place a package is installed, removed or browsed
-from. It used to be two apps — Coffee Shop for browsing a catalogue, a
-standalone Installer for what was already on the disk — merged into one
-window because installing was already one function neither app owned
-(`installPackage`, bytes in); only the chrome around it was duplicated.
+from. Browsing a catalogue and managing what is on the disk share one window,
+because both install through one function that neither owns
+(`installPackage`, bytes in).
 
 - **One window, two panes**, the shape SoftwareValet used for the same two
-  questions. A tab row (`.coffeeshop-tabs`) switches between *Browse* —
+  questions. A tab row (`.b-tabs`) switches between *Browse* —
   Coffee Shop's own catalogue: search, artwork, a summary before anything is
-  downloaded, Install/Reinstall — and *Installed* — what the old Installer
-  showed: list, detail pane with Publisher/Identifier/Documents/Access,
+  downloaded, Install/Reinstall — and *Installed* — what is on the
+  disk: list, detail pane with Publisher/Identifier/Documents/Access,
   Open/Remove. `view` picks which; there is one detail pane and one action
   row, reading whichever pane is active, rather than two of each. *Browse* is
   the one shown on launch — this is a store first, and what is already on the
@@ -1082,7 +1082,7 @@ element**. Everything above them — metrics, the `--z-*` ladder, and
   panel gives primary text a ratio of 4.6 against light mode's 14.7. The three
   levels are chosen so each one's *ratio* matches its light counterpart; check
   with a contrast calculation rather than by eye before adding a fourth.
-- **Terminal, the BASIC console, the BASIC screen, Tetris and Bean Challenge
+- **Terminal, the BASIC screen, Tetris and Bean Challenge
   are deliberately not themed.** They are screens and games, not chrome —
   emulated CGA/VGA attributes, a phosphor palette, tetromino colours, a tile
   set. So is `lib/icons.tsx`: R5 icons were full-colour artwork, and a page icon
@@ -1135,7 +1135,8 @@ options do.
   `--mode pro`, the `beanweb-edition` plugin in `vite.config.ts` rewrites it to
   `src/pro/main.tsx` (`order: 'pre'`, or Vite has already bundled the tag).
   Nothing outside `src/pro/` imports from it, so the desktop bundle carries
-  no Pro code by construction, and `pr.yml` greps `dist/` for `/api/pro` to
+  no Pro code by construction, and CI (the `ci` task in `mise.toml`) greps
+  `dist/` for `/api/pro` to
   keep it that way. `lib/edition.ts`'s `isPro` is for wording, never for
   choosing what to import.
 - **One page load is one user.** Every store reads its record when its module
@@ -1429,8 +1430,7 @@ preflet had, with more than one box in it.
 - **Nothing is staged, so there is no OK or Revert.** Choosing Dark drops the
   curtain immediately and Reset asks for confirmation itself, which leaves a
   footer with nothing to commit. The close box is the way out.
-- **This is the only place the theme changes.** The Be menu carried a *Dark
-  Mode* item for a while and no longer does — the menu is applications and
+- **This is the only place the theme changes.** The Be menu is applications and
   power, and a setting belongs in the settings panel. The radios are a view over
   `useSettings`, never their own state, so a theme restored from localStorage
   arrives already marked.
@@ -1547,9 +1547,10 @@ Events, not mouse events.
 
 ## The Claude app and its API key
 
-`apps/Claude.tsx` is the only thing here that touches the network. It calls the
-Anthropic API **directly from the browser** with `dangerouslyAllowBrowser: true`,
-because the project has no backend to proxy through.
+`apps/Claude.tsx` is the only thing here that calls a server other than our own.
+It calls the Anthropic API **directly from the browser** with
+`dangerouslyAllowBrowser: true`, because the desktop edition has no backend to
+proxy through.
 
 - The key is **entered by the user** and lives in `store/settings.ts` under
   `beanweb.settings.v1`. Never hard-code one, never commit one, never write one
