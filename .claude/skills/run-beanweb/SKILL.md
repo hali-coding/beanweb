@@ -5,8 +5,10 @@ description: Build, run, screenshot and drive BeanWeb — the BeOS R5 tribute de
 
 # Running BeanWeb
 
-BeanWeb is a static Vite + React app — a BeOS R5 desktop that runs entirely in
-one browser tab. No backend, no database, no services.
+BeanWeb's desktop edition is a static Vite + React app — a BeOS R5 desktop that
+runs entirely in one browser tab. No backend, no database, no services. This
+skill drives that edition; the Pro edition needs its servers, which
+`npm run pro up` starts (see `CLAUDE.md`).
 
 **Drive it with the committed driver**, not by starting a dev server and
 looking at a window:
@@ -20,8 +22,7 @@ PNGs. All paths below are relative to the repo root.
 
 ## Prerequisites
 
-Node 24 and Google Chrome. Chrome is already installed at
-`C:\Program Files\Google\Chrome\Application\chrome.exe`; the driver uses it via
+Node 24 and Google Chrome. The driver finds the installed Chrome through
 Playwright's `channel: 'chrome'`, so **no browser download is needed** and
 `npx playwright install` is not required.
 
@@ -33,7 +34,7 @@ npm install          # includes playwright-core, the driver's only extra dep
 
 ```bash
 npm run typecheck    # tsc -b
-npm test             # vitest, 275 tests
+npm test             # vitest
 npm run build        # tsc -b && vite build -> dist/
 ```
 
@@ -46,24 +47,10 @@ node .claude/skills/run-beanweb/driver.mjs smoke
 ```
 
 Boots the desktop, opens Terminal / BASIC / Tetris, runs a program, drags a
-window, and writes six PNGs to `.claude/skills/run-beanweb/shots/`. Prints a
-PASS/FAIL line per check and exits non-zero if any fail. Takes ~25s.
-
-Verified output:
-
-```
-PASS  desktop icons — 4 icons
-PASS  deskbar clock — 16:29
-PASS  boots a Tracker window — home
-PASS  terminal runs a command — hello beanweb
-PASS  BASIC runs a program — 1 squared 1
-PASS  infinite loop keeps running — running
-PASS  Stop interrupts it — done
-PASS  Tetris renders a 10x20 well — 200 cells
-PASS  window drags — dx=122
-PASS  no console errors
-ALL PASSED
-```
+window, and writes PNGs to `.claude/skills/run-beanweb/shots/`. Prints a
+PASS/FAIL line per check and exits non-zero if any fail. The checks are written
+into `driver.mjs` and can fall behind the app: when one fails, compare the two
+before you report a bug.
 
 ### One screenshot
 
@@ -89,12 +76,6 @@ quit
 EOF
 ```
 
-Verified to print:
-
-```
-"+ basic\n  - guess.bas\n  - hello.bas\n+ config\n+ Desktop\n..."
-```
-
 | Command | Effect |
 |---|---|
 | `open <AppName>` | launch via the Deskbar menu — `Tracker`, `Terminal`, `StyledEdit`, `BASIC`, `Tetris`, `Claude` |
@@ -110,7 +91,7 @@ Verified to print:
 | `errors` | console errors and failed requests seen so far |
 | `quit` | close browser + dev server |
 
-**Always `quit`** — otherwise the Chrome and Vite processes survive the script.
+End with `quit`, or the end of the input: either closes Chrome and stops Vite.
 
 ## Useful selectors
 
@@ -122,9 +103,9 @@ Verified to print:
 | Menu popup and its items | `.b-menu`, `.b-menu-item` |
 | Alert text and buttons | `.b-alert-text`, `.b-alert-buttons .b-button` |
 | Terminal input / output lines | `.term-input`, `.term-line` |
-| BASIC source / console / status | `.basic-source`, `.basic-output`, `.basic-state` |
+| BASIC source / status | `.basic-source`, `.basic-state` |
 | BASIC Run/Stop buttons | `.basic-bar button` |
-| BASIC screen window / its canvas | `.bscreen`, `.bscreen-canvas` |
+| BASIC screen window / its canvas | `.bscreen`, `.bscreen-canvas` — PRINT output is drawn here, not in the DOM, so read it with `ss` after `click .bscreen-status`, which brings it in front of the editor |
 | Tetris cells | `.tetris-field .tetris-cell` |
 
 ## Run — human path
@@ -138,10 +119,9 @@ way to observe or click from the shell, which is why the driver exists.
 
 ## Gotchas
 
-- **There is no `chromium-cli` on this machine, and this is Windows, not a
-  Linux container.** The driver uses `playwright-core` with
-  `channel: 'chrome'` against the installed Chrome. Do not reach for
-  `xvfb-run`, `apt-get`, or `npx playwright install`.
+- **The driver needs no display server or downloaded browser.** It runs
+  `playwright-core` headless with `channel: 'chrome'` against the installed
+  Chrome. Do not reach for `xvfb-run`, `apt-get`, or `npx playwright install`.
 - **Vite silently moves to the next free port.** If 5173 is taken it starts on
   5174 with no error, and a driver hard-coded to 5173 attaches to whatever
   *else* is serving. The driver pins `--port 5199 --strictPort` so a busy port
@@ -175,29 +155,30 @@ way to observe or click from the shell, which is why the driver exists.
   value setter plus an `input` event, or React never sees the change. Mind the
   double escaping: a `\` in the heredoc reaches JS as an escape and vanishes,
   so integer division needs `\\\\` — or use `INT(a / b)` and avoid it.
-- **The screen window only exists once a program draws.** `.bscreen-canvas`
-  returns nothing for a program that merely prints; that is correct, not a
-  failure to render.
+- **The screen window opens with the BASIC editor and closes with it**, for a
+  program that only prints too. If the user closed it, a program that draws, or
+  *Run → Show screen*, brings it back.
 - **Apps retitle themselves on mount**, so don't wait on a window title after
   launching: StyledEdit becomes `Untitled`, BASIC `Untitled.bas`, Tracker the
   folder name. Wait on `.b-window` count instead.
 - **The virtual filesystem persists in `localStorage`.** A fresh browser context
   each run means a clean disk; if you reuse a profile, earlier edits survive.
-  *About BeanWeb → Reset disk* restores the seeded contents.
+  *About BeanWeb → Factory Reset…* restores the seeded contents, and also wipes
+  settings, installed packages and game progress.
 
 ## Troubleshooting
 
 | Symptom | Cause / fix |
 |---|---|
-| `dev server exited (1)` with `Port 5199 is already in use` | A previous driver run leaked a Vite process. Kill it, or the port is genuinely taken. |
+| `dev server exited (1)` with `Port 5199 is already in use` | Another driver run is still going, or one was killed outright (`kill -9`) and left its Vite behind. Stop that one. |
 | `browserType.launch: Chromium distribution 'chrome' is not found` | Chrome isn't installed where Playwright looks. Install Chrome, or edit `driver.mjs` to pass `executablePath` instead of `channel`. |
 | `locator.* Timeout 5000ms exceeded` | Wrong selector (usually). Check the table above; `count <sel>` returning `0` confirms it. |
 | Smoke fails only on `no console errors` | Run `errors` in the REPL to see the URL. A bare favicon 404 is filtered already, so anything reported is real. |
-| Chrome/node processes left running | The script didn't reach `quit` or its `finally`. Kill them by hand. |
+| Chrome/node processes left running | The driver was killed outright (`kill -9`); any other exit stops Vite. Kill them by hand. |
 
 ## The driver
 
-`.claude/skills/run-beanweb/driver.mjs` — ~250 lines, no build step. Screenshots
+`.claude/skills/run-beanweb/driver.mjs` — one file, no build step. Screenshots
 land in `.claude/skills/run-beanweb/shots/` (gitignored). If it grows into
 something the test suite wants to share, move it to `scripts/` or `e2e/` and
 update this file.

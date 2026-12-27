@@ -25,7 +25,7 @@
  *   sleep <ms>
  *   quit
  */
-import { spawn } from 'node:child_process'
+import { spawn, spawnSync } from 'node:child_process'
 import { createInterface } from 'node:readline'
 import { mkdirSync } from 'node:fs'
 import { dirname, join } from 'node:path'
@@ -43,14 +43,38 @@ mkdirSync(SHOTS, { recursive: true })
 
 /* ------------------------------------------------------------ dev server */
 
+const WINDOWS = process.platform === 'win32'
+
+/** Stop Vite itself. `proc` is only the shell around npm around Vite, and
+ *  killing that alone leaves Vite running. */
+function stopServer(proc) {
+  if (WINDOWS) {
+    spawnSync('taskkill', ['/pid', String(proc.pid), '/T', '/F'])
+    return
+  }
+  try {
+    process.kill(-proc.pid)
+  } catch {
+    // Already gone.
+  }
+}
+
+// The server's own process group does not get the terminal's Ctrl+C.
+for (const signal of ['SIGINT', 'SIGTERM']) process.on(signal, () => process.exit(1))
+
 function startServer() {
   return new Promise((resolve, reject) => {
-    // shell:true is required on Windows for npm/npx to resolve.
-    const proc = spawn('npm', ['run', 'dev', '--', '--port', String(PORT), '--strictPort'], {
+    // shell:true is required on Windows for npm/npx to resolve. Elsewhere
+    // `detached` gives the server a process group of its own: see stopServer.
+    const proc = spawn(`npm run dev -- --port ${PORT} --strictPort`, {
       cwd: process.cwd(),
       shell: true,
+      detached: !WINDOWS,
       stdio: ['ignore', 'pipe', 'pipe'],
     })
+    // On the way out, however that happens: a leaked Vite holds the port, and
+    // the next run then fails to start.
+    process.on('exit', () => stopServer(proc))
 
     let out = ''
     const onData = (chunk) => {
@@ -67,7 +91,7 @@ function startServer() {
 /* ---------------------------------------------------------------- browser */
 
 async function launch() {
-  const server = await startServer()
+  await startServer()
   const browser = await chromium.launch({
     channel: 'chrome', // system Chrome; avoids downloading a browser
     headless: true,
@@ -97,7 +121,7 @@ async function launch() {
   // The desktop boots a Tracker window; waiting on it proves React mounted.
   await page.waitForSelector('.b-window', { timeout: 20000 })
 
-  return { server, browser, page, errors }
+  return { browser, page, errors }
 }
 
 async function shot(page, name) {
@@ -118,10 +142,20 @@ async function openApp(page, name) {
   await page.waitForTimeout(400)
 }
 
+/** Pixels on the BASIC screen that differ from its top-right corner, which
+ *  a short line of text leaves as background. */
+function litPixels(page) {
+  return page.locator('.bscreen-canvas').evaluate((canvas) => {
+    const { width, height } = canvas
+    const px = new Uint32Array(canvas.getContext('2d').getImageData(0, 0, width, height).data.buffer)
+    return px.reduce((n, p) => n + (p !== px[width - 1]), 0)
+  })
+}
+
 /* ------------------------------------------------------------------ modes */
 
 async function smoke() {
-  const { server, browser, page, errors } = await launch()
+  const { browser, page, errors } = await launch()
   const results = []
   const check = (label, ok, detail = '') => {
     results.push(`${ok ? 'PASS' : 'FAIL'}  ${label}${detail ? ` — ${detail}` : ''}`)
@@ -129,8 +163,8 @@ async function smoke() {
 
   try {
     // 1. The desktop itself.
-    const icons = await page.locator('.b-desktop-icon').count()
-    check('desktop icons', icons === 4, `${icons} icons`)
+    const icons = (await page.locator('.b-desktop-icon').allTextContents()).join(', ')
+    check('desktop icons', icons === 'beanweb, home, Terminal, Coffee Shop, Trash', icons)
     const clock = await page.locator('.b-deskbar-clock').textContent()
     check('deskbar clock', /\d/.test(clock ?? ''), clock ?? '')
     const booted = await page.locator('.b-window-title').first().textContent()
@@ -146,13 +180,16 @@ async function smoke() {
     check('terminal runs a command', termOut?.includes('hello beanweb'), termOut ?? '')
     await shot(page, '02-terminal')
 
-    // 3. BASIC: run a program and read the console.
+    // 3. BASIC: run a program. Its output is pixels on the screen window's
+    // canvas, with no text in the DOM, so this counts the ones PRINT lit up.
     await openApp(page, 'BASIC')
     await page.fill('.basic-source', 'FOR i = 1 TO 3\n  PRINT i; "squared"; i * i\nNEXT i')
+    const blank = await litPixels(page)
     await page.click('.basic-bar button:has-text("Run")')
     await page.waitForTimeout(600)
-    const basicOut = await page.locator('.basic-output').textContent()
-    check('BASIC runs a program', basicOut?.includes('squared'), (basicOut ?? '').trim().slice(0, 40))
+    const lit = await litPixels(page)
+    const ranTo = await page.locator('.basic-state').textContent()
+    check('BASIC runs a program', ranTo === 'done' && lit > blank, `${ranTo}, ${lit - blank} pixels drawn`)
     await shot(page, '03-basic')
 
     // 4. The design's whole point: an infinite loop must not freeze the tab.
@@ -194,7 +231,6 @@ async function smoke() {
   } finally {
     console.log('\n' + results.join('\n'))
     await browser.close()
-    server.kill()
   }
 
   const failed = results.filter((r) => r.startsWith('FAIL'))
@@ -203,15 +239,14 @@ async function smoke() {
 }
 
 async function single(name) {
-  const { server, browser, page } = await launch()
+  const { browser, page } = await launch()
   await shot(page, name || 'screenshot')
   await browser.close()
-  server.kill()
   process.exit(0)
 }
 
 async function repl() {
-  const { server, browser, page, errors } = await launch()
+  const { browser, page, errors } = await launch()
   console.log(`ready — ${URL}\ntype commands, or "quit"`)
 
   const rl = createInterface({ input: process.stdin })
@@ -269,7 +304,6 @@ async function repl() {
   }
 
   await browser.close()
-  server.kill()
   process.exit(0)
 }
 
