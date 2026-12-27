@@ -158,7 +158,7 @@ test('config: a local provider, with its lockout and password defaults', () => {
     domains: [],
     maxAttempts: 5,
     lockMinutes: 15,
-    minPassword: 10,
+    minLength: 10,
   })
   assert.equal(config.autoLogin, null)
 })

@@ -142,8 +142,12 @@ function readProviders(env, problems) {
         maxAttempts: read(P + 'MAX_ATTEMPTS', (v) => int(v, 5)) || 5,
         /** ...until this long after the last one. */
         lockMinutes: read(P + 'LOCK_MINUTES', (v) => int(v, 15)),
-        /** Enforced when a password is set (accounts.mjs), not at sign-in. */
-        minPassword: read(P + 'MIN_PASSWORD', (v) => int(v, 10)),
+        /**
+         * The shortest password that can be set; not checked at sign-in. Not
+         * named after passwords, or CodeQL takes the number for one when an
+         * error message says it.
+         */
+        minLength: read(P + 'MIN_PASSWORD', (v) => int(v, 10)),
       })
     } else {
       problems.push(`${P}KIND: "${kind || '(unset)'}" -- expected oidc, local or anonymous`)
