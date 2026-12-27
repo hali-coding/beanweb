@@ -20,6 +20,6 @@
     "ws": "^8.23.4"
   },
   "devDependencies": {
-    "oidc-provider": "^9.16.1"
+    "oidc-provider": "^9.16.4"
   }
 }
