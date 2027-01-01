@@ -14,6 +14,9 @@ const B = 'b'.repeat(32)
 const C = 'c'.repeat(32)
 const limits = { memory: 1024 ** 3, nanoCpus: 1e9, pids: 512, disk: 5 * 1024 ** 3, storage: 2 * 1024 ** 3 }
 
+const isAttach = (e) => e.body.Cmd[3] === 'bean-attach'
+const says = { sessions: '' }
+
 /** dockerode, as much of it as is used. */
 function fakeDocker() {
   const boxes = new Map() // name -> { user, running, generation }
@@ -46,7 +49,7 @@ function fakeDocker() {
       async exec(body) {
         const exec = { name, body, sizes: [], stream: new PassThrough(), start: async () => exec.stream, resize: async (s) => void exec.sizes.push(s) }
         execs.push(exec)
-        if (body.Cmd[0] === 'tmux') exec.stream.end()
+        if (!isAttach(exec)) exec.stream.end(body.Cmd.includes('list-sessions') ? says.sessions : '')
         return exec
       },
     }),
@@ -201,11 +204,11 @@ test('after a restart the first window back clears the old ones, once', async ()
   const { docker, containers } = setup()
   await containers.open(A, 'w1', 80, 24)
   await containers.open(A, 'w2', 80, 24)
-  const cmds = () => docker.execs.map((e) => e.body.Cmd[0])
-  assert.deepEqual(cmds(), ['bean-attach', 'bean-attach'], 'nothing to clear in one just started')
+  const cmds = () => docker.execs.map((e) => (isAttach(e) ? 'attach' : 'detach'))
+  assert.deepEqual(cmds(), ['attach', 'attach'], 'nothing to clear in one just started')
   const again = createContainers({ docker, image: () => 'x', limits, maxRunning: 2, keeps: createKeeps({ fallback: 1 }) })
   await Promise.all([again.open(A, 'w3', 80, 24), again.open(A, 'w4', 80, 24)])
-  assert.deepEqual(cmds().slice(2), ['tmux', 'bean-attach', 'bean-attach'])
+  assert.deepEqual(cmds().slice(2), ['detach', 'attach', 'attach'])
 })
 
 test('a full server refuses, and takes nobody\'s container', async () => {
@@ -306,4 +309,21 @@ test('the overview is every running container and this server\'s own limits', as
   ])
   await containers.stop(B)
   assert.deepEqual((await containers.overview()).running.map((c) => c.user), [A])
+})
+
+test('each tab has a shell of its own, listed oldest first and ended alone', async () => {
+  const { docker, containers } = setup()
+  says.sessions = '200 tab-0000000a vim\r\n100 main bash\r\n50 mine htop\r\nno server running\r\n'
+  assert.deepEqual(await containers.shells(A), [], 'and looking starts nothing')
+  await containers.end(A, 'main')
+  assert.deepEqual(docker.calls, [])
+  await containers.open(A, 'w1', 80, 24)
+  await containers.open(A, 'w2', 80, 24, 'a', { shell: 'tab-0000000a' })
+  assert.deepEqual(docker.execs.map((e) => e.body.Cmd.slice(3)), [['bean-attach', 'w1', 'main'], ['bean-attach', 'w2', 'tab-0000000a']])
+  assert.match(docker.execs[0].body.Cmd[2], /new-session -A -s "\$\{2:-main\}"/, 'the script goes along, for a container older than it')
+  assert.deepEqual(await containers.shells(A), [{ name: 'main', command: 'bash' }, { name: 'tab-0000000a', command: 'vim' }])
+  await containers.end(A, 'tab-0000000a')
+  assert.deepEqual(docker.execs.at(-1).body.Cmd.slice(3), ['kill-session', '-t', '=tab-0000000a'])
+  assert.equal((await containers.status(A)).state, 'running')
+  says.sessions = ''
 })

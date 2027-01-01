@@ -79,7 +79,7 @@ describe('BeanContainer', needsDb, () => {
   const attach = (cookie, origin = app.origin) =>
     new Promise((resolve) => {
       const headers = { ...(cookie ? { cookie: `beanweb_pro_session=${cookie}` } : {}), ...(origin ? { origin } : {}) }
-      const ws = new WebSocket(`${app.origin.replace('http', 'ws')}/api/pro/container/attach?id=${randomUUID()}&cols=90&rows=30`, { headers })
+      const ws = new WebSocket(`${app.origin.replace('http', 'ws')}/api/pro/container/attach?id=${randomUUID()}&shell=tab-0123abcd&cols=90&rows=30`, { headers })
       const got = []
       ws.on('message', (d) => got.push(String(d)))
       ws.on('unexpected-response', (_req, res) => resolve(res.statusCode))
@@ -126,7 +126,7 @@ describe('BeanContainer', needsDb, () => {
     await shell.until('echo:ls')
     assert.equal(broker.seen[0][2], ada.key)
     assert.equal(broker.seen[0][3], 'ada')
-    assert.match(broker.seen[0][1], /cols=90&rows=30/)
+    assert.match(broker.seen[0][1], /shell=tab-0123abcd&cols=90&rows=30/)
     shell.ws.send('exit')
     assert.deepEqual(await shell.closed, [4000, 'The shell has ended.'])
   })
@@ -179,6 +179,10 @@ describe('BeanContainer', needsDb, () => {
     assert.equal((await post('resize', { id: 'x', cols: 80, rows: 24, user: bob.key })).status, 200)
     assert.equal((await post('keep', { minutes: null })).status, 200)
     assert.deepEqual(JSON.parse(broker.seen.pop()[3]), { minutes: null })
+    assert.equal((await ada.client.json('/api/pro/container/shells')).status, 200)
+    assert.equal((await bob.client.json('/api/pro/container/shells')).status, 403)
+    assert.equal((await post('end', { shell: 'main' })).status, 200)
+    assert.deepEqual(broker.seen.splice(-2).map((s) => [s[1], s[2], s[3]]), [['/shells', ada.key, ''], ['/end', ada.key, '{"shell":"main"}']])
     assert.equal((await post('stop')).status, 200)
     assert.equal((await post('reset')).status, 200)
     assert.equal((await post('erase')).status, 200)

@@ -1,6 +1,8 @@
 #!/bin/sh
-# Join the user's one shell, making it if there is none. The terminal this
-# window has is noted under its id, for bean-detach.
+# Join one of the user's shells, making it if there is none by that name: $1 is
+# the tab's id, $2 the shell. The terminal this tab has is noted under its id, for
+# bean-detach. The broker sends this file along with every tab rather than run the
+# copy in the image, which in a container made long ago is an old one.
 i=0
 while [ ! -f /var/lib/beancontainer-ready ]; do # bean-init, on a first start
 	i=$((i + 1))
@@ -13,4 +15,4 @@ export HOME USER LOGNAME="$USER"
 cd "$HOME" || cd /
 mkdir -p "$HOME/.cache/beancontainer"
 tty > "$HOME/.cache/beancontainer/$1"
-exec tmux -L beancontainer -f /usr/local/share/beancontainer/tmux.conf new-session -A -s main -c "$HOME"
+exec tmux -L beancontainer -f /usr/local/share/beancontainer/tmux.conf new-session -A -s "${2:-main}" -c "$HOME"

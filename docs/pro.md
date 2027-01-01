@@ -294,7 +294,12 @@ Some limits to know about:
 A window with a Linux shell in it, for people who would otherwise ask for a
 virtual machine. Each person has one container running Ubuntu 26.04, with
 `sudo`, `ssh`, `git`, `vim`, Python and the usual network tools, reached from whichever browser they sign in from. Closing the window or
-logging out leaves it running, and opening it again returns to the same shell.
+logging out leaves it running, and opening it again returns to the same shells.
+
+**Tabs.** The **+** beside the tabs, or *Container → New Tab*, opens another shell in the
+same container, with the same files and programs. Shift and the left and right arrows
+move between them. Closing a tab ends its shell, and asks first if something is running
+in it; `exit` closes it too. Closing the *window* ends nothing. A window holds twelve tabs.
 
 **Turning it on.** Set `BEANCONTAINER=on` and a `CONTAINER_SECRET` in `.env`,
 start the server with the `shells` profile
@@ -334,7 +339,7 @@ backup**, so work that matters belongs in a repository or on another machine.
   account on the machine.
 
 **Seeing to them.** *Organization → Containers* lists every container that is running:
-whose it is, whether a window is open on it, and how long it keeps running. An
+whose it is, how many tabs are open on it, and how long it keeps running. An
 Administrator can choose *Stop…* there, which ends what runs in it and keeps the files.
 *Limits…* sets how many may run at once and the memory for each. The two together
 have to fit in `SHELLSD_MEMORY`, which only the server's `.env` can change. Lowering

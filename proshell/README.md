@@ -58,6 +58,12 @@ that opens, so this service keeps no copy and needs no database. A lower number 
 nobody. Memory is changed on a container's next start, never under a running one.
 `SHELLSD_MEMORY` stays in `.env`: it is the ceiling those two are checked against.
 
+Each tab is a tmux session of its own in the one container: `main`, or `tab-` and eight hex
+digits, which the browser picks. The list of them is asked of tmux, so any browser finds the
+same tabs, and nothing is kept here. `image/bean-attach` opens one. The broker sends that
+file along with every tab instead of running the image's copy, so a change to it reaches
+containers made before it. A user has 16 tabs open at most, all windows together.
+
 What each user chose is in the `proshell-state` volume (`keeps.mjs`). Losing it puts
 everyone back on `CONTAINER_IDLE_MINUTES`.
 

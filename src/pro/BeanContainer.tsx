@@ -8,16 +8,17 @@ import { MenuBar } from '@/widgets/Menu'
 import { setContainer } from '@/lib/container'
 import { BEANCONTAINER, listInApps } from './appListing'
 import { ContainerPreferences } from './ContainerPreferences'
-import { attachUrl, CLOSE, containerApi, windowId } from './container'
+import { attachUrl, CLOSE, containerApi, FIRST, newShell, windowId } from './container'
 import './beancontainer.css'
 
 /**
- * A Linux shell of one's own, running on the server (`proshell/README.md`).
+ * A Linux machine of one's own, running on the server (`proshell/README.md`),
+ * with a shell in each tab.
  *
- * The window is a view of it and nothing more: closing it leaves the shell
+ * The window is a view of them and nothing more: closing it leaves the shells
  * running for as long as its Preferences say, and the next one, in any browser,
- * joins the same shell. So there is no close guard, though there may well be
- * work in there.
+ * finds the same tabs. So there is no close guard, though there may well be
+ * work in there. Closing a *tab* does end its shell, and asks if it is busy.
  *
  * xterm.js owns the screen and React never draws a character of it. What React
  * has is the one notice over it, for when there is no shell to show.
@@ -32,6 +33,8 @@ const RETRY_MS = [500, 1000, 2000, 5000, 10_000]
  * is what understands them.
  */
 const WHEEL = { up: '\x1b[9001~', down: '\x1b[9002~', home: '\x1b[9003~' }
+
+const STEPS: Record<string, number | undefined> = { ArrowLeft: -1, ArrowRight: 1 }
 
 const PREFERENCES = 'beancontainer-preferences'
 
@@ -77,13 +80,37 @@ function keyFor(e: KeyboardEvent): 'desktop' | 'copy' | 'paste' | null {
   return null
 }
 
-export function BeanContainer({ windowId: win }: AppProps) {
-  const [notice, setNotice] = useState<Notice>({ text: 'Starting your container…' })
+/** What the menus and the window need of a tab. */
+interface Handle {
+  term: Terminal | null
+}
+
+interface ShellViewProps {
+  name: string
+  /** What is said until the shell answers. */
+  first: string
+  shown: boolean
+  /** The keyboard is this window's. */
+  active: boolean
+  handle: (name: string, handle: Handle | null) => void
+  /** The shell ended by itself. True if that closed the tab, and false to say so in it. */
+  onEnded: (name: string) => boolean
+  /** Shift and an arrow, as in Konsole. False if there is nowhere to go. */
+  onStep: (by: number) => boolean
+}
+
+/** One tab: a terminal and its connection, kept while another tab is in front. */
+function ShellView({ name, first, shown, active, handle, onEnded, onStep }: ShellViewProps) {
+  const [notice, setNotice] = useState<Notice>({ text: first })
   const screen = useRef<HTMLDivElement>(null)
   const term = useRef<Terminal | null>(null)
-  /** `cut` lets go of the shell without a word, for when its end is our doing. */
-  const line = useRef({ open: () => {}, cut: () => {} })
-  const active = useDesktop((s) => s.activeId === win)
+  const reopen = useRef(() => {})
+  const front = shown && active
+  /** For the terminal's handlers, which are made once. */
+  const now = useRef({ front, onEnded, onStep })
+  useEffect(() => {
+    now.current = { front, onEnded, onStep }
+  })
 
   useEffect(() => {
     let over = false
@@ -103,6 +130,7 @@ export function BeanContainer({ windowId: win }: AppProps) {
         t.open(screen.current)
         fit.fit()
         term.current = t
+        handle(name, { term: t })
 
         let socket: WebSocket | null = null
         let id = ''
@@ -113,9 +141,9 @@ export function BeanContainer({ windowId: win }: AppProps) {
           clearTimeout(timer)
           if (over || (socket && socket.readyState <= WebSocket.OPEN)) return
           id = windowId()
-          const ws = new WebSocket(attachUrl(id, t.cols, t.rows))
+          const ws = new WebSocket(attachUrl(id, name, t.cols, t.rows))
           socket = ws
-          let shown = false
+          let answered = false
           ws.addEventListener('open', () => {
             if (socket !== ws) return
             t.reset()
@@ -123,16 +151,17 @@ export function BeanContainer({ windowId: win }: AppProps) {
           })
           // Open only means the server was reached; the first bytes are the shell.
           ws.addEventListener('message', () => {
-            if (shown || socket !== ws) return
-            shown = true
+            if (answered || socket !== ws) return
+            answered = true
             tries = 0
             setNotice(null)
           })
           ws.addEventListener('close', ({ code, reason }) => {
             if (over || socket !== ws) return
             socket = null
-            if (code === CLOSE.ended) setNotice({ text: 'The shell has ended.', button: 'New Shell' })
-            else if (code === CLOSE.notAllowed) setNotice({ text: reason })
+            if (code === CLOSE.ended) {
+              if (!now.current.onEnded(name)) setNotice({ text: 'The shell has ended.', button: 'New Shell' })
+            } else if (code === CLOSE.notAllowed) setNotice({ text: reason })
             else if (code === CLOSE.refused) setNotice({ text: reason, button: 'Try Again' })
             else {
               const waiting = code === CLOSE.retry
@@ -147,9 +176,14 @@ export function BeanContainer({ windowId: win }: AppProps) {
           socket = null // so that its close event is nobody's
           ws?.close()
         }
-        line.current = { open, cut }
+        reopen.current = open
 
         t.attachCustomKeyEventHandler((e) => {
+          const step = e.shiftKey && !e.ctrlKey && !e.altKey && !e.metaKey ? STEPS[e.key] : undefined
+          if (step && e.type === 'keydown' && now.current.onStep(step)) {
+            e.preventDefault()
+            return false
+          }
           const key = keyFor(e)
           if (key === 'copy') {
             e.preventDefault() // the browser's own is its developer tools
@@ -190,13 +224,14 @@ export function BeanContainer({ windowId: win }: AppProps) {
         })
 
         open()
-        if (useDesktop.getState().activeId === win) t.focus()
+        if (now.current.front) t.focus()
         tidy = () => {
           cut()
           clearTimeout(settle)
           sizes.disconnect()
           t.dispose()
           term.current = null
+          handle(name, null)
         }
       },
       () => setNotice({ text: 'The terminal could not be loaded. Close this window and open it again.' }),
@@ -205,26 +240,159 @@ export function BeanContainer({ windowId: win }: AppProps) {
       over = true
       tidy()
     }
-  }, [win])
+  }, [name, handle])
 
   useEffect(() => {
-    if (active && !notice) term.current?.focus()
-  }, [active, notice])
+    if (front && !notice) term.current?.focus()
+  }, [front, notice])
+
+  return (
+    <div className="bc-shell" data-shown={shown} role="tabpanel" aria-hidden={!shown}>
+      <div className="bc-screen" ref={screen} />
+      {notice && shown && (
+        <NoticeBox
+          notice={notice}
+          onPress={() => {
+            setNotice({ text: 'Connecting to your container…' })
+            reopen.current()
+          }}
+        />
+      )}
+    </div>
+  )
+}
+
+const NoticeBox = ({ notice, onPress }: { notice: NonNullable<Notice>; onPress: () => void }) => (
+  <div className="bc-notice bevel-raised" role="status">
+    <span>{notice.text}</span>
+    {notice.button && <Button onClick={onPress}>{notice.button}</Button>}
+  </div>
+)
+
+interface Tab {
+  name: string
+  /** What it is called here. It keeps it as others come and go. */
+  number: number
+  /** Which look at the server it is from: after a restart the same name is another shell. */
+  round: number
+}
+
+/** jsdom has no such thing. */
+const intoView = (el: HTMLElement | null) => el?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' })
+
+const STARTING = 'Starting your container…'
+/** The server's own limit is for all of a user's windows together. */
+const MAX_TABS = 12
+
+export function BeanContainer({ windowId: win }: AppProps) {
+  /** None while the container is being asked, started or stopped. */
+  const [tabs, setTabs] = useState<Tab[]>([])
+  const [current, setCurrent] = useState('')
+  const [notice, setNotice] = useState<Notice>({ text: STARTING })
+  const handles = useRef(new Map<string, Handle>())
+  /** The tabs as they stand, for what happens outside a render: several shells end at once when a container stops. */
+  const live = useRef<Tab[]>([])
+  const active = useDesktop((s) => s.activeId === win)
+
+  const show = useCallback((next: Tab[]) => {
+    live.current = next
+    setTabs(next)
+  }, [])
+
+  const handle = useCallback((name: string, h: Handle | null) => {
+    if (h) handles.current.set(name, h)
+    else handles.current.delete(name)
+  }, [])
+
+  const looking = useRef(0)
+  /** Show the shells there are, or open the first. */
+  const load = useCallback(async () => {
+    const mine = ++looking.current
+    setNotice({ text: STARTING })
+    const found = (await containerApi.shells()) ?? []
+    if (mine !== looking.current) return
+    const names = found.length ? found.map((s) => s.name) : [FIRST]
+    show(names.map((name, i) => ({ name, number: i + 1, round: mine })))
+    setCurrent(names[0])
+    setNotice(null)
+  }, [show])
+  useEffect(() => {
+    void load()
+    return () => void looking.current++
+  }, [load])
+
+  const add = useCallback(() => {
+    if (!live.current.length || live.current.length >= MAX_TABS) return
+    const used = new Set(live.current.map((t) => t.number))
+    let number = 1
+    while (used.has(number)) number++
+    const tab = { name: newShell(), number, round: looking.current }
+    show([...live.current, tab])
+    setCurrent(tab.name)
+  }, [show])
+
+  /** Take a tab away, unless it is the last one. */
+  const drop = useCallback(
+    (name: string) => {
+      const at = live.current.findIndex((t) => t.name === name)
+      if (at < 0 || live.current.length === 1) return false
+      const rest = live.current.filter((t) => t.name !== name)
+      show(rest)
+      setCurrent((c) => (c === name ? rest[Math.min(at, rest.length - 1)].name : c))
+      return true
+    },
+    [show],
+  )
+
+  const closeTab = useCallback(
+    async (tab: Tab) => {
+      const { showAlert } = useDesktop.getState()
+      const shells = await containerApi.shells()
+      const command = shells?.find((s) => s.name === tab.name)?.command
+      // Not known is asked about as well: it may be somebody's work.
+      if (command !== 'bash' && (!shells || command !== undefined)) {
+        const text = `${command || 'Something'} may still be running in Shell ${tab.number}. Closing the tab ends it.`
+        if ((await showAlert('warn', 'Close Tab', text, ['Cancel', 'Close Tab'], 0)) !== 1) return
+      }
+      try {
+        await containerApi.end(tab.name)
+        drop(tab.name)
+      } catch (e) {
+        void showAlert('stop', 'BeanContainer', (e as Error).message)
+      }
+    },
+    [drop],
+  )
+
+  const step = useCallback(
+    (by: number) => {
+      const { length } = live.current
+      if (length < 2) return false
+      setCurrent((c) => live.current[(live.current.findIndex((t) => t.name === c) + by + length) % length].name)
+      return true
+    },
+    [],
+  )
 
   const ask = useCallback(async (what: keyof typeof ENDINGS) => {
     const { title, text, button, doing, call, done } = ENDINGS[what]
     const answer = await useDesktop.getState().showAlert(what === 'reset' ? 'stop' : 'warn', title, text, ['Cancel', button], 0)
     if (answer !== 1) return
+    // With their tabs gone, how the shells end is nobody's to hear.
+    looking.current++
+    show([])
     setNotice({ text: doing })
-    line.current.cut()
     try {
       await containerApi[call]()
       if (done) setNotice(done)
-      else line.current.open()
+      else void load()
     } catch (e) {
       setNotice({ text: (e as Error).message, button: 'Try Again' })
     }
-  }, [])
+  }, [load, show])
+
+  const term = () => handles.current.get(current)?.term
+  const tab = tabs.find((t) => t.name === current)
 
   return (
     <>
@@ -233,6 +401,11 @@ export function BeanContainer({ windowId: win }: AppProps) {
           {
             title: 'Container',
             items: [
+              { label: 'New Tab', disabled: !tabs.length || tabs.length >= MAX_TABS, onSelect: add },
+              { label: 'Close Tab', disabled: !tab || tabs.length < 2, onSelect: () => tab && void closeTab(tab) },
+              { label: 'Next Tab', shortcut: 'Shift+→', disabled: tabs.length < 2, onSelect: () => void step(1) },
+              { label: 'Previous Tab', shortcut: 'Shift+←', disabled: tabs.length < 2, onSelect: () => void step(-1) },
+              { separator: true },
               { label: 'Stop…', onSelect: () => void ask('stop') },
               { label: 'Restart…', onSelect: () => void ask('restart') },
               { label: 'Reset…', onSelect: () => void ask('reset') },
@@ -245,30 +418,46 @@ export function BeanContainer({ windowId: win }: AppProps) {
           {
             title: 'Edit',
             items: [
-              { label: 'Copy', shortcut: 'Ctrl+Shift+C', onSelect: () => term.current && void copy(term.current) },
-              { label: 'Paste', shortcut: 'Ctrl+Shift+V', onSelect: () => term.current && void paste(term.current) },
-              { label: 'Select All', onSelect: () => term.current?.selectAll() },
+              { label: 'Copy', shortcut: 'Ctrl+Shift+C', onSelect: () => void copy(term()) },
+              { label: 'Paste', shortcut: 'Ctrl+Shift+V', onSelect: () => void paste(term()) },
+              { label: 'Select All', onSelect: () => term()?.selectAll() },
             ],
           },
         ]}
       />
+      <div className="bc-tabs">
+        <div className="bc-tablist" role="tablist" aria-label="Shells">
+          {tabs.map((t) => (
+            <span key={t.name} className="bc-tab" data-selected={t.name === current} ref={t.name === current ? intoView : undefined}>
+              <button type="button" role="tab" aria-selected={t.name === current} onClick={() => setCurrent(t.name)}>
+                Shell {t.number}
+              </button>
+              {tabs.length > 1 && (
+                <button type="button" className="bc-tab-close" aria-label={`Close Shell ${t.number}`} onClick={() => void closeTab(t)}>
+                  ×
+                </button>
+              )}
+            </span>
+          ))}
+        </div>
+        <button type="button" className="bc-tab-new" aria-label="New Tab" title="New Tab" disabled={!tabs.length || tabs.length >= MAX_TABS} onClick={add}>
+          +
+        </button>
+      </div>
       <div className="bc">
-        <div className="bc-screen" ref={screen} />
-        {notice && (
-          <div className="bc-notice bevel-raised" role="status">
-            <span>{notice.text}</span>
-            {notice.button && (
-              <Button
-                onClick={() => {
-                  setNotice({ text: 'Connecting to your container…' })
-                  line.current.open()
-                }}
-              >
-                {notice.button}
-              </Button>
-            )}
-          </div>
-        )}
+        {tabs.map((t) => (
+          <ShellView
+            key={`${t.round} ${t.name}`}
+            name={t.name}
+            first={STARTING}
+            shown={t.name === current}
+            active={active}
+            handle={handle}
+            onEnded={drop}
+            onStep={step}
+          />
+        ))}
+        {notice && <NoticeBox notice={notice} onPress={() => void load()} />}
       </div>
     </>
   )
@@ -277,8 +466,8 @@ export function BeanContainer({ windowId: win }: AppProps) {
 const cannot = (what: string, key: string) =>
   void useDesktop.getState().showAlert('info', 'BeanContainer', `This browser does not let a menu ${what}. Use ${key} instead.`)
 
-async function copy(t: Terminal) {
-  const text = t.getSelection()
+async function copy(t: Terminal | null | undefined) {
+  const text = t?.getSelection()
   if (!text) return
   try {
     await navigator.clipboard.writeText(text)
@@ -287,7 +476,8 @@ async function copy(t: Terminal) {
   }
 }
 
-async function paste(t: Terminal) {
+async function paste(t: Terminal | null | undefined) {
+  if (!t) return
   try {
     t.paste(await navigator.clipboard.readText())
     t.focus()

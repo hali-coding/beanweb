@@ -25,10 +25,12 @@ before(async () => {
     stop: async (u) => calls.push(['stop', u]),
     reset: async (u) => calls.push(['reset', u]),
     erase: async (u) => calls.push(['erase', u]),
+    shells: async () => [],
+    end: async (...a) => calls.push(['end', ...a]),
     overview: async () => ({ running: [] }),
-    async open(u, id, cols, rows, name, { limits }) {
+    async open(u, id, cols, rows, name, { limits, shell: which }) {
       if (refuse) throw refuse
-      shell = { typed: '', left: 0, name, limits }
+      shell = { typed: '', left: 0, name, limits, which }
       shell.stream = new Duplex({ read() {}, write(chunk, _e, done) { shell.typed += chunk; done() } })
       return { stream: shell.stream, leave: () => shell.left++ }
     },
@@ -39,9 +41,9 @@ before(async () => {
 })
 after(() => (server.closeAllConnections(), server.close()))
 
-const attach = (headers = { 'x-beanweb-identity': sign() }, id = randomUUID()) =>
+const attach = (headers = { 'x-beanweb-identity': sign() }, id = randomUUID(), query = '') =>
   new Promise((resolve) => {
-    const ws = new WebSocket(`ws://${base}/attach?id=${id}`, { headers })
+    const ws = new WebSocket(`ws://${base}/attach?id=${id}${query}`, { headers })
     const out = { ws, text: '', closed: new Promise((r) => ws.on('close', (c, why) => r([c, String(why)]))) }
     ws.on('message', (d) => (out.text += d))
     ws.on('error', () => undefined)
@@ -141,4 +143,22 @@ test('everyone\'s containers are for an administrator, who is nobody\'s user', a
   for (const path of ['/stop', '/reset', '/erase']) assert.equal(await ask(path, admin, 'POST'), 401)
   assert.equal(await attach({ 'x-beanweb-identity': sign(admin) }), 403)
   assert.deepEqual(calls, [])
+})
+
+test('a tab names its shell, and nothing that is not one reaches the container', async () => {
+  const headers = { 'x-beanweb-identity': sign() }
+  for (const [query, which] of [['', 'main'], ['&shell=tab-0123abcd', 'tab-0123abcd']]) {
+    const tab = await attach(headers, undefined, query)
+    await soon()
+    assert.equal(shell.which, which)
+    tab.ws.terminate()
+  }
+  calls.length = 0
+  const end = (name) => fetch(`http://${base}/end`, { method: 'POST', headers, body: JSON.stringify({ shell: name }) }).then((r) => r.status)
+  for (const bad of ['-a', 'main;id', 'tab-1', '$(id)', ['main'], undefined]) {
+    assert.equal(await end(bad), 400, String(bad))
+    if (typeof bad === 'string') assert.equal(await attach(headers, undefined, `&shell=${encodeURIComponent(bad)}`), 403)
+  }
+  assert.equal(await end('main'), 200)
+  assert.deepEqual(calls, [['end', user, 'main']])
 })

@@ -13,6 +13,8 @@
  * reasonable: root in here is root on a kernel of its own, not on the host's.
  */
 
+import { readFileSync } from 'node:fs'
+
 export const LABEL_USER = 'beanweb.pro.container.user'
 export const RUNTIME = 'runsc'
 /** By number: the account's name is the user's, and `image/bean-init` makes it. */
@@ -89,9 +91,13 @@ export function checkBody({ image, limits }) {
   return { ...body, name: 'beancontainer-check', Cmd: ['touch', `${STORAGE}/check`] }
 }
 
-export function execBody(id) {
+/** One shell of a user's: the first, or one of the tabs opened after it. A tmux session's name. */
+export const SHELL = /^(main|tab-[0-9a-f]{8})$/
+const ATTACH = readFileSync(new URL('./image/bean-attach', import.meta.url), 'utf8')
+
+export function execBody(id, shell = 'main') {
   return {
-    Cmd: ['bean-attach', id],
+    Cmd: ['sh', '-c', ATTACH, 'bean-attach', id, shell],
     User: SHELL_USER,
     WorkingDir: '/',
     Env: ['TERM=xterm-256color', 'COLORTERM=truecolor'],

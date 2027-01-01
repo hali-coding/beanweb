@@ -88,7 +88,7 @@ export function createContainers({ config, context, recheckMs = RECHECK_MS }) {
       name: ctx.user.username,
       limits: { memory: limits.memory ? limits.memory * MB : undefined, running: limits.running ?? undefined },
     }
-    for (const name of ['id', 'cols', 'rows']) target.searchParams.set(name, query.get(name) ?? '')
+    for (const name of ['id', 'shell', 'cols', 'rows']) target.searchParams.set(name, query.get(name) ?? '')
 
     sockets.handleUpgrade(req, socket, head, (browser) => {
       browser.pause() // until there is somewhere for it to go
@@ -154,6 +154,8 @@ export function createContainers({ config, context, recheckMs = RECHECK_MS }) {
   return {
     status: (user) => call(containerKey(user), 'GET', '/status'),
     resize: (user, size) => call(containerKey(user), 'POST', '/resize', size),
+    shells: (user) => call(containerKey(user), 'GET', '/shells'),
+    end: (user, shell) => call(containerKey(user), 'POST', '/end', { shell }),
     keep: (user, minutes) => call(containerKey(user), 'POST', '/keep', { minutes }),
     stop: (user) => call(containerKey(user), 'POST', '/stop'),
     reset: (user) => call(containerKey(user), 'POST', '/reset'),

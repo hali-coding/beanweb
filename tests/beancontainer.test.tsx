@@ -62,6 +62,7 @@ class FakeSocket extends EventTarget {
 
 let answer: (path: string) => Response
 let kept: number | null | undefined
+let shells: { name: string; command: string }[] | null
 const asked: [string, unknown][] = []
 const latest = () => FakeSocket.all.at(-1)!
 
@@ -70,9 +71,11 @@ beforeEach(() => {
   FakeSocket.all = []
   asked.length = 0
   kept = 120
+  shells = []
   answer = () => Response.json({ ok: true })
   vi.stubGlobal('WebSocket', FakeSocket)
   vi.stubGlobal('fetch', async (path: string, init?: RequestInit) => {
+    if (path.endsWith('/shells')) return Response.json({ shells })
     if (!init?.method) return Response.json({ state: 'running', keep: kept })
     asked.push([path, JSON.parse((init.body as string) ?? 'null')])
     return answer(path)
@@ -120,7 +123,7 @@ describe('who has it', () => {
 describe('the window', () => {
   it('names itself to the server and clears the notice at the first byte', async () => {
     await openWindow()
-    expect(latest().url).toMatch(/^ws:.*\/api\/pro\/container\/attach\?id=[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}&cols=80&rows=24$/)
+    expect(latest().url).toMatch(/^ws:.*\/api\/pro\/container\/attach\?id=[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}&shell=main&cols=80&rows=24$/)
     expect(screen.getByRole('status').textContent).toContain('Starting your container…')
     act(() => latest().shell())
     expect(screen.queryByRole('status')).toBeNull()
@@ -178,7 +181,7 @@ describe('the window', () => {
     expect(asked.map((a) => a[0])).toEqual(['/api/pro/container/stop'])
     expect(FakeSocket.all).toHaveLength(1)
     fireEvent.click(screen.getByText('Start'))
-    expect(FakeSocket.all).toHaveLength(2)
+    await waitFor(() => expect(FakeSocket.all).toHaveLength(2))
   })
 
   it('has its settings in a window of their own, which Confirm saves and closes', async () => {
@@ -266,6 +269,87 @@ describe('the window', () => {
   })
 })
 
+describe('tabs', () => {
+  const tabs = () => screen.getAllByRole('tab').map((t) => t.textContent + (t.getAttribute('aria-selected') === 'true' ? '*' : ''))
+  const shellOf = (s: FakeSocket) => new URL(s.url).searchParams.get('shell')!
+  const addTab = () => fireEvent.click(screen.getByRole('button', { name: 'New Tab' }))
+
+  it('opens another shell beside the first, which stays connected', async () => {
+    await openWindow()
+    act(() => latest().shell())
+    expect(screen.queryByRole('button', { name: /^Close Shell/ })).toBeNull()
+    addTab()
+    await waitFor(() => expect(FakeSocket.all).toHaveLength(2))
+    expect(tabs()).toEqual(['Shell 1', 'Shell 2*'])
+    expect(FakeSocket.all.map(shellOf)).toEqual(['main', expect.stringMatching(/^tab-[0-9a-f]{8}$/)])
+    expect(FakeSocket.all[0].readyState).toBe(1)
+    act(() => latest().shell())
+    const press = (key: string) => term.made.at(-1)!.keys!(new KeyboardEvent('keydown', { key, shiftKey: true }))
+    act(() => expect(press('ArrowRight')).toBe(false))
+    expect(tabs()).toEqual(['Shell 1*', 'Shell 2'])
+    act(() => expect(press('ArrowLeft')).toBe(false))
+    expect(tabs()).toEqual(['Shell 1', 'Shell 2*'])
+  })
+
+  it('finds the shells left running, in any browser', async () => {
+    shells = [{ name: 'tab-0000000a', command: 'vim' }, { name: 'main', command: 'bash' }]
+    installBeanContainer(true)
+    render(<Desktop />)
+    act(() => void launchApp('beancontainer'))
+    await waitFor(() => expect(FakeSocket.all.map(shellOf)).toEqual(['tab-0000000a', 'main']))
+    expect(tabs()).toEqual(['Shell 1*', 'Shell 2'])
+  })
+
+  it('goes with its shell, except the last', async () => {
+    await openWindow()
+    act(() => latest().shell())
+    addTab()
+    await waitFor(() => expect(FakeSocket.all).toHaveLength(2))
+    act(() => latest().shell())
+    act(() => latest().end(4000))
+    expect(tabs()).toEqual(['Shell 1*'])
+    expect(screen.queryByRole('status')).toBeNull()
+    // Shift and an arrow are the shell's own again.
+    expect(term.made[0].keys!(new KeyboardEvent('keydown', { key: 'ArrowLeft', shiftKey: true }))).toBe(true)
+    addTab()
+    await waitFor(() => expect(FakeSocket.all).toHaveLength(3))
+    expect(tabs()).toEqual(['Shell 1', 'Shell 2*'])
+    // The container stopped: every shell ends at once.
+    act(() => FakeSocket.all.forEach((s) => s.readyState !== 3 && s.end(4000)))
+    expect(tabs()).toHaveLength(1)
+    expect(screen.getByRole('status').textContent).toContain('The shell has ended.')
+  })
+
+  it('asks before closing one that is busy, and not one at its prompt', async () => {
+    await openWindow()
+    addTab()
+    await waitFor(() => expect(FakeSocket.all).toHaveLength(2))
+    const name = shellOf(latest())
+    shells = [{ name: 'main', command: 'bash' }, { name, command: 'vim' }]
+    fireEvent.click(screen.getByRole('button', { name: 'Close Shell 2' }))
+    await screen.findByText(/vim may still be running in Shell 2/)
+    fireEvent.click(screen.getByText('Cancel'))
+    expect(asked).toEqual([])
+    shells = [{ name: 'main', command: 'bash' }, { name, command: 'bash' }]
+    await act(async () => {})
+    fireEvent.click(screen.getByRole('button', { name: 'Close Shell 2' }))
+    await waitFor(() => expect(tabs()).toEqual(['Shell 1*']))
+    expect(asked).toEqual([['/api/pro/container/end', { shell: name }]])
+    expect(latest().readyState).toBe(3)
+  })
+
+  it('starts over with one tab after a restart', async () => {
+    await openWindow()
+    addTab()
+    await waitFor(() => expect(FakeSocket.all).toHaveLength(2))
+    menu('Container', 'Restart…')
+    fireEvent.click(await screen.findByText('Restart', { selector: '.b-alert button, .b-alert button *' }))
+    await waitFor(() => expect(FakeSocket.all).toHaveLength(3))
+    expect(tabs()).toEqual(['Shell 1*'])
+    expect(FakeSocket.all.map((s) => s.readyState)).toEqual([3, 3, 0])
+  })
+})
+
 describe('factory reset', () => {
   it('takes the container along, and says so when it could not', async () => {
     installBeanContainer(true)
@@ -287,7 +371,7 @@ describe('factory reset', () => {
 })
 
 it('uses wss behind https', () => {
-  expect(attachUrl('x', 1, 2, { href: 'https://pro.example/', protocol: 'https:' } as Location)).toBe('wss://pro.example/api/pro/container/attach?id=x&cols=1&rows=2')
+  expect(attachUrl('x', 'main', 1, 2, { href: 'https://pro.example/', protocol: 'https:' } as Location)).toBe('wss://pro.example/api/pro/container/attach?id=x&shell=main&cols=1&rows=2')
   expect(windowId()).not.toBe(windowId())
 })
 
