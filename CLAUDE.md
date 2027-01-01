@@ -43,13 +43,13 @@ npm run build:pro  # the Pro edition       -> dist-pro/
 npm run preview    # serve the production build
 npm run build:pkgs # pack pkgs/* into installable .pkg files
 npm run typecheck  # types only
-npm test           # vitest run  (1027 tests)
+npm test           # vitest run  (1055 tests)
 npm run test:watch # vitest, watch mode
 ```
 
 CI runs typecheck -> test -> build (both editions) on every PR, and the Pro
 server's, the deployer's, the CRM service's and the BeanContainer broker's suites against a Postgres
-service container (`.github/workflows/pr.yml`); `proapps.yml` pushes the Pro
+service container, and the Pro server's drives against RustFS (`.github/workflows/pr.yml`); `proapps.yml` pushes the Pro
 app images on main,
 and `.github/workflows/packages.yml` builds `pkgs/` into an installable
 **packages** artifact when the packages or the format change. On main it also
@@ -144,6 +144,8 @@ src/
               the editions differ by), policy.ts (what the user may do),
               session.ts (Log Out's seam), edition.ts (the build flag),
               sharedDrive.ts (the organisation's drive: Pro's seam),
+              drives.ts (what is mounted in the root: Pro's seam),
+              ownDrives.ts (a user's own S3 drives: Pro's seam),
               container.ts (BeanContainer, for the factory reset: Pro's seam),
               documents.ts (saving a file someone else may have changed),
               disk.ts (factory reset: the confirmation and the wipe),
@@ -1282,6 +1284,26 @@ options do.
   - Every change takes the one `shared_drive` row `FOR UPDATE`, so revision
     order is commit order and a `since` can never skip a change.
   - An anonymous provider never gets it, whatever the policy says.
+- **S3 drives are mounts in the root**, through `lib/drives.ts`, the seam the shared
+  drive goes through as well. `pro/drives.ts` keeps the list and mounts them,
+  `pro/s3Drive.ts` is one; `pro/DriveForm.tsx` is the settings, for a person's own
+  (`installDrives.tsx`, Preferences) and an organisation's (`OrgDrives.tsx`).
+  - **A key goes in and never comes out.** No route, log line or error may hold one,
+    and no store or record in the browser. It is sealed in `vault.mjs` with the drive,
+    its owner and its endpoint authenticated, so an endpoint cannot be changed
+    without entering the keys again.
+  - **A user types the address the server connects to.** Every request goes through
+    `outbound.mjs`, which checks the address *connected to*, not the name. Never
+    make an S3 client without it.
+  - **A bucket is not held whole.** `openFolder` fetches a folder and `load` a file's
+    text; `read` is undefined until then. Whatever opens a file calls
+    `fetchDocument` first, or the editor shows it as empty and saves that.
+  - **Text and version travel together**, so a new listing leaves the version of a file
+    whose text is here alone. Otherwise a save overwrites somebody else's without asking.
+  - **Compare the ETag and send `If-Match`, both.** MinIO ignores the header on a
+    delete. CI tests against RustFS only; run `drives.test.mjs` against MinIO by
+    hand when `s3.mjs` changes.
+  - It must not poll: buckets are charged for by the request.
 - **The Pro login screen is a replica window**, like the parked Shut Down
   one, and imports no store. It asks for a **name first**, and the server
   (`POST /auth/discover`, `chooseProvider` in `proserver/auth/index.mjs`) says

@@ -103,7 +103,8 @@ To sign in through Okta, Entra ID, Google or Keycloak instead, see the
 
 ## Backup
 
-Everything lives in `/data`. To take a portable copy of the database:
+Everything lives in `/data`, the key that encrypts S3 drives' keys
+(`/data/drives-key`) too. Set `DRIVES_KEY` to keep that one elsewhere. To take a portable copy of the database:
 
 ```bash
 docker exec beanweb-pro pg_dump -h 127.0.0.1 -U beanweb beanweb > beanweb-pro.sql
