@@ -34,6 +34,27 @@ const already = (err) => {
 
 const TMUX = ['tmux', '-L', 'beancontainer']
 
+/**
+ * A line for each shell: when it was made, its name, `idle` or `busy`, and the
+ * program in front. Read from /proc, because tmux cannot tell under gVisor and
+ * says `env` whatever runs. Field 8 of `stat` is the process group in front, and
+ * the program's name before it may have spaces in it.
+ */
+export const LIST = `${TMUX.join(' ')} list-sessions -F '#{session_created} #{session_name} #{pane_pid}' | while read -r at name pid; do
+  stat="$(cat "/proc/$pid/stat" 2>/dev/null)"
+  set -- \${stat##*) }
+  front="\${6:-none}"
+  program="$(cat "/proc/$front/comm" 2>/dev/null)"
+  state=busy
+  [ "$front" = "$pid" ] && [ "$program" = bash ] && state=idle
+  echo "$at $name $state $program"
+done`
+
+/** End the shell named $1. Under gVisor its bash can outlive its terminal, so it is told as well. */
+export const END = `pids="$(${TMUX.join(' ')} list-panes -s -t "=$1:" -F '#{pane_pid}')" || exit 0
+${TMUX.join(' ')} kill-session -t "=$1"
+kill -HUP $pids 2>/dev/null`
+
 export function createContainers({ docker, image, limits, maxRunning, ceiling = null, keeps, maxWindows = 16, now = Date.now, log = () => {} }) {
   /** user -> Map(window id -> { exec }), the exec missing while it is being opened */
   const windows = new Map()
@@ -180,22 +201,22 @@ export function createContainers({ docker, image, limits, maxRunning, ceiling = 
         }
       }),
 
-    /** The shells there are, oldest first, and what each is running. None in a container that is stopped. */
+    /** The shells there are, oldest first, what each is running, and whether that is more than its prompt. None in a container that is stopped. */
     async shells(user) {
       if (!(await inspect(user))?.State.Running) return []
-      const said = await run(user, [...TMUX, 'list-sessions', '-F', '#{session_created} #{session_name} #{pane_current_command}'])
+      const said = await run(user, ['sh', '-c', LIST])
       return said
         .split(/\r?\n/)
-        .map((line) => /^(\d+) (\S+) ?(.*)$/.exec(line))
+        .map((line) => /^(\d+) (\S+) (idle|busy) ?(.*)$/.exec(line))
         .filter((m) => m && SHELL.test(m[2]))
         .sort((a, b) => a[1] - b[1])
-        .map(([, , name, command]) => ({ name, command }))
+        .map(([, , name, state, command]) => ({ name, command, busy: state === 'busy' }))
     },
 
     /** End one shell and what runs in it. The others, and the container, stay. */
     end: (user, shell) =>
       queued(user, async () => {
-        if ((await inspect(user))?.State.Running) await run(user, [...TMUX, 'kill-session', '-t', `=${shell}`])
+        if ((await inspect(user))?.State.Running) await run(user, ['sh', '-c', END, 'end', shell])
       }),
 
     async resize(user, id, cols, rows) {

@@ -62,7 +62,7 @@ class FakeSocket extends EventTarget {
 
 let answer: (path: string) => Response
 let kept: number | null | undefined
-let shells: { name: string; command: string }[] | null
+let shells: { name: string; command: string; busy: boolean }[] | null
 const asked: [string, unknown][] = []
 const latest = () => FakeSocket.all.at(-1)!
 
@@ -292,7 +292,7 @@ describe('tabs', () => {
   })
 
   it('finds the shells left running, in any browser', async () => {
-    shells = [{ name: 'tab-0000000a', command: 'vim' }, { name: 'main', command: 'bash' }]
+    shells = [{ name: 'tab-0000000a', command: 'vim', busy: true }, { name: 'main', command: 'bash', busy: false }]
     installBeanContainer(true)
     render(<Desktop />)
     act(() => void launchApp('beancontainer'))
@@ -307,7 +307,7 @@ describe('tabs', () => {
     act(() => void launchApp('beancontainer'))
     await screen.findByText('Your shells could not be listed.')
     expect(FakeSocket.all).toHaveLength(0)
-    shells = [{ name: 'main', command: 'bash' }, { name: 'tab-0000000a', command: 'vim' }]
+    shells = [{ name: 'main', command: 'bash', busy: false }, { name: 'tab-0000000a', command: 'vim', busy: true }]
     fireEvent.click(screen.getByText('Try Again'))
     await waitFor(() => expect(FakeSocket.all.map(shellOf)).toEqual(['main', 'tab-0000000a']))
   })
@@ -337,12 +337,12 @@ describe('tabs', () => {
     addTab()
     await waitFor(() => expect(FakeSocket.all).toHaveLength(2))
     const name = shellOf(latest())
-    shells = [{ name: 'main', command: 'bash' }, { name, command: 'vim' }]
+    shells = [{ name: 'main', command: 'bash', busy: false }, { name, command: 'vim', busy: true }]
     fireEvent.click(screen.getByRole('button', { name: 'Close Shell 2' }))
     await screen.findByText(/vim may still be running in Shell 2/)
     fireEvent.click(screen.getByText('Cancel'))
     expect(asked).toEqual([])
-    shells = [{ name: 'main', command: 'bash' }, { name, command: 'bash' }]
+    shells = [{ name: 'main', command: 'bash', busy: false }, { name, command: 'bash', busy: false }]
     await act(async () => {})
     fireEvent.click(screen.getByRole('button', { name: 'Close Shell 2' }))
     await waitFor(() => expect(tabs()).toEqual(['Shell 1*']))

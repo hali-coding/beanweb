@@ -10,8 +10,10 @@ export const CLOSE = { ended: 4000, notAllowed: 4001, refused: 4002, retry: 4003
 /** One tab's shell: the first, or `tab-` and eight hex digits. */
 export interface Shell {
   name: string
-  /** What is in the foreground of it: `bash` is a prompt. */
+  /** The program in front, if that could be read. */
   command: string
+  /** More than its prompt is in front. */
+  busy: boolean
 }
 export const FIRST = 'main'
 export const newShell = () => `tab-${windowId().slice(0, 8)}`

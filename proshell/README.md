@@ -62,7 +62,8 @@ Each tab is a tmux session of its own in the one container: `main`, or `tab-` an
 digits, which the browser picks. The list of them is asked of tmux, so any browser finds the
 same tabs, and nothing is kept here. `image/bean-attach` opens one. The broker sends that
 file along with every tab instead of running the image's copy, so a change to it reaches
-containers made before it. A user has 16 tabs open at most, all windows together.
+containers made before it. What runs in a tab is read from `/proc`: under gVisor tmux's
+`pane_current_command` is always `env`. A user has 16 tabs open at most, all windows together.
 
 What each user chose is in the `proshell-state` volume (`keeps.mjs`). Losing it puts
 everyone back on `CONTAINER_IDLE_MINUTES`.

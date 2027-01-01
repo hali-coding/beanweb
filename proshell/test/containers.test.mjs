@@ -1,10 +1,11 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { PassThrough } from 'node:stream'
+import { execFileSync, spawnSync } from 'node:child_process'
 import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { createContainers, Refused } from '../containers.mjs'
+import { createContainers, END, LIST, Refused } from '../containers.mjs'
 import { createKeeps } from '../keeps.mjs'
 import { checkRuntime } from '../image.mjs'
 import { bytes, checkBody, containerBody, containerName, LABEL_USER, linuxName, terminalSize, volumeName } from '../plan.mjs'
@@ -49,7 +50,7 @@ function fakeDocker() {
       async exec(body) {
         const exec = { name, body, sizes: [], stream: new PassThrough(), start: async () => exec.stream, resize: async (s) => void exec.sizes.push(s) }
         execs.push(exec)
-        if (!isAttach(exec)) exec.stream.end(body.Cmd.includes('list-sessions') ? says.sessions : '')
+        if (!isAttach(exec)) exec.stream.end(body.Cmd[2] === LIST ? says.sessions : '')
         return exec
       },
     }),
@@ -313,7 +314,7 @@ test('the overview is every running container and this server\'s own limits', as
 
 test('each tab has a shell of its own, listed oldest first and ended alone', async () => {
   const { docker, containers } = setup()
-  says.sessions = '200 tab-0000000a vim\r\n100 main bash\r\n50 mine htop\r\nno server running\r\n'
+  says.sessions = '200 tab-0000000a busy vim\r\n100 main idle bash\r\n50 mine busy htop\r\nno server running\r\n'
   assert.deepEqual(await containers.shells(A), [], 'and looking starts nothing')
   await containers.end(A, 'main')
   assert.deepEqual(docker.calls, [])
@@ -321,9 +322,28 @@ test('each tab has a shell of its own, listed oldest first and ended alone', asy
   await containers.open(A, 'w2', 80, 24, 'a', { shell: 'tab-0000000a' })
   assert.deepEqual(docker.execs.map((e) => e.body.Cmd.slice(3)), [['bean-attach', 'w1', 'main'], ['bean-attach', 'w2', 'tab-0000000a']])
   assert.match(docker.execs[0].body.Cmd[2], /new-session -A -s "\$\{2:-main\}"/, 'the script goes along, for a container older than it')
-  assert.deepEqual(await containers.shells(A), [{ name: 'main', command: 'bash' }, { name: 'tab-0000000a', command: 'vim' }])
+  assert.deepEqual(await containers.shells(A), [{ name: 'main', command: 'bash', busy: false }, { name: 'tab-0000000a', command: 'vim', busy: true }])
   await containers.end(A, 'tab-0000000a')
-  assert.deepEqual(docker.execs.at(-1).body.Cmd.slice(3), ['kill-session', '-t', '=tab-0000000a'])
+  assert.deepEqual(docker.execs.at(-1).body.Cmd.slice(2), [END, 'end', 'tab-0000000a'])
   assert.equal((await containers.status(A)).state, 'running')
   says.sessions = ''
+})
+
+test('tells a prompt from a program, and ends a shell with all in it', { skip: spawnSync('tmux', ['-V']).error && 'no tmux here' }, async (t) => {
+  const env = { ...process.env, TMUX_TMPDIR: mkdtempSync(join(tmpdir(), 'bean-tmux-')) }
+  delete env.TMUX
+  const tmux = (...args) => execFileSync('tmux', ['-L', 'beancontainer', '-f', '/dev/null', ...args], { env }).toString()
+  const sh = (script, ...args) => spawnSync('sh', ['-c', script, ...args], { env }).stdout.toString()
+  const until = async (pattern) => {
+    for (let i = 0; i < 100 && !pattern.test(sh(LIST)); i++) await new Promise((r) => setTimeout(r, 50))
+    assert.match(sh(LIST), pattern)
+  }
+  t.after(() => tmux('kill-server'))
+  for (const name of ['main', 'tab-0000000a']) tmux('new-session', '-d', '-s', name, 'exec env -u TMUX bash --norc')
+  await until(/main idle bash\n\d+ tab-0000000a idle bash\n$/)
+  tmux('send-keys', '-t', '=tab-0000000a:', 'sleep 60', 'Enter')
+  await until(/main idle bash\n\d+ tab-0000000a busy sleep\n$/)
+  sh(END, 'end', 'tab-0000000a')
+  sh(END, 'end', 'tab-0000000b')
+  await until(/^\d+ main idle bash\n$/)
 })
