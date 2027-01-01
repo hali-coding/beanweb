@@ -53,14 +53,15 @@ export const versionOf = (path: string): Version => useFs.getState().nodes[path]
  * if it was not saved at all, and then the document is still unsaved.
  *
  * `copies: false` is for a caller that cannot follow its document to another
- * path, and so is not offered one.
+ * path, and so is not offered one. `fromDrive` is whether the document came from
+ * one, which its version says until the file has been deleted there.
  */
 export async function saveDocument(
   app: string,
   path: string,
   content: string,
   version: Version,
-  { copies = true } = {},
+  { copies = true, fromDrive = version !== 0 } = {},
 ): Promise<Saved | null> {
   const fs = useFs.getState()
   const { showAlert, showSavePanel } = useDesktop.getState()
@@ -73,7 +74,7 @@ export async function saveDocument(
   }
 
   // Only what came from a drive has a version. Written now, it would land on the user's own disk instead.
-  const unmounted = version !== 0 && !fs.onDrive(path)
+  const unmounted = fromDrive && !fs.onDrive(path)
   if (unmounted || !fs.writable(path)) {
     const text = unmounted ? `"${name}" was on a drive that is no longer here.` : `"${name}" is on ${where}, which you cannot change.`
     if (!copies) {
@@ -100,7 +101,7 @@ export async function saveDocument(
       : [`"${name}" is no longer on ${where}. Someone has deleted or renamed it.`, 'Save It Again']
   const buttons = ['Cancel', ...(over ? [over] : []), ...(copies ? ['Save a Copy'] : [])]
   const chosen = buttons[await showAlert('warn', app, text, buttons, buttons.length - 1)]
-  if (over && chosen === over) return saveDocument(app, path, content, there.version, { copies })
+  if (over && chosen === over) return saveDocument(app, path, content, there.version, { copies, fromDrive: true })
   if (chosen === 'Save a Copy') return saveCopy(useFs.getState().nodes[dirname(path)]?.kind === 'dir' ? dirname(path) : '/boot/home/documents')
   return null
 }

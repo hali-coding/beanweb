@@ -273,6 +273,74 @@ describe('a mounted drive', () => {
     expect(await saving).toBeNull()
     expect(fs().exists('/files/a.txt')).toBe(false)
   })
+
+  it('nor one that was deleted there first, if the drive goes while that is asked about', async () => {
+    await start()
+    await look('/files')
+    await load('/files/a.txt')
+    render(<Desktop />)
+    drives[0].files.delete('/a.txt')
+    const saving = saveDocument('StyledEdit', '/files/a.txt', 'edited', seenAt('/files/a.txt'))
+    await waitFor(() => expect(alertText()).toContain('no longer on'))
+    drives = []
+    await act(() => useDrives.getState().refresh())
+    await press('Save It Again')
+    await waitFor(() => expect(alertText()).toContain('no longer here'))
+    await press('Cancel')
+    expect(await saving).toBeNull()
+    expect(fs().exists('/files/a.txt')).toBe(false)
+  })
+
+  it('shows the folder where a bucket has a file of the same name too', async () => {
+    await start()
+    const nodes = [
+      { path: '/x', kind: 'text', version: '"1"', size: 1, modified: 5 },
+      { path: '/x', kind: 'dir', version: 0, modified: 0 },
+    ]
+    // On a page each.
+    vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+      const second = url.includes('token=')
+      return new Response(JSON.stringify({ nodes: [nodes[second ? 1 : 0]], skipped: 0, next: second ? null : 't' }))
+    }))
+    let opened
+    await act(async () => void (opened = await fs().openFolder('/files')))
+    expect(fs().nodes['/files/x'].kind).toBe('dir')
+    expect(opened).toEqual({ note: '1 left out, as a folder has the same name' })
+  })
+
+  it('gives up on a folder whose pages never end', async () => {
+    await start()
+    const empty = vi.fn(async () => new Response(JSON.stringify({ nodes: [], skipped: 0, next: 't' })))
+    vi.stubGlobal('fetch', empty)
+    let opened
+    await act(async () => void (opened = await fs().openFolder('/files')))
+    expect(empty.mock.calls.length).toBeLessThan(50)
+    expect(opened).toMatchObject({ note: expect.stringContaining('only the first') })
+  })
+
+  it('does not bring back a file that was deleted while it was being read', async () => {
+    await start()
+    await look('/files')
+    let listing: Promise<unknown> | null = null
+    meanwhile = {
+      on: '/file?',
+      run: () => {
+        drives[0].files.delete('/a.txt')
+        listing = fs().openFolder('/files')
+      },
+    }
+    const real = fetch
+    // The listing overtakes the text.
+    vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
+      const res = await real(url, init)
+      if (url.includes('/file?')) await listing
+      return res
+    })
+    let loaded
+    await act(async () => void (loaded = await fs().load('/files/a.txt')))
+    expect(loaded).toMatchObject({ ok: false })
+    expect(fs().exists('/files/a.txt')).toBe(false)
+  })
 })
 
 describe('in Tracker', () => {
@@ -324,6 +392,17 @@ describe('in Tracker', () => {
   })
 })
 
+describe('a window on a folder', () => {
+  it('looks again when its drive is replaced by another', async () => {
+    await start()
+    tracker('/files')
+    await waitFor(() => expect(row('a.txt')).toBeTruthy())
+    drives = drives.map((d) => (d.id === 'org' ? { ...d, writable: false } : d))
+    await act(() => useDrives.getState().refresh())
+    await waitFor(() => expect(row('a.txt')).toBeTruthy())
+  })
+})
+
 describe('in Terminal', () => {
   const run = (line: string) => {
     const input = $<HTMLInputElement>('.term-input')!
@@ -345,6 +424,21 @@ describe('in Terminal', () => {
     expect(out()).toContain('/files/reports> ls\nq1.txt')
     expect(out()).toContain('cat q1.txt\nnumbers')
     expect(out()).toContain('It is not text. Try export.')
+  })
+
+  it('waits for what one command made before the next', async () => {
+    await start()
+    await look('/files')
+    render(<Desktop />)
+    act(() => void launchApp('terminal'))
+    run('touch /files/new.txt')
+    run('cat /files/new.txt')
+    run('rm /files/a.txt')
+    run('cat /files/a.txt')
+    run('echo done')
+    await waitFor(() => expect(out()).toContain('echo done\ndone'))
+    expect(out()).not.toContain('new.txt: no such file')
+    expect(out()).toContain('cat: /files/a.txt: no such file')
   })
 })
 
@@ -400,6 +494,17 @@ describe("one's own drives", () => {
     expect(asked.find((a) => a.method === 'POST' && a.path === '/drives')!.body).toMatchObject({ name: 'backup', bucket: 'real', secretAccessKey: 'very secret' })
     // Nowhere but in that request.
     expect(JSON.stringify([useDrives.getState(), { ...localStorage }, useDesktop.getState()])).not.toContain('very secret')
+  })
+
+  it('can be changed though an organisation has taken the name', async () => {
+    drives[1].name = 'files 2'
+    drives[1].settings!.name = 'files'
+    await preferences()
+    fireEvent.click(button('Edit files 2')!)
+    await waitFor(() => expect($('.drive')).toBeTruthy())
+    type('Bucket', 'real')
+    fireEvent.click(button('Test Connection')!)
+    await waitFor(() => expect($('.drive [role=status]')?.textContent).toContain('Connected'))
   })
 
   it('show the end of a key and never the key, and leave it as it is when nothing is typed', async () => {

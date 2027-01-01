@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { TerminalIcon } from '@/lib/icons'
-import { basename, dirname, resolvePath, useFs } from '@/store/fs'
+import { basename, changesMade, dirname, resolvePath, useFs } from '@/store/fs'
 import { useDesktop } from '@/store/desktop'
 import { exportNode, importFromHost } from '@/lib/transfer'
 import { getPolicy } from '@/lib/policy'
@@ -363,13 +363,21 @@ export function Terminal({ windowId, args }: AppProps) {
         return trimmed ? fetchFirst(trimmed) : null
       }
       const finish = async (fetching: Promise<boolean> | null) => {
-        if (trimmed && (!fetching || (await fetching))) obey(trimmed)
+        if (!trimmed || (fetching && !(await fetching))) return
+        obey(trimmed)
+        // The next command may be about what this one made.
+        await changesMade()
       }
       // Straight from the keypress where nothing is waited for: a file picker insists on that.
       if (!waiting.current) {
         const fetching = go()
-        if (!fetching) return trimmed ? obey(trimmed) : undefined
-        waiting.current = finish(fetching)
+        if (fetching) waiting.current = finish(fetching)
+        else {
+          if (trimmed) obey(trimmed)
+          const making = changesMade()
+          if (!making) return
+          waiting.current = making.then(() => undefined)
+        }
       } else {
         waiting.current = waiting.current.then(() => finish(go()))
       }

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react'
-import { rootOf, type Opened } from '@/lib/drives'
+import { getDrive, rootOf, type Drive, type Opened } from '@/lib/drives'
 import { useFs } from '@/store/fs'
 
 /**
@@ -7,13 +7,18 @@ import { useFs } from '@/store/fs'
  * fetched as it is looked at, this looks, whenever `path` changes.
  */
 export function useFolder(path: string) {
-  // The drive may be mounted under a window that is already open on it.
-  const lazy = useFs((s) => Boolean(s.drives[rootOf(path) ?? '']?.lazy))
-  const [state, setState] = useState<Opened & { path: string; asked: number }>({ path: '', asked: -1 })
+  // The drive may be mounted under a window that is already open on it, or another
+  // take its place there, which has to be looked at afresh.
+  const drive = useFs((s) => {
+    const root = rootOf(path) ?? ''
+    return s.drives[root]?.lazy ? getDrive(root) : null
+  })
+  const lazy = drive !== null
+  const [state, setState] = useState<Opened & { path: string; asked: number; drive: Drive | null }>({ path: '', asked: -1, drive: null })
   const [asked, setAsked] = useState(0)
 
   useEffect(() => {
-    if (!lazy) return
+    if (!drive) return
     let over = false
     const { nodes, openFolder, visit } = useFs.getState()
     const look = async (): Promise<Opened> => {
@@ -23,14 +28,14 @@ export function useFolder(path: string) {
       return {}
     }
     void look().then((opened) => {
-      if (!over) setState({ ...opened, path, asked })
+      if (!over) setState({ ...opened, path, asked, drive })
     })
     return () => {
       over = true
     }
-  }, [asked, lazy, path])
+  }, [asked, drive, path])
 
-  const current = state.path === path
+  const current = state.path === path && state.drive === drive
   return {
     /** Nothing is known of it yet. */
     reading: lazy && !current,

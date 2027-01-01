@@ -43,7 +43,7 @@ function DriveSettings({ windowId, args }: AppProps) {
       refuse={(form) => {
         const name = form.name.trim()
         // Their own folder would have to make way for it. The server knows about the other drives.
-        const taken = name !== drive?.name && useFs.getState().nodes[`/${name}`]
+        const taken = name !== drive?.name && name !== drive?.settings?.name && useFs.getState().nodes[`/${name}`]
         return name && taken ? `There is already a "${name}" in the root.` : null
       }}
     />

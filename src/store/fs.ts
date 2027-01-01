@@ -358,6 +358,18 @@ function syncDrives() {
   useFs.setState({ nodes: next, drives, shared: shared ? { writable: shared.writable, problem: shared.problem } : null })
 }
 
+/** Changes sent to a drive and not answered yet. */
+const underway = new Set<Promise<unknown>>()
+function sent(result: Promise<DriveResult>) {
+  underway.add(result)
+  const done = () => void underway.delete(result)
+  result.then(done, done)
+  return result
+}
+
+/** Resolves when every change that has been sent to a drive is made or refused; null when none is waited for. */
+export const changesMade = (): Promise<unknown> | null => (underway.size ? Promise.allSettled([...underway]) : null)
+
 /** A change on a drive that nobody is waiting for: say so if it was not made. */
 function unattended(path: string, result: Promise<DriveResult>, refused: (by: string | null) => string) {
   const drive = driveAt(path)?.drive
@@ -495,14 +507,14 @@ export const useFs = create<FsStore>((set, get) => ({
     const { root, drive, inside } = driveAt(path)!
     if (path === root) return { ok: false, message: `That is ${drive.name} itself, not a file.` }
     if (!writable(path)) return { ok: false, message: cannotChange(drive) }
-    return drive.write(inside, content, version)
+    return sent(drive.write(inside, content, version))
   },
 
   mkdir: (path) => {
     if (get().nodes[path] || !get().writable(path)) return false
     if (get().onDrive(path)) {
       const { drive, inside } = driveAt(path)!
-      unattended(path, drive.mkdir(inside), () => `There is already a "${basename(path)}" here.`)
+      unattended(path, sent(drive.mkdir(inside)), () => `There is already a "${basename(path)}" here.`)
       return true
     }
     set((s) => {
@@ -531,7 +543,7 @@ export const useFs = create<FsStore>((set, get) => ({
       if (path === root || !get().writable(path)) return false
       unattended(
         path,
-        drive.remove(inside, seen),
+        sent(drive.remove(inside, seen)),
         (by) =>
           `"${basename(path)}" was not deleted: ${by ?? 'someone else'} has just changed it.\n\n` +
           'Delete it again if you still want it gone.',
@@ -559,7 +571,7 @@ export const useFs = create<FsStore>((set, get) => ({
     if (get().onDrive(path)) {
       const { root, drive, inside } = driveAt(path)!
       if (path === root || !get().writable(path)) return false
-      unattended(path, drive.rename(inside, name), () => `There is already a "${name}" here.`)
+      unattended(path, sent(drive.rename(inside, name)), () => `There is already a "${name}" here.`)
       return true
     }
     set((s) => {

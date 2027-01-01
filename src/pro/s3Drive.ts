@@ -32,6 +32,8 @@ export interface ProS3Drive extends Drive {
 
 /** In one folder. Past this a listing is too long to find anything in. */
 export const MOST_LISTED = 10_000
+/** Requests for one folder, as a page may have little or nothing in it. */
+const MOST_PAGES = 30
 
 const parentOf = (path: string) => path.slice(0, path.lastIndexOf('/')) || '/'
 
@@ -59,21 +61,29 @@ export function s3Drive(
   }
 
   async function fetchFolder(path: string): Promise<{ ok: true; nodes: DriveNode[]; note?: string } | { ok: false; message: string }> {
-    const nodes: DriveNode[] = []
+    const nodes = new Map<string, DriveNode>()
     let skipped = 0
+    let hidden = 0
+    let pages = 0
     let token: string | null = null
     do {
       const answer: DriveAnswer<DriveListing> = await api.list(path, token)
       if (!answer.ok) return { ok: false, message: failed(answer) }
-      nodes.push(...answer.value.nodes)
+      for (const n of answer.value.nodes) {
+        // A bucket can have `a` and `a/b`, and not on the same page. The folder is shown, as it is what a save there finds.
+        const was = nodes.get(n.path)
+        if (was) hidden += 1
+        if (was?.kind !== 'dir') nodes.set(n.path, n)
+      }
       skipped += answer.value.skipped
       token = answer.value.next
-    } while (token && nodes.length < MOST_LISTED)
+    } while (token && nodes.size + skipped + hidden < MOST_LISTED && ++pages < MOST_PAGES)
     const notes = [
-      token && `only the first ${nodes.length.toLocaleString()} are shown`,
+      token && `only the first ${nodes.size.toLocaleString()} are shown`,
       skipped && `${skipped.toLocaleString()} left out, as their names cannot be shown here`,
+      hidden && `${hidden.toLocaleString()} left out, as a folder has the same name`,
     ].filter(Boolean)
-    return { ok: true, nodes, ...(notes.length ? { note: notes.join('; ') } : {}) }
+    return { ok: true, nodes: [...nodes.values()], ...(notes.length ? { note: notes.join('; ') } : {}) }
   }
 
   async function openFolder(path: string): Promise<Opened> {
@@ -169,8 +179,11 @@ export function s3Drive(
       },
       load: async (path) => {
         const before = changes
+        const listed = held.has(path)
         const answer = await api.read(path)
         if (answer.ok) {
+          // Deleted while it was being read.
+          if (listed && !held.has(path)) return { ok: false, message: 'That is no longer on this drive.' }
           // A save that overtook this has the newer text.
           if (before === changes || held.get(path)?.content === undefined) held.set(path, answer.value.node)
           emit()
