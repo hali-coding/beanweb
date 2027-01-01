@@ -9,6 +9,29 @@ That is the **desktop** edition, and it is still the default build. The
 groups on a central server (`proserver/`) and a desktop that roams with its
 user — see **Pro edition** below.
 
+## Commits and pull requests
+
+**Every commit message and every PR title MUST follow [Conventional
+Commits](https://www.conventionalcommits.org/)**: `type(scope): summary`. No
+exceptions for small changes, review fixes or docs.
+
+- **Types:** `feat`, `fix`, `docs`, `style`, `refactor`, `perf`, `test`,
+  `build`, `ci`, `chore`, `revert`. Nothing else.
+- **Scope** is optional and names the area: `proserver`, `beancontainer`,
+  `draw`, `basic`, `deploy`, `coffeeshop`, …
+- **Summary** is lower-case, starts with an imperative verb and has no trailing
+  period: `feat(beancontainer): let users choose how long their container runs`,
+  not `feat(beancontainer): container lifetimes`.
+- **A breaking change** takes `!` after the type or scope and a
+  `BREAKING CHANGE:` footer.
+- **One PR, one change.** A PR doing two unrelated things is two PRs; if it
+  cannot be split, title it after the larger change and list both in the body.
+
+Before pushing, read `git log --format=%s origin/main..HEAD` and reword any of
+your own unpushed commits that break a rule. Check the PR title when you open
+the PR, and again when its scope changes. No workflow in this repository checks
+this for you.
+
 ## Commands
 
 ```bash
@@ -1630,15 +1653,6 @@ proxy through.
 
 ## Conventions
 
-- **Every PR title and every commit message follows [Conventional
-  Commits](https://www.conventionalcommits.org/)**: `type(scope): summary`,
-  lower-case imperative summary, no trailing period. Types: `feat`, `fix`,
-  `docs`, `style`, `refactor`, `perf`, `test`, `build`, `ci`, `chore`,
-  `revert`. The scope is optional and names the area (`proserver`, `draw`,
-  `basic`, `deploy`, `coffeeshop`, …); a breaking change takes `!` after the
-  type or scope and a `BREAKING CHANGE:` footer. A PR doing two unrelated
-  things is two PRs; if it cannot be split, title it after the larger change
-  and list both in the body.
 - R5 used **Alt** for shortcuts where other systems use Ctrl. Keep it that way
   (`Alt+W` close, `Alt+O` open, `Alt+S` save, `Alt+Tab` cycle); leave Ctrl to
   the browser. BASIC's `F5` and `Esc` are the deliberate exception — they are
