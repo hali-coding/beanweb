@@ -24,8 +24,23 @@ async function post(path: string, body: unknown = {}): Promise<void> {
   throw new Error(typeof answer?.error === 'string' ? answer.error : `The BeanWeb server said ${res.status}.`)
 }
 
+/** Minutes with no window open before the container stops, null for never, undefined if it could not be read. */
+async function kept(): Promise<number | null | undefined> {
+  try {
+    const res = await fetch(`${BASE_URL}/container`, { credentials: 'same-origin', headers: { 'X-BeanWeb': '1' } })
+    const keep = res.ok ? ((await res.json()) as { keep?: unknown }).keep : undefined
+    return keep === null || typeof keep === 'number' ? keep : undefined
+  } catch {
+    return undefined
+  }
+}
+
 export const containerApi = {
+  kept,
+  keep: (minutes: number | null) => post('keep', { minutes }),
+  /** Ends what is running and keeps the files; the next window starts it again. */
   stop: () => post('stop'),
+  /** Removes the container, not its storage; the next window makes a new one. */
   reset: () => post('reset'),
   /** A reset, and the storage a reset keeps. */
   erase: () => post('erase'),

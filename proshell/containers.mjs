@@ -1,10 +1,12 @@
-import { containerBody, containerName, execBody, LABEL_USER, longestIdle, SHELL_USER, terminalSize, volumeName } from './plan.mjs'
+import { containerBody, containerName, execBody, LABEL_USER, SHELL_USER, terminalSize, volumeName } from './plan.mjs'
 
 /**
  * Every user's container: made on first use, stopped when nobody has had a
- * window on it for a while, and removed only by a reset. The container's own
- * filesystem is the user's disk, so a reset loses what is in it, all but their
- * storage: that is a volume, and only `erase` removes it.
+ * window on it for as long as its user chose (`keeps.mjs`), and removed only by
+ * a reset. A full server refuses whoever comes next and never stops someone
+ * else's. The container's own filesystem is the user's disk, so a reset loses
+ * what is in it, all but their storage: that is a volume, and only `erase`
+ * removes it.
  *
  * What is known about windows is in memory. After a restart of this process
  * every window has been cut off and reconnects, and a container found running
@@ -30,7 +32,7 @@ const already = (err) => {
   if (err.statusCode !== 304 && err.statusCode !== 404) throw err
 }
 
-export function createContainers({ docker, image, limits, maxRunning, idleMs, maxWindows = 8, now = Date.now, log = () => {} }) {
+export function createContainers({ docker, image, limits, maxRunning, keeps, maxWindows = 8, now = Date.now, log = () => {} }) {
   /** user -> Map(window id -> { exec }), the exec missing while it is being opened */
   const windows = new Map()
   /** user -> when their last window went */
@@ -78,10 +80,7 @@ export function createContainers({ docker, image, limits, maxRunning, idleMs, ma
     await queued('*starts', async () => {
       const up = await running()
       if (up.length >= maxRunning) {
-        const idle = longestIdle(up)
-        if (!idle) throw new Refused('Every BeanContainer this server has room for is in use. Try again later.')
-        log(`[proshell] stopping ${idle} to make room`)
-        await halt(idle)
+        throw new Refused('Every BeanContainer this server has room for is running. Try again later, or ask an administrator.')
       }
       if (!info) await docker.createContainer(containerBody({ user, username, image: tag, limits }))
       await docker.getContainer(containerName(user)).start().catch(already)
@@ -128,7 +127,7 @@ export function createContainers({ docker, image, limits, maxRunning, idleMs, ma
   return {
     async status(user) {
       const info = await inspect(user)
-      return { state: !info ? 'none' : info.State.Running ? 'running' : 'stopped', created: info?.Created ?? null, ready: !!image() }
+      return { state: !info ? 'none' : info.State.Running ? 'running' : 'stopped', created: info?.Created ?? null, ready: !!image(), keep: keeps.get(user) }
     },
 
     /** Open the user's shell: a duplex stream of terminal bytes, and how to leave it. */
@@ -136,8 +135,7 @@ export function createContainers({ docker, image, limits, maxRunning, idleMs, ma
       queued(user, async () => {
         if (count(user) >= maxWindows) throw new Refused('Your BeanContainer is open in too many windows.')
         if (windows.get(user)?.has(id)) throw new Refused('That window is already connected.')
-        // Counted from here, or someone else's start could take this container
-        // for idle and stop it as its user comes back.
+        // Counted from here, so that it is not idle while its user comes back.
         const window = { exec: null }
         if (!windows.has(user)) windows.set(user, new Map())
         windows.get(user).set(id, window)
@@ -172,6 +170,10 @@ export function createContainers({ docker, image, limits, maxRunning, idleMs, ma
       return !!window
     },
 
+    /** How long it runs with no window open: minutes, or null for until it is stopped. */
+    keep: (user, minutes) => queued(user, () => keeps.set(user, minutes)),
+
+    /** End what runs in it and keep its files. The next window starts it again. */
     stop: (user) => queued(user, () => halt(user)),
 
     /** Remove the container. The next window starts afresh, with the same storage. */
@@ -186,17 +188,19 @@ export function createContainers({ docker, image, limits, maxRunning, idleMs, ma
       queued(user, async () => {
         await remove(user)
         await docker.getVolume(volumeName(user)).remove().catch(gone)
+        keeps.forget(user)
         log(`[proshell] erased ${user}`)
       }),
 
-    /** One pass of the idle stop. */
+    /** One pass over the containers whose time is up. */
     async stopIdle() {
       for (const { user } of await running()) {
         await queued(user, async () => {
           const since = idleSince.get(user)
-          if (count(user) || since === undefined || now() - since < idleMs) return
+          const keep = keeps.get(user)
+          if (keep === null || count(user) || since === undefined || now() - since < keep * 60_000) return
           await halt(user)
-          log(`[proshell] stopped ${user}, idle`)
+          log(`[proshell] stopped ${user}, its time was up`)
         })
       }
     },

@@ -9,6 +9,7 @@ import { join } from 'node:path'
 import Docker from 'dockerode'
 import { createContainers } from './containers.mjs'
 import { checkRuntime, ensureImage } from './image.mjs'
+import { createKeeps } from './keeps.mjs'
 import { bytes } from './plan.mjs'
 import { createBroker } from './server.mjs'
 
@@ -62,7 +63,7 @@ const containers = createContainers({
   image: () => image,
   limits,
   maxRunning: number('CONTAINER_MAX_RUNNING', 4),
-  idleMs: number('CONTAINER_IDLE_MINUTES', 120) * 60_000,
+  keeps: createKeeps({ file: join(env.STATE_DIR || '/state', 'keep.json'), fallback: number('CONTAINER_IDLE_MINUTES', 120), log }),
   log,
 })
 

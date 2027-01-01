@@ -61,7 +61,7 @@ export function createContainers({ config, context, recheckMs = RECHECK_MS }) {
             return down()
           }
           if (res.statusCode === 200) resolve(answer)
-          else reject(new HttpError(502, answer.error ?? 'BeanContainer is not working right now.'))
+          else reject(new HttpError(res.statusCode === 400 ? 400 : 502, answer.error ?? 'BeanContainer is not working right now.'))
         })
       })
       req.on('timeout', () => req.destroy(new Error('timed out')))
@@ -140,6 +140,7 @@ export function createContainers({ config, context, recheckMs = RECHECK_MS }) {
   return {
     status: (user) => call(containerKey(user), 'GET', '/status'),
     resize: (user, size) => call(containerKey(user), 'POST', '/resize', size),
+    keep: (user, minutes) => call(containerKey(user), 'POST', '/keep', { minutes }),
     stop: (user) => call(containerKey(user), 'POST', '/stop'),
     reset: (user) => call(containerKey(user), 'POST', '/reset'),
     /** The storage too, which a reset keeps. */

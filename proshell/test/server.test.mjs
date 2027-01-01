@@ -21,6 +21,7 @@ before(async () => {
   const containers = {
     status: async (u) => ({ state: 'running', u }),
     resize: async (...a) => (calls.push(['resize', ...a]), true),
+    keep: async (...a) => calls.push(['keep', ...a]),
     stop: async (u) => calls.push(['stop', u]),
     reset: async (u) => calls.push(['reset', u]),
     erase: async (u) => calls.push(['erase', u]),
@@ -112,4 +113,14 @@ test('resize, stop, reset and erase name the signed user', async () => {
 test('the image tag follows what is in the folder', () => {
   assert.match(imageTag(), /^beancontainer:[0-9a-f]{16}$/)
   assert.equal(imageTag(), imageTag())
+})
+
+test('a time to keep it is checked before it is kept', async () => {
+  calls.length = 0
+  const keep = (minutes) =>
+    fetch(`http://${base}/keep`, { method: 'POST', headers: { 'x-beanweb-identity': sign() }, body: JSON.stringify({ minutes }) }).then((r) => r.status)
+  for (const bad of [undefined, 0, -5, 1.5, '30', 1e9]) assert.equal(await keep(bad), 400, String(bad))
+  assert.equal(await keep(30), 200)
+  assert.equal(await keep(null), 200)
+  assert.deepEqual(calls, [['keep', user, 30], ['keep', user, null]])
 })

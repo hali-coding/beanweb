@@ -1,9 +1,13 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { PassThrough } from 'node:stream'
+import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { createContainers, Refused } from '../containers.mjs'
+import { createKeeps } from '../keeps.mjs'
 import { checkRuntime } from '../image.mjs'
-import { bytes, checkBody, containerBody, containerName, LABEL_USER, linuxName, longestIdle, terminalSize, volumeName } from '../plan.mjs'
+import { bytes, checkBody, containerBody, containerName, LABEL_USER, linuxName, terminalSize, volumeName } from '../plan.mjs'
 
 const A = 'a'.repeat(32)
 const B = 'b'.repeat(32)
@@ -51,7 +55,7 @@ function fakeDocker() {
 function setup(options = {}) {
   const docker = fakeDocker()
   const clock = { now: 1_000_000 }
-  const containers = createContainers({ docker, image: () => 'beancontainer:x', limits, maxRunning: 2, idleMs: 1000, now: () => clock.now, ...options })
+  const containers = createContainers({ docker, image: () => 'beancontainer:x', limits, maxRunning: 2, keeps: createKeeps({ fallback: 1 }), now: () => clock.now, ...options })
   return { docker, clock, containers }
 }
 
@@ -92,8 +96,6 @@ test('sizes', () => {
   assert.deepEqual(terminalSize(1e9, -1), { w: 80, h: 24 })
   assert.equal(bytes('5g'), 5 * 1024 ** 3)
   assert.throws(() => bytes('lots'))
-  assert.equal(longestIdle([{ user: A, windows: 1, idleSince: 0 }, { user: B, windows: 0, idleSince: 9 }, { user: C, windows: 0, idleSince: 5 }]), C)
-  assert.equal(longestIdle([{ user: A, windows: 1, idleSince: 0 }]), null)
 })
 
 test('the first window makes the container, and later ones reuse it', async () => {
@@ -130,31 +132,66 @@ test('leaving detaches the old window, once', async () => {
   assert.deepEqual(docker.execs.slice(1).map((e) => e.body.Cmd), [['bean-detach', 'w1']])
 })
 
-test('idle containers stop, ones with a window do not, and nothing is removed', async () => {
+test('a container stops when its time is up, one with a window does not, and nothing is removed', async () => {
   const { docker, clock, containers } = setup()
   await containers.open(A, 'w1', 80, 24)
   const b = await containers.open(B, 'w1', 80, 24)
   b.leave()
-  clock.now += 999
+  clock.now += 59_999
   await containers.stopIdle()
   assert.equal((await containers.status(B)).state, 'running')
   clock.now += 1
   await containers.stopIdle()
   assert.equal((await containers.status(B)).state, 'stopped')
-  clock.now += 1e6
+  assert.ok(!docker.calls.some((c) => c.startsWith('remove')))
+  clock.now += 1e9
   await containers.stopIdle()
   assert.equal((await containers.status(A)).state, 'running')
-  assert.ok(!docker.calls.some((c) => c.startsWith('remove')))
 })
 
-test('a container found running after a restart gets its full idle time', async () => {
+test('each user says how long, and until stopped is for ever', async () => {
+  const { clock, containers } = setup()
+  for (const user of [A, B]) (await containers.open(user, 'w1', 80, 24)).leave()
+  await containers.keep(A, null)
+  await containers.keep(B, 30)
+  assert.equal((await containers.status(A)).keep, null)
+  assert.equal((await containers.status(C)).keep, 1, 'the server\'s own, until they say')
+  clock.now += 30 * 60_000 - 1
+  await containers.stopIdle()
+  assert.equal((await containers.status(B)).state, 'running')
+  clock.now += 1e12
+  await containers.stopIdle()
+  assert.equal((await containers.status(B)).state, 'stopped')
+  assert.equal((await containers.status(A)).state, 'running')
+})
+
+test('what was chosen outlives the broker, and an erased user', () => {
+  const file = join(mkdtempSync(join(tmpdir(), 'keeps-')), 'keep.json')
+  const keeps = createKeeps({ file, fallback: 120 })
+  keeps.set(A, null)
+  keeps.set(B, 30)
+  keeps.forget(B)
+  assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')), { [A]: null })
+  const again = createKeeps({ file, fallback: 120 })
+  assert.equal(again.get(A), null)
+  assert.equal(again.get(B), 120)
+  writeFileSync(file, '{"half')
+  const said = []
+  assert.equal(createKeeps({ file, fallback: 120, log: (l) => said.push(l) }).get(A), 120)
+  assert.equal(said.length, 1)
+  const lost = createKeeps({ file: '/nowhere/keep.json', fallback: 120 })
+  assert.throws(() => lost.set(A, 5))
+  assert.equal(lost.get(A), 120, 'never claimed when it was not kept')
+})
+
+test('a container found running after a restart gets its full time', async () => {
   const first = setup()
   await first.containers.open(A, 'w1', 80, 24)
   const clock = { now: 5e9 }
-  const again = createContainers({ docker: first.docker, image: () => 'x', limits, maxRunning: 2, idleMs: 1000, now: () => clock.now })
+  const again = createContainers({ docker: first.docker, image: () => 'x', limits, maxRunning: 2, keeps: createKeeps({ fallback: 1 }), now: () => clock.now })
   await again.stopIdle()
   assert.equal((await again.status(A)).state, 'running')
-  clock.now += 1000
+  clock.now += 60_000
   await again.stopIdle()
   assert.equal((await again.status(A)).state, 'stopped')
 })
@@ -165,32 +202,22 @@ test('after a restart the first window back clears the old ones, once', async ()
   await containers.open(A, 'w2', 80, 24)
   const cmds = () => docker.execs.map((e) => e.body.Cmd[0])
   assert.deepEqual(cmds(), ['bean-attach', 'bean-attach'], 'nothing to clear in one just started')
-  const again = createContainers({ docker, image: () => 'x', limits, maxRunning: 2, idleMs: 1000 })
+  const again = createContainers({ docker, image: () => 'x', limits, maxRunning: 2, keeps: createKeeps({ fallback: 1 }) })
   await Promise.all([again.open(A, 'w3', 80, 24), again.open(A, 'w4', 80, 24)])
   assert.deepEqual(cmds().slice(2), ['tmux', 'bean-attach', 'bean-attach'])
 })
 
-test('a full server makes room from the idle, and otherwise says so', async () => {
-  const { containers } = setup()
+test('a full server refuses, and takes nobody\'s container', async () => {
+  const { docker, containers } = setup()
   const a = await containers.open(A, 'w1', 80, 24)
   await containers.open(B, 'w1', 80, 24)
+  a.leave()
   await assert.rejects(containers.open(C, 'w1', 80, 24), (e) => e instanceof Refused && !e.retry)
-  a.leave()
-  await containers.open(C, 'w1', 80, 24)
-  assert.equal((await containers.status(A)).state, 'stopped')
-})
-
-test('someone coming back is not idle, and a failed window is not left counted', async () => {
-  const { docker, containers } = setup({ maxRunning: 1 })
-  const a = await containers.open(A, 'w1', 80, 24)
-  a.leave()
-  // A's return and C's first window at once: A's container must survive it.
-  const [back, other] = await Promise.allSettled([containers.open(A, 'w2', 80, 24), containers.open(C, 'w1', 80, 24)])
-  assert.equal(back.status, 'fulfilled')
-  assert.ok(other.reason instanceof Refused)
-  assert.ok(!docker.calls.includes(`stop ${containerName(A)}`))
-  back.value.leave()
-  await containers.open(C, 'w1', 80, 24) // the refused id is free again
+  assert.equal((await containers.status(A)).state, 'running', 'idle or not')
+  assert.equal(docker.boxes.has(containerName(C)), false)
+  await containers.open(A, 'w2', 80, 24) // its own user is not refused
+  await containers.reset(A)
+  await containers.open(C, 'w1', 80, 24) // and the refused id is free again
 })
 
 test('the check runs what users run, and is nobody\'s', async () => {

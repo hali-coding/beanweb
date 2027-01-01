@@ -175,6 +175,8 @@ describe('BeanContainer', needsDb, () => {
   test('resize, stop, reset and erase are about one\'s own container', async () => {
     const post = (path, body) => ada.client.json(`/api/pro/container/${path}`, { method: 'POST', body: JSON.stringify(body ?? {}) })
     assert.equal((await post('resize', { id: 'x', cols: 80, rows: 24, user: bob.key })).status, 200)
+    assert.equal((await post('keep', { minutes: null })).status, 200)
+    assert.deepEqual(JSON.parse(broker.seen.pop()[3]), { minutes: null })
     assert.equal((await post('stop')).status, 200)
     assert.equal((await post('reset')).status, 200)
     assert.equal((await post('erase')).status, 200)

@@ -61,6 +61,7 @@ class FakeSocket extends EventTarget {
 }
 
 let answer: (path: string) => Response
+let kept: number | null
 const asked: [string, unknown][] = []
 const latest = () => FakeSocket.all.at(-1)!
 
@@ -68,10 +69,12 @@ beforeEach(() => {
   term.made.length = 0
   FakeSocket.all = []
   asked.length = 0
+  kept = 120
   answer = () => Response.json({ ok: true })
   vi.stubGlobal('WebSocket', FakeSocket)
   vi.stubGlobal('fetch', async (path: string, init?: RequestInit) => {
-    asked.push([path, JSON.parse((init?.body as string) ?? 'null')])
+    if (!init?.method) return Response.json({ state: 'running', keep: kept })
+    asked.push([path, JSON.parse((init.body as string) ?? 'null')])
     return answer(path)
   })
 })
@@ -162,6 +165,43 @@ describe('the window', () => {
     act(() => latest().shell())
     act(() => old.end(4000)) // late, and no longer ours
     expect(screen.queryByRole('status')).toBeNull()
+  })
+
+  it('stops when told to twice, and starts again only when asked', async () => {
+    await openWindow()
+    act(() => latest().shell())
+    menu('Container', 'Stop…')
+    await screen.findByText(/Your files and what you installed are kept/)
+    fireEvent.click(screen.getByText('Stop', { selector: 'button, button *' }))
+    await screen.findByText('Your container is stopped.')
+    expect(asked.map((a) => a[0])).toEqual(['/api/pro/container/stop'])
+    expect(FakeSocket.all).toHaveLength(1)
+    fireEvent.click(screen.getByText('Start'))
+    expect(FakeSocket.all).toHaveLength(2)
+  })
+
+  it('shows how long it is kept, and changes it only once the server has', async () => {
+    kept = 90
+    await openWindow()
+    const open = async () => {
+      const title = screen.getByText('Keep Running')
+      fireEvent.pointerDown(title)
+      return (await screen.findByText('Until I Stop It')).closest('.b-menu-panel, [role=menu], .b-menu')!
+    }
+    await act(async () => {})
+    expect((await open()).textContent).toMatch(/30 Minutes After Closing.*90 Minutes After Closing.*2 Hours After Closing.*24 Hours/)
+    answer = () => Response.json({ error: 'No.' }, { status: 502 })
+    fireEvent.click(screen.getByText('Until I Stop It'))
+    await screen.findByText('No.')
+    expect(asked).toEqual([['/api/pro/container/keep', { minutes: null }]])
+    fireEvent.click(screen.getByText('OK'))
+    answer = () => Response.json({ ok: true })
+    await open()
+    expect(screen.getByText('90 Minutes After Closing')).toBeDefined()
+    fireEvent.click(screen.getByText('Until I Stop It'))
+    await act(async () => {})
+    await open()
+    expect(screen.queryByText('90 Minutes After Closing')).toBeNull()
   })
 
   it('leaves Alt+W to the desktop and the rest of Alt to the shell', async () => {

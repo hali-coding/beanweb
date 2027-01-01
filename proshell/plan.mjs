@@ -1,6 +1,5 @@
 /**
- * The pure half: what a user's container looks like, and which one makes room
- * for another.
+ * The pure half: what a user's container looks like.
  *
  * **The container body is a fixed template**, as the app deployer's is. A
  * request contributes whose container it is, and the name of the account in it,
@@ -110,11 +109,6 @@ export function terminalSize(cols, rows) {
     return Number.isInteger(n) && n >= 1 && n <= max ? n : fallback
   }
   return { w: within(cols, 1000, 80), h: within(rows, 500, 24) }
-}
-
-/** `running`: [{ user, windows, idleSince }]. The longest idle, or null if every one is in use. */
-export function longestIdle(running) {
-  return running.filter((r) => r.windows === 0).sort((a, b) => a.idleSince - b.idleSince)[0]?.user ?? null
 }
 
 /** `512m`, `5g` in bytes. */

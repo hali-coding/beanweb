@@ -2,14 +2,16 @@ import { createServer } from 'node:http'
 import { WebSocketServer } from 'ws'
 import { Refused } from './containers.mjs'
 import { IDENTITY_HEADER, verifyIdentity } from './identity.mjs'
+import { validKeep } from './keeps.mjs'
 
 /**
  * The broker's few routes, all of them about the one container the signed
  * header names:
  *
- *   GET  /status                       none, stopped or running
+ *   GET  /status                       none, stopped or running, and how long it is kept
  *   GET  /attach?id&cols&rows          (WebSocket) the shell
  *   POST /resize {id, cols, rows}      a window changed size
+ *   POST /keep {minutes}               how long it runs unattended, null for always
  *   POST /stop, /reset, /erase
  *
  * The socket carries terminal bytes and nothing else, which is what xterm's
@@ -43,6 +45,12 @@ export function createBroker({ containers, secret, log = () => {} }) {
         case 'POST /resize': {
           const { id, cols, rows } = await body(req)
           return send(res, 200, { ok: await containers.resize(user, String(id), cols, rows) })
+        }
+        case 'POST /keep': {
+          const { minutes } = await body(req)
+          if (!validKeep(minutes)) return send(res, 400, { error: 'That is not a time a container can be kept.' })
+          await containers.keep(user, minutes)
+          return send(res, 200, { ok: true })
         }
         case 'POST /stop':
           await containers.stop(user)

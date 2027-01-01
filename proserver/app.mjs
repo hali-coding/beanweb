@@ -375,6 +375,12 @@ export function createApp({ config, pool, providers, recheckMs }) {
     sendJson(res, 200, await containers.resize(ctx.user, { id, cols, rows }))
   })
 
+  route('POST', /^\/container\/keep$/, async (req, res) => {
+    const ctx = await contained(req)
+    const { minutes } = await readJson(req)
+    sendJson(res, 200, await containers.keep(ctx.user, minutes))
+  })
+
   route('POST', /^\/container\/(stop|reset|erase)$/, async (req, res, [what]) => {
     const ctx = await contained(req)
     await containers[what](ctx.user)
