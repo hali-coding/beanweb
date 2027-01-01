@@ -649,6 +649,7 @@ describe('containers', () => {
     fireEvent.click(rowOf('Bob', win))
     fireEvent.click(button('Stop…', win))
     await waitFor(() => expect(alertButton('Stop')).toBeTruthy())
+    expect(document.querySelector('.b-alert')?.textContent).toContain('Bob’s container')
     expect(sent).toEqual([])
     shells = { ...shells, running: shells.running.slice(1) }
     fireEvent.click(alertButton('Stop'))

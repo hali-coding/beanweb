@@ -67,11 +67,10 @@ export function useContainerActions() {
         onSelect: () =>
           void (async () => {
             const text = user
-              ? 'Whatever is running in it ends, unsaved work included. Their files are kept.' +
+              ? `Whatever is running in ${user.displayName}’s container ends, unsaved work included. Their files are kept.` +
                 '\n\nIt does not keep them out: opening BeanContainer starts it again. For that, take the BeanContainer role from them.'
-              : 'Whatever is running in it ends. Its files are kept.'
-            const title = user ? `Stop ${user.displayName}’s container?` : 'Stop this container?'
-            if ((await showAlert('warn', title, text, ['Cancel', 'Stop'], 0)) === 1) await act(() => orgApi.stopContainer(c.key))
+              : 'Whatever is running in this container ends. It belonged to a deleted user. Its files are kept.'
+            if ((await showAlert('warn', 'Stop Container', text, ['Cancel', 'Stop'], 0)) === 1) await act(() => orgApi.stopContainer(c.key))
           })(),
       },
     ],
@@ -108,7 +107,7 @@ export function LimitsSheet({ now, onClose }: { now: OrgContainers; onClose: () 
       </p>
       <p className="org-note">
         Nobody’s container is stopped by this. A lower number only holds back the next one to start, and a container gets its
-        new memory the next time it starts.
+        new memory the next time it starts. One that runs out of memory stops, and everything running in it ends.
       </p>
       <div>
         <Button
