@@ -46,7 +46,7 @@ export const containerColumns = (userOf: (c: OrgContainer) => OrgUser | undefine
   { title: 'Name', text: (c) => nameOf(userOf(c)), width: 130 },
   { title: 'Login', text: (c) => userOf(c)?.username ?? '', width: 90 },
   {
-    title: 'Windows',
+    title: 'Tabs',
     text: (c) => (c.idleSince === null ? `${c.windows} open` : `None for ${since(c.idleSince)}`),
     by: (c) => c.idleSince ?? Infinity,
     width: 125,

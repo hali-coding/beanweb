@@ -43,7 +43,7 @@ npm run build:pro  # the Pro edition       -> dist-pro/
 npm run preview    # serve the production build
 npm run build:pkgs # pack pkgs/* into installable .pkg files
 npm run typecheck  # types only
-npm test           # vitest run  (1022 tests)
+npm test           # vitest run  (1027 tests)
 npm run test:watch # vitest, watch mode
 ```
 
@@ -1436,6 +1436,12 @@ daemon of its own → the user's container. `proshell/README.md` is the referenc
   A loop device is the host's: give it back on every way out.
 - **`daemon.json` holds Docker to `overlay2`.** The size limit per container
   needs it, on XFS with project quotas; Docker 29's default store has none.
+- **A tab is a tmux session** (`main`, `tab-<8 hex>`), and tmux is the only list of them.
+  Every one in a window stays attached; hidden ones keep their size
+  (`visibility`, never `display: none`, which fits them to nothing). When a container
+  stops every shell ends at once, so the last tab is kept by asking `live`, not state.
+- **The broker sends `image/bean-attach` with every exec**: a container keeps the image it
+  was made from, so nothing may depend on a newer copy being in it.
 - **Closing a connection does not end a Docker exec**, so its tmux client would
   stay and hold the shell to its size. `bean-detach` is what removes it.
 - **A paused WebSocket cannot be closed**: it never reads the other side's reply.

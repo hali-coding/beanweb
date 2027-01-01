@@ -3,14 +3,17 @@ import { WebSocketServer } from 'ws'
 import { Refused } from './containers.mjs'
 import { IDENTITY_HEADER, verifyIdentity } from './identity.mjs'
 import { validKeep } from './keeps.mjs'
+import { SHELL } from './plan.mjs'
 
 /**
  * The broker's few routes, all but one of them about the one container the
  * signed header names:
  *
  *   GET  /status                       none, stopped or running, and how long it is kept
- *   GET  /attach?id&cols&rows          (WebSocket) the shell
- *   POST /resize {id, cols, rows}      a window changed size
+ *   GET  /attach?id&shell&cols&rows    (WebSocket) one shell, made if there is none by that name
+ *   GET  /shells                       those there are
+ *   POST /end {shell}                  end one
+ *   POST /resize {id, cols, rows}      a tab changed size
  *   POST /keep {minutes}               how long it runs unattended, null for always
  *   POST /stop, /reset, /erase
  *   GET  /running                      everyone's, and this server's own limits; signed for an administrator
@@ -45,6 +48,14 @@ export function createBroker({ containers, secret, log = () => {} }) {
       switch (`${req.method} ${req.url}`) {
         case 'GET /status':
           return send(res, 200, await containers.status(user))
+        case 'GET /shells':
+          return send(res, 200, { shells: await containers.shells(user) })
+        case 'POST /end': {
+          const { shell } = await body(req)
+          if (typeof shell !== 'string' || !SHELL.test(shell)) return send(res, 400, { error: 'There is no such shell.' })
+          await containers.end(user, shell)
+          return send(res, 200, { ok: true })
+        }
         case 'POST /resize': {
           const { id, cols, rows } = await body(req)
           return send(res, 200, { ok: await containers.resize(user, String(id), cols, rows) })
@@ -78,12 +89,13 @@ export function createBroker({ containers, secret, log = () => {} }) {
     const url = new URL(req.url, 'http://x')
     const from = who(req)
     const id = url.searchParams.get('id') ?? ''
-    if (!from?.user || url.pathname !== '/attach' || !WINDOW_ID.test(id)) {
+    const shell = url.searchParams.get('shell') || 'main'
+    if (!from?.user || url.pathname !== '/attach' || !WINDOW_ID.test(id) || !SHELL.test(shell)) {
       socket.end('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n')
       return
     }
     sockets.handleUpgrade(req, socket, head, (ws) => {
-      void attach(ws, from, id, url.searchParams).catch((err) => {
+      void attach(ws, from, id, shell, url.searchParams).catch((err) => {
         log(`[proshell] attach: ${err.message}`)
         const refused = err instanceof Refused
         end(ws, refused && err.retry ? CLOSE.retry : CLOSE.refused, refused ? err.message : 'BeanContainer could not be started.')
@@ -97,7 +109,7 @@ export function createBroker({ containers, secret, log = () => {} }) {
     ws.close(code, reason)
   }
 
-  async function attach(ws, { user, name, limits }, id, query) {
+  async function attach(ws, { user, name, limits }, id, which, query) {
     // What is typed while the container starts waits in the socket.
     ws.pause()
     let shell = null
@@ -107,7 +119,7 @@ export function createBroker({ containers, secret, log = () => {} }) {
       closed = true
       shell?.leave()
     })
-    shell = await containers.open(user, id, query.get('cols'), query.get('rows'), name, { limits, hasLeft: () => closed })
+    shell = await containers.open(user, id, query.get('cols'), query.get('rows'), name, { shell: which, limits, hasLeft: () => closed })
     if (closed) return shell.leave()
 
     const { stream } = shell

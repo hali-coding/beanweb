@@ -7,6 +7,26 @@ import { BASE_URL } from './api'
 /** How a socket said it ended. Below 4000 the connection was simply lost. */
 export const CLOSE = { ended: 4000, notAllowed: 4001, refused: 4002, retry: 4003 } as const
 
+/** One tab's shell: the first, or `tab-` and eight hex digits. */
+export interface Shell {
+  name: string
+  /** What is in the foreground of it: `bash` is a prompt. */
+  command: string
+}
+export const FIRST = 'main'
+export const newShell = () => `tab-${windowId().slice(0, 8)}`
+
+/** The shells there are, oldest first; null if that could not be read. */
+async function shells(): Promise<Shell[] | null> {
+  try {
+    const res = await fetch(`${BASE_URL}/container/shells`, { credentials: 'same-origin', headers: { 'X-BeanWeb': '1' } })
+    const list = res.ok ? ((await res.json()) as { shells?: unknown }).shells : null
+    return Array.isArray(list) ? (list as Shell[]) : null
+  } catch {
+    return null
+  }
+}
+
 async function post(path: string, body: unknown = {}): Promise<void> {
   let res: Response
   try {
@@ -44,6 +64,9 @@ export function keepLabel(minutes: number | null): string {
 }
 
 export const containerApi = {
+  shells,
+  /** Ends one shell and what runs in it. */
+  end: (shell: string) => post('end', { shell }),
   kept,
   keep: (minutes: number | null) => post('keep', { minutes }),
   /** Ends what is running and keeps the files; the next window starts it again. */
@@ -55,10 +78,10 @@ export const containerApi = {
   resize: (id: string, cols: number, rows: number) => post('resize', { id, cols, rows }),
 }
 
-export function attachUrl(id: string, cols: number, rows: number, from: Location = window.location): string {
+export function attachUrl(id: string, shell: string, cols: number, rows: number, from: Location = window.location): string {
   const url = new URL(`${BASE_URL}/container/attach`, from.href)
   url.protocol = from.protocol === 'https:' ? 'wss:' : 'ws:'
-  url.search = new URLSearchParams({ id, cols: String(cols), rows: String(rows) }).toString()
+  url.search = new URLSearchParams({ id, shell, cols: String(cols), rows: String(rows) }).toString()
   return url.href
 }
 

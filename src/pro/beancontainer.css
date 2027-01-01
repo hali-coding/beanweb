@@ -3,18 +3,61 @@
   position: relative;
   flex: 1 1 auto;
   min-height: 0;
-  display: flex;
   background: #101010;
   box-shadow:
     inset var(--hairline) var(--hairline) 0 0 var(--panel-darken-3),
     inset calc(-1 * var(--hairline)) calc(-1 * var(--hairline)) 0 0 var(--panel-lighten-max);
 }
-.bc-screen {
+/* One over the other, and hidden ones keep their size, so that what runs in
+   them is laid out for the window they will be seen in. */
+.bc-shell { position: absolute; inset: 0; visibility: hidden; }
+.bc-shell[data-shown="true"] { visibility: visible; }
+.bc-screen { position: absolute; inset: 4px 2px 4px 6px; overflow: hidden; }
+
+.bc-tabs {
+  flex: none;
+  display: flex;
+  align-items: stretch;
+  height: 24px;
+  padding: 3px 4px 0;
+  background: var(--panel);
+  color: var(--panel-text);
+}
+.bc-tablist { flex: 0 1 auto; min-width: 0; display: flex; gap: 2px; overflow-x: auto; scrollbar-width: none; }
+.bc-tab {
+  flex: 0 0 auto;
+  width: 92px;
+  display: flex;
+  background: var(--panel-darken-1);
+  box-shadow:
+    inset var(--hairline) var(--hairline) 0 0 var(--panel-lighten-max),
+    inset calc(-1 * var(--hairline)) 0 0 0 var(--panel-darken-3);
+}
+.bc-tab[data-selected="true"] { background: var(--list-selected); color: var(--list-selected-text); }
+.bc-tabs button {
+  border: none;
+  background: none;
+  color: inherit;
+  font: inherit;
+  cursor: default;
+}
+.bc-tab > [role="tab"] {
   flex: 1 1 auto;
   min-width: 0;
-  min-height: 0;
-  margin: 4px 2px 4px 6px;
+  padding: 0 8px;
   overflow: hidden;
+  text-align: left;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.bc-tab-close, .bc-tab-new { flex: none; width: 20px; padding: 0; }
+.bc-tab-new { width: 24px; }
+.bc-tabs button:disabled { color: var(--panel-text-disabled); }
+.bc-tabs button:focus-visible { outline: calc(2 * var(--hairline)) solid var(--navigation); outline-offset: -2px; }
+@media (pointer: coarse) {
+  .bc-tabs { height: 36px; }
+  .bc-tab { width: 116px; }
+  .bc-tab-close, .bc-tab-new { width: 36px; }
 }
 .bc-notice {
   position: absolute;

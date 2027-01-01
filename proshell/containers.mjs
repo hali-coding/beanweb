@@ -1,4 +1,4 @@
-import { containerBody, containerName, execBody, LABEL_USER, SHELL_USER, terminalSize, volumeName } from './plan.mjs'
+import { containerBody, containerName, execBody, LABEL_USER, SHELL, SHELL_USER, terminalSize, volumeName } from './plan.mjs'
 
 /**
  * Every user's container: made on first use, stopped when nobody has had a
@@ -32,7 +32,9 @@ const already = (err) => {
   if (err.statusCode !== 304 && err.statusCode !== 404) throw err
 }
 
-export function createContainers({ docker, image, limits, maxRunning, ceiling = null, keeps, maxWindows = 8, now = Date.now, log = () => {} }) {
+const TMUX = ['tmux', '-L', 'beancontainer']
+
+export function createContainers({ docker, image, limits, maxRunning, ceiling = null, keeps, maxWindows = 16, now = Date.now, log = () => {} }) {
   /** user -> Map(window id -> { exec }), the exec missing while it is being opened */
   const windows = new Map()
   /** user -> when their last window went */
@@ -110,19 +112,23 @@ export function createContainers({ docker, image, limits, maxRunning, ceiling = 
     await exec.start({ Detach: true })
   }
 
-  /** Waited for, so that it cannot catch the window about to be opened. */
-  async function detachAll(user) {
-    const exec = await docker
-      .getContainer(containerName(user))
-      .exec({ Cmd: ['tmux', '-L', 'beancontainer', 'detach-client', '-s', 'main'], User: SHELL_USER, AttachStdout: true, Tty: true })
+  /** Run something in the user's container to its end, or for five seconds; what it said. */
+  async function run(user, Cmd) {
+    const exec = await docker.getContainer(containerName(user)).exec({ Cmd, User: SHELL_USER, AttachStdout: true, Tty: true })
     const stream = await exec.start({ hijack: true, stdin: false, Tty: true })
+    let said = ''
     await new Promise((resolve) => {
       const timer = setTimeout(resolve, 5000)
       const done = () => (clearTimeout(timer), resolve())
-      stream.on('end', done).on('close', done).on('error', done).resume()
+      stream.on('data', (chunk) => (said += chunk)).on('end', done).on('close', done).on('error', done)
     })
     stream.destroy()
+    return said
   }
+
+  /** Waited for, so that it cannot catch the window about to be opened. */
+  const detachAll = (user) =>
+    run(user, ['sh', '-c', `${TMUX.join(' ')} list-clients -F '#{client_name}' | while read -r c; do ${TMUX.join(' ')} detach-client -t "$c"; done`])
 
   async function remove(user) {
     await docker.getContainer(containerName(user)).remove({ force: true, v: true }).catch(gone)
@@ -140,11 +146,11 @@ export function createContainers({ docker, image, limits, maxRunning, ceiling = 
      * it. `limits` are an administrator's, for a container this starts. `hasLeft` is asked once it is this window's turn: one that closed while it
      * waited behind a stop must not start the container again.
      */
-    open: (user, id, cols, rows, username, { limits: chosen = {}, hasLeft = () => false } = {}) =>
+    open: (user, id, cols, rows, username, { shell = 'main', limits: chosen = {}, hasLeft = () => false } = {}) =>
       queued(user, async () => {
         if (hasLeft()) throw new Refused('The window has closed.')
-        if (count(user) >= maxWindows) throw new Refused('Your BeanContainer is open in too many windows.')
-        if (windows.get(user)?.has(id)) throw new Refused('That window is already connected.')
+        if (count(user) >= maxWindows) throw new Refused('Your BeanContainer is open in too many tabs.')
+        if (windows.get(user)?.has(id)) throw new Refused('That tab is already connected.')
         // Counted from here, so that it is not idle while its user comes back.
         const window = { exec: null }
         if (!windows.has(user)) windows.set(user, new Map())
@@ -152,7 +158,7 @@ export function createContainers({ docker, image, limits, maxRunning, ceiling = 
         let exec, stream
         try {
           await ensureRunning(user, username, chosen)
-          exec = await docker.getContainer(containerName(user)).exec(execBody(id))
+          exec = await docker.getContainer(containerName(user)).exec(execBody(id, shell))
           stream = await exec.start({ hijack: true, stdin: true, Tty: true })
         } catch (err) {
           closed(user, id)
@@ -172,6 +178,24 @@ export function createContainers({ docker, image, limits, maxRunning, ceiling = 
             detach(user, id).catch(() => undefined)
           },
         }
+      }),
+
+    /** The shells there are, oldest first, and what each is running. None in a container that is stopped. */
+    async shells(user) {
+      if (!(await inspect(user))?.State.Running) return []
+      const said = await run(user, [...TMUX, 'list-sessions', '-F', '#{session_created} #{session_name} #{pane_current_command}'])
+      return said
+        .split(/\r?\n/)
+        .map((line) => /^(\d+) (\S+) ?(.*)$/.exec(line))
+        .filter((m) => m && SHELL.test(m[2]))
+        .sort((a, b) => a[1] - b[1])
+        .map(([, , name, command]) => ({ name, command }))
+    },
+
+    /** End one shell and what runs in it. The others, and the container, stay. */
+    end: (user, shell) =>
+      queued(user, async () => {
+        if ((await inspect(user))?.State.Running) await run(user, [...TMUX, 'kill-session', '-t', `=${shell}`])
       }),
 
     async resize(user, id, cols, rows) {
