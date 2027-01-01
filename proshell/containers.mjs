@@ -50,10 +50,21 @@ export const LIST = `${TMUX.join(' ')} list-sessions -F '#{session_created} #{se
   echo "$at $name $state $program"
 done`
 
-/** End the shell named $1. Under gVisor its bash can outlive its terminal, so it is told as well. */
+/**
+ * End the shell named $1. Under gVisor its bash can outlive its terminal, and
+ * one signal does not always end it: so it is told until it goes, and after two
+ * seconds made to.
+ */
 export const END = `pids="$(${TMUX.join(' ')} list-panes -s -t "=$1:" -F '#{pane_pid}')" || exit 0
 ${TMUX.join(' ')} kill-session -t "=$1"
-kill -HUP $pids 2>/dev/null`
+for pid in $pids; do
+  tries=0
+  while kill -HUP "$pid" 2>/dev/null; do
+    tries=$((tries + 1))
+    [ "$tries" -le 10 ] || { kill -KILL "$pid"; break; }
+    sleep 0.2
+  done
+done`
 
 export function createContainers({ docker, image, limits, maxRunning, ceiling = null, keeps, maxWindows = 16, now = Date.now, log = () => {} }) {
   /** user -> Map(window id -> { exec }), the exec missing while it is being opened */

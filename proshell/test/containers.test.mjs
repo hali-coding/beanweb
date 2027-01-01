@@ -349,6 +349,12 @@ test('tells a prompt from a program, and ends a shell with all in it', { skip: s
   sh(END, 'end', 'tab-0000000a')
   sh(END, 'end', 'tab-0000000b')
   await until(/^\d+ main idle bash\n$/)
-  for (let i = 0; i < 100 && alive(); i++) await new Promise((r) => setTimeout(r, 50))
   assert.equal(alive(), false, 'its bash is gone too')
+
+  tmux('new-session', '-d', '-s', 'tab-0000000c', `exec sh -c 'trap "" HUP; while :; do sleep 0.1; done'`)
+  await until(/tab-0000000c busy/)
+  const deaf = tmux('list-panes', '-t', '=tab-0000000c:', '-F', '#{pane_pid}').trim()
+  sh(END, 'end', 'tab-0000000c')
+  for (let i = 0; i < 20 && spawnSync('kill', ['-0', deaf]).status === 0; i++) await new Promise((r) => setTimeout(r, 50))
+  assert.notEqual(spawnSync('kill', ['-0', deaf]).status, 0, 'nor does one that hears no hangup stay')
 })
