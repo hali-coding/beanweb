@@ -355,7 +355,7 @@ export function BeanContainer({ windowId: win }: AppProps) {
       const shells = await containerApi.shells()
       const shell = shells?.find((s) => s.name === tab.name)
       // Asked every time. Not known counts as busy: it may be somebody's work.
-      const busy = !shells || !!shell?.busy
+      const busy = !shell || shell.busy
       const text = busy
         ? `${shell?.command || 'Something'} may still be running in Shell ${tab.number}. Closing the tab ends it.`
         : `Close Shell ${tab.number}? Anything it runs in the background ends too.`
