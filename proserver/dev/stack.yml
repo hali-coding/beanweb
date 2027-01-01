@@ -9,6 +9,23 @@ services:
       PUBLIC_ORIGIN: ${PUBLIC_ORIGIN}
       BEANCONTAINER: ${WITH_BEANCONTAINER}
     restart: 'no'
+  # Two S3 servers, as they differ in what they check before replacing a file.
+  # Only reached by the Pro server; the keys are in stack.env.
+  rustfs:
+    image: rustfs/rustfs:1.1.0@sha256:2b7ab5b97481d4670de29826b09999ec809ad94e1825cec39642023477742620
+    environment:
+      RUSTFS_ACCESS_KEY: ${DEV_S3_KEY}
+      RUSTFS_SECRET_KEY: ${DEV_S3_SECRET}
+    restart: 'no'
+  # Started apart from the rest: MinIO no longer publishes images, and its last one may go as well.
+  minio:
+    profiles: [minio]
+    image: ${MINIO_IMAGE:-quay.io/minio/minio:RELEASE.2025-09-07T16-13-09Z}
+    command: server /data
+    environment:
+      MINIO_ROOT_USER: ${DEV_S3_KEY}
+      MINIO_ROOT_PASSWORD: ${DEV_S3_SECRET}
+    restart: 'no'
   shellsd:
     restart: 'no'
   proshell:

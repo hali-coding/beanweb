@@ -63,6 +63,16 @@ jobs:
         options: >-
           --health-cmd "pg_isready -U beanweb" --health-interval 5s
           --health-timeout 3s --health-retries 20
+      # What the S3 drives are tested against. Thrown away with the job, keys and all.
+      rustfs:
+        image: rustfs/rustfs:1.1.0@sha256:2b7ab5b97481d4670de29826b09999ec809ad94e1825cec39642023477742620
+        env:
+          RUSTFS_ACCESS_KEY: beanweb-test-key
+          RUSTFS_SECRET_KEY: beanweb-test-secret
+        ports: ['9000:9000']
+        options: >-
+          --health-cmd "curl -sf http://127.0.0.1:9000/health" --health-interval 5s
+          --health-timeout 3s --health-retries 20
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -84,6 +94,9 @@ jobs:
         working-directory: proserver
         env:
           TEST_DATABASE_URL: postgres://beanweb:ci@localhost:5432/beanweb_test
+          TEST_S3_ENDPOINT: http://localhost:9000
+          TEST_S3_ACCESS_KEY: beanweb-test-key
+          TEST_S3_SECRET_KEY: beanweb-test-secret
         run: npm test
 
   proapps:
