@@ -11,8 +11,8 @@ import './beancontainer.css'
  * Preferences…*. They belong to the container and not to this browser, so the
  * server keeps them.
  *
- * Unlike the desktop's own Preferences, nothing counts until *Save*. Closing
- * with a choice unsaved asks.
+ * Unlike the desktop's own Preferences, nothing counts until *Confirm*, which
+ * saves and closes. Closing any other way with a choice unsaved asks.
  */
 
 const KEEP = [30, 120, 480, 1440]
@@ -35,7 +35,6 @@ export function ContainerPreferences({ windowId }: AppProps) {
   const [saved, setSaved] = useState<number | null | undefined>(undefined)
   /** What is marked here. */
   const [keep, setKeep] = useState<number | null | undefined>(undefined)
-  const [done, setDone] = useState(false)
   const [busy, setBusy] = useState(true)
   const [problem, setProblem] = useState('')
   const group = useId()
@@ -59,7 +58,6 @@ export function ContainerPreferences({ windowId }: AppProps) {
     try {
       await containerApi.keep(keep)
       setSaved(keep)
-      setDone(true)
       return true
     } catch (e) {
       setProblem((e as Error).message)
@@ -67,6 +65,11 @@ export function ContainerPreferences({ windowId }: AppProps) {
     } finally {
       setBusy(false)
     }
+  }
+
+  /** Past the guard, which would ask about what has just been saved. */
+  const confirm = async () => {
+    if (!dirty || (await save())) useDesktop.getState().closeWindow(windowId)
   }
 
   useCloseGuard(windowId, async () => {
@@ -90,10 +93,7 @@ export function ContainerPreferences({ windowId }: AppProps) {
                 value={String(m)}
                 checked={keep === m}
                 disabled={busy}
-                onChange={() => {
-                  setKeep(m)
-                  setDone(false)
-                }}
+                onChange={() => setKeep(m)}
               />
             ))}
           </div>
@@ -105,9 +105,9 @@ export function ContainerPreferences({ windowId }: AppProps) {
         </p>
       </Box>
       <div className="bc-prefs-foot">
-        {problem ? <span role="alert">{problem}</span> : <span role="status">{done ? 'Saved.' : ''}</span>}
-        <Button isDefault disabled={!dirty || busy} onClick={() => void save()}>
-          Save
+        {problem && <span role="alert">{problem}</span>}
+        <Button isDefault disabled={keep === undefined || busy} onClick={() => void confirm()}>
+          Confirm
         </Button>
       </div>
     </div>

@@ -181,28 +181,31 @@ describe('the window', () => {
     expect(FakeSocket.all).toHaveLength(2)
   })
 
-  it('has its settings in a window of their own, which count once saved', async () => {
+  it('has its settings in a window of their own, which Confirm saves and closes', async () => {
     kept = 90
     await openWindow()
     menu('Container', 'Preferences…')
     const radio = (name: string) => screen.getByRole<HTMLInputElement>('radio', { name })
-    const save = () => screen.getByRole<HTMLButtonElement>('button', { name: 'Save' })
+    const confirm = () => screen.getByRole<HTMLButtonElement>('button', { name: 'Confirm' })
     await waitFor(() => expect(radio('90 minutes').checked).toBe(true))
     expect(screen.getAllByRole('radio').map((r) => (r as HTMLInputElement).value)).toEqual(['30', '90', '120', '480', '1440', 'null'])
-    expect(save().disabled).toBe(true)
     fireEvent.click(radio('Until I stop it'))
     expect(asked).toEqual([])
     answer = () => Response.json({ error: 'No.' }, { status: 502 })
-    fireEvent.click(save())
+    fireEvent.click(confirm())
     expect((await screen.findByRole('alert')).textContent).toBe('No.')
-    await waitFor(() => expect(save().disabled).toBe(false))
+    await waitFor(() => expect(confirm().disabled).toBe(false))
     answer = () => Response.json({ ok: true })
-    fireEvent.click(save())
-    await screen.findByText('Saved.')
+    fireEvent.click(confirm())
+    await waitFor(() => expect(screen.queryByRole('radio')).toBeNull())
     expect(asked).toEqual(Array(2).fill(['/api/pro/container/keep', { minutes: null }]))
-    expect(save().disabled).toBe(true)
-    fireEvent.click(radio('30 minutes'))
-    expect(screen.queryByText('Saved.')).toBeNull()
+    expect(useDesktop.getState().alerts).toEqual([])
+    // With nothing changed it only closes.
+    menu('Container', 'Preferences…')
+    await waitFor(() => expect(confirm().disabled).toBe(false))
+    fireEvent.click(confirm())
+    await waitFor(() => expect(screen.queryByRole('radio')).toBeNull())
+    expect(asked).toHaveLength(2)
   })
 
   it('asks before closing its settings over an unsaved choice', async () => {
