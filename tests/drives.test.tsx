@@ -348,7 +348,8 @@ describe('in Tracker', () => {
     await start()
     tracker('/files')
     await waitFor(() => expect(rows()).toHaveLength(3))
-    expect(files().querySelector('.tracker-status')!.textContent).toContain('1 left out')
+    // Said once the folder has been read, which is just after its files are there.
+    await waitFor(() => expect(files().querySelector('.tracker-status')!.textContent).toContain('1 left out'))
     expect(row('photo.jpg').textContent).toContain('3.0 MiB')
     fireEvent.doubleClick(row('a.txt'))
     await waitFor(() => expect($$<HTMLTextAreaElement>('textarea').some((t) => t.value === 'first')).toBe(true))
