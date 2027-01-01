@@ -4,7 +4,7 @@ import { createServer } from 'node:http'
 import { createServer as createTcp } from 'node:net'
 import { createHmac, randomUUID } from 'node:crypto'
 import { WebSocket, WebSocketServer } from 'ws'
-import { needsDb, startApp } from './helpers.mjs'
+import { needsDb, signedIn, startApp } from './helpers.mjs'
 import * as directory from '../directory.mjs'
 import * as store from '../store.mjs'
 import { containerKey, createContainers } from '../containers.mjs'
@@ -22,13 +22,15 @@ async function startBroker() {
     const [data, mac] = String(req.headers['x-beanweb-identity']).split('.')
     assert.equal(mac, createHmac('sha256', SECRET).update(data).digest('base64url'))
     assert.equal(req.headers.cookie, undefined, 'the session must stop at proserver')
-    return JSON.parse(Buffer.from(data, 'base64url')).user
+    state.claims = JSON.parse(Buffer.from(data, 'base64url'))
+    return state.claims.user
   }
   const server = createServer(async (req, res) => {
     let body = ''
     for await (const c of req) body += c
     seen.push([req.method, req.url, who(req), body])
     res.writeHead(state.down ? 500 : 200)
+    if (req.url === '/running' && !state.down) return res.end(JSON.stringify({ ...state.overview, asked: assert.equal(state.claims.admin, true) }))
     res.end(JSON.stringify(state.down ? { error: 'broken' } : { ok: true, state: 'running' }))
   })
   server.on('upgrade', (req, socket, head) => {
@@ -194,6 +196,57 @@ describe('BeanContainer', needsDb, () => {
     await app.app.removeContainers()
     assert.deepEqual(broker.seen.at(-1).slice(1, 3), ['/erase', dee.key], 'the storage as well')
     assert.deepEqual(await store.containerRemovals(app.pool), [])
+  })
+
+  const MB = 1024 ** 2
+  const one = (user) => ({ user, windows: 1, idleSince: null, keep: 120, started: '2026-01-01T00:00:00Z', memory: 1024 * MB })
+
+  test('an Administrator sees whose run, and stops one', async () => {
+    const root = await signedIn(app, 'root', { role: 'administrator' })
+    const looker = await signedIn(app, 'looker', { role: 'auditor' })
+    const stranger = 'f'.repeat(32)
+    broker.overview = { running: [one(ada.key), one(stranger)], defaults: { memory: 1024 * MB, running: 4 }, ceiling: 5120 * MB }
+    const seen = (await looker.client.json('/api/pro/admin/containers')).body
+    assert.deepEqual(seen.running.map((c) => [c.key, c.user, c.memory, c.keep]), [[ada.key, Number(ada.user.id), 1024, 120], [stranger, null, 1024, 120]])
+    assert.deepEqual([seen.limits, seen.ceiling], [{ memory: 1024, running: 4 }, 5120])
+    const stop = (who, key) => who.client.json(`/api/pro/admin/containers/${key}/stop`, { method: 'POST' })
+    broker.seen.length = 0
+    assert.equal((await stop(looker, ada.key)).status, 403)
+    assert.equal((await stop(ada, ada.key)).status, 403)
+    assert.deepEqual(broker.seen, [])
+    assert.equal((await stop(root, ada.key)).status, 200)
+    assert.deepEqual(broker.seen.at(-1).slice(0, 3), ['POST', '/stop', ada.key])
+    assert.equal((await stop(root, stranger)).status, 200, 'one left behind still takes up room')
+    assert.equal((await stop(root, bob.key)).status, 409)
+    const { entries } = (await root.client.json('/api/pro/admin/audit')).body
+    assert.deepEqual(entries.slice(0, 2).map((e) => [e.action, e.target, e.actor]), [['container.stop', 'a deleted user', 'local:root'], ['container.stop', 'local:ada', 'local:root']])
+    broker.down = true
+    assert.equal((await stop(root, ada.key)).status, 502)
+    assert.equal((await root.client.json('/api/pro/admin/audit')).body.entries.filter((e) => e.action === 'container.stop').length, 2, 'never logged when it was not done')
+  })
+
+  test('the limits an Administrator sets go with the next window', async () => {
+    const root = await signedIn(app, 'boss', { role: 'administrator' })
+    broker.overview = { running: [], defaults: { memory: 1024 * MB, running: 4 }, ceiling: 5120 * MB }
+    const set = (running, memory) => root.client.json('/api/pro/admin/containers/limits', { method: 'PUT', body: JSON.stringify({ running, memory }) })
+    const sent = async () => {
+      const shell = await attach(ada.token)
+      await shell.until('hello')
+      shell.ws.terminate()
+      return broker.claims.limits
+    }
+    assert.deepEqual(await sent(), {})
+    for (const bad of [[0, 512], [1.5, 512], ['2', 512], [2, 100], [2, undefined], [6, 1024]]) assert.equal((await set(...bad)).status, 400, String(bad))
+    assert.match((await set(6, 1024)).body.error, /6144 MB.*5120 MB/)
+    assert.equal((await set(8, 512)).status, 200)
+    assert.deepEqual(await sent(), { memory: 512 * MB, running: 8 })
+    assert.deepEqual((await root.client.json('/api/pro/admin/containers')).body.limits, { memory: 512, running: 8 })
+    assert.equal((await set(2, 1024)).status, 200)
+    assert.deepEqual(await sent(), { running: 2 }, 'the server\'s own number is not written down')
+    broker.overview.ceiling = 1024 * MB
+    assert.equal((await set(4, 1024)).status, 200, 'and can always be gone back to')
+    assert.deepEqual(await sent(), {})
+    assert.match((await root.client.json('/api/pro/admin/audit')).body.entries[1].detail['at once'], /^2$/)
   })
 
   test('the session says so, and it is nothing but a shell', async () => {

@@ -44,6 +44,8 @@ const createContainers = HAS_CONTAINERS ? (await import('./containers.mjs')).cre
 
 const GROUP_NAME = /^[^\s,][^,]{0,99}$/
 /** One record or payload per request; the quotas bound the total. */
+/** Less than this and a shell with an editor in it is killed. */
+const MIN_CONTAINER_MB = 256
 const MAX_VALUE_BYTES = 8 * 1024 * 1024
 const MAX_PAYLOAD_BYTES = 12 * 1024 * 1024
 
@@ -399,7 +401,7 @@ export function createApp({ config, pool, providers, recheckMs }) {
       // Not a sign of life: a window left open reconnects by itself.
       const ctx = await context(req, { touch: false })
       if (!ctx?.policy.allowContainer) return containers.refuse(req, socket, head, ctx)
-      containers.attach(req, socket, head, ctx, url.searchParams)
+      containers.attach(req, socket, head, ctx, url.searchParams, await store.containerLimits(pool))
     } catch (err) {
       console.error('[proserver] container attach:', err)
       refuse('500 Internal Server Error')
@@ -742,6 +744,57 @@ export function createApp({ config, pool, providers, recheckMs }) {
 
   act('DELETE', /^\/admin\/groups\/([^/]+)\/policies\/([^/]+)$/, 'policies.manage', async ({ by, params: [id, policy] }) => {
     await directory.setGroupPolicy(pool, by, numericId(id), numericId(policy), false)
+  })
+
+  /* Everyone's BeanContainer. A key is a hash and opens nothing: it is how to name one whose user is gone. */
+  const overview = () => {
+    if (!containers) throw new HttpError(404, 'This server has no BeanContainer.')
+    return containers.overview()
+  }
+  const owners = async () => {
+    const { rows } = await pool.query('SELECT id, provider, subject, username FROM users')
+    return new Map(rows.map((u) => [containers.key(u), u]))
+  }
+
+  view(/^\/admin\/containers$/, 'directory.read', async () => {
+    const [{ running, defaults, ceiling }, set, users] = await Promise.all([overview(), store.containerLimits(pool), owners()])
+    return {
+      running: running.map((c) => ({ ...c, user: users.has(c.key) ? Number(users.get(c.key).id) : null })),
+      limits: { memory: set.memory ?? defaults.memory, running: set.running ?? defaults.running },
+      defaults,
+      ceiling,
+    }
+  })
+
+  act('PUT', /^\/admin\/containers\/limits$/, 'containers.manage', async ({ by, req }) => {
+    const { defaults, ceiling } = await overview()
+    const body = await readJson(req)
+    const whole = (v, least, most) => Number.isInteger(v) && v >= least && v <= most
+    if (!whole(body.running, 1, 1000)) throw new HttpError(400, 'How many run at once is a whole number from 1 to 1000.')
+    if (!whole(body.memory, MIN_CONTAINER_MB, 1024 * 1024)) {
+      throw new HttpError(400, `The memory for each is a whole number of MB, and at least ${MIN_CONTAINER_MB}.`)
+    }
+    // The server's own numbers are always allowed: whoever set them set the rest too.
+    const own = body.running === defaults.running && body.memory === defaults.memory
+    if (!own && ceiling && body.running * body.memory > ceiling) {
+      throw new HttpError(
+        400,
+        `${body.running} containers of ${body.memory} MB are ${body.running * body.memory} MB, and this server has ${ceiling} MB for all of them. ` +
+          'Lower one of the two, or raise SHELLSD_MEMORY on the server.',
+      )
+    }
+    // Not written down when it is the server's own, so that it follows that if it changes.
+    const unless = (key) => (body[key] === defaults[key] ? null : body[key])
+    await directory.setContainerLimits(pool, by, { memory: unless('memory'), running: unless('running') })
+  })
+
+  act('POST', /^\/admin\/containers\/([0-9a-f]{32})\/stop$/, 'containers.manage', async ({ by, params: [key] }) => {
+    const { running } = await overview()
+    const user = (await owners()).get(key)
+    if (user) await directory.mayStopContainer(pool, by, user.id)
+    if (!running.some((c) => c.key === key)) throw new HttpError(409, 'That container has already stopped.')
+    await containers.stopKey(key)
+    await directory.audit(pool, by, 'container.stop', user ? `${user.provider}:${user.username}` : 'a deleted user')
   })
 
   /** How people sign in. Set in the server's configuration; never a secret here. */

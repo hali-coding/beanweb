@@ -6,6 +6,7 @@ import { useDesktop } from '@/store/desktop'
 import { Button, TextControl } from '@/widgets/controls'
 import { MenuBar, useContextMenu, type MenuDef, type MenuItem } from '@/widgets/Menu'
 import { ORGANIZATION, listInApps } from './appListing'
+import { containerColumns, LimitsSheet, mayLimit, useContainerActions, useContainers } from './OrgContainers'
 import { OrgProperties } from './OrgProperties'
 import { Picker } from './Picker'
 import {
@@ -28,6 +29,7 @@ import {
   day,
   describeEntry,
   describeSettings,
+  megabytes,
   fillable,
   FILTERS,
   holdersOf,
@@ -40,6 +42,7 @@ import {
   useOrg,
   when,
   type AuditEntry,
+  type OrgContainer,
   type OrgGroup,
   type OrgPolicy,
   type OrgProvider,
@@ -57,7 +60,7 @@ import './organization.css'
  * not allow greyed. The server is what refuses.
  */
 
-type Place = 'users' | `users:${string}` | 'groups' | 'policies' | 'roles' | 'signin' | 'log'
+type Place = 'users' | `users:${string}` | 'groups' | 'policies' | 'roles' | 'containers' | 'signin' | 'log'
 
 function NewUser({ providers, onClose }: { providers: OrgProvider[]; onClose: () => void }) {
   const groups = useOrg((s) => s.groups)
@@ -233,12 +236,12 @@ function Log() {
 }
 
 export function Organization() {
-  const { loaded, error, users, groups, policies, roles, providers, load } = useOrg()
+  const { loaded, error, users, groups, policies, roles, providers, containers, load } = useOrg()
   const [place, setPlace] = useState<Place>('users')
   const [query, setQuery] = useState('')
   const [filter, setFilter] = useState('all')
   const [selected, setSelected] = useState<number | string | null>(null)
-  const [sheet, setSheet] = useState<'user' | 'group' | 'policy' | OrgUser | null>(null)
+  const [sheet, setSheet] = useState<'user' | 'group' | 'policy' | 'limits' | OrgUser | null>(null)
   const menu = useContextMenu()
   useEffect(() => void load(), [load])
 
@@ -246,6 +249,8 @@ export function Organization() {
   const userActions = useUserActions(onPassword)
   const groupActions = useGroupActions()
   const policyActions = usePolicyActions()
+  const containerActions = useContainerActions()
+  const { now: shells, error: noShells } = useContainers(place === 'containers')
   const locals = useMemo(() => providers.filter((p) => p.kind === 'local'), [providers])
 
   const go = (to: Place) => {
@@ -266,6 +271,7 @@ export function Organization() {
     { to: 'groups', label: 'Groups' },
     { to: 'policies', label: 'Policies' },
     { to: 'roles', label: 'Roles' },
+    ...(containers ? [{ to: 'containers' as Place, label: 'Containers' }] : []),
     { to: 'signin', label: 'Sign-in' },
     ...(can('audit.read') ? [{ to: 'log' as Place, label: 'Log' }] : []),
   ]
@@ -282,6 +288,8 @@ export function Organization() {
   const group = place === 'groups' ? shownGroups.find((g) => g.id === selected) : undefined
   const policy = place === 'policies' ? shownPolicies.find((p) => p.id === selected) : undefined
   const role = place === 'roles' ? roles.find((r) => r.id === selected) : undefined
+  const container = place === 'containers' ? shells?.running.find((c) => c.key === selected) : undefined
+  const ownerOf = (c: OrgContainer) => users.find((u) => u.id === c.user)
   const openUser = (u: OrgUser) => openProperties({ kind: 'user', id: u.id }, u.displayName)
   const openGroup = (g: OrgGroup) => openProperties({ kind: 'group', id: g.id }, g.name)
   const openPolicy = (p: OrgPolicy) => openProperties({ kind: 'policy', id: p.id }, p.name)
@@ -289,6 +297,16 @@ export function Organization() {
   const forUser = (u: OrgUser): MenuItem[] => [{ label: 'Properties…', onSelect: () => openUser(u) }, { separator: true }, ...userActions(u)]
   const forGroup = (g: OrgGroup): MenuItem[] => [{ label: 'Properties…', onSelect: () => openGroup(g) }, { separator: true }, ...groupActions(g)]
   const forPolicy = (p: OrgPolicy): MenuItem[] => [{ label: 'Properties…', onSelect: () => openPolicy(p) }, { separator: true }, ...policyActions(p)]
+  const forContainer = (c: OrgContainer): MenuItem[] => {
+    const owner = ownerOf(c)
+    return [
+      { label: 'Properties…', disabled: !owner, onSelect: () => owner && openUser(owner) },
+      { separator: true },
+      ...containerActions(c, owner),
+    ]
+  }
+
+  const stop = container && containerActions(container, ownerOf(container))[0]
 
   const newUser: MenuItem = {
     label: 'New User…',
@@ -301,8 +319,8 @@ export function Organization() {
   const menus: MenuDef[] = [
     { title: 'Organization', items: [newUser, newGroup, newPolicy, { separator: true }, { label: 'Refresh', onSelect: () => void load() }] },
     {
-      title: user ? 'User' : group ? 'Group' : policy ? 'Policy' : role ? 'Role' : 'Selected',
-      items: user ? forUser(user) : group ? forGroup(group) : policy ? forPolicy(policy) : role ? [{ label: 'Properties…', onSelect: () => openRole(role) }] : [{ label: 'Nothing is selected', disabled: true }],
+      title: user ? 'User' : group ? 'Group' : policy ? 'Policy' : role ? 'Role' : container ? 'Container' : 'Selected',
+      items: user ? forUser(user) : group ? forGroup(group) : policy ? forPolicy(policy) : role ? [{ label: 'Properties…', onSelect: () => openRole(role) }] : container ? forContainer(container) : [{ label: 'Nothing is selected', disabled: true }],
     },
   ]
 
@@ -349,6 +367,10 @@ export function Organization() {
             ? shown(shownPolicies.length, policies.length, 'policy', 'policies')
           : place === 'roles'
             ? 'Open a role to see who holds it, and to give it to others.'
+            : place === 'containers'
+              ? shells
+                ? `${shells.running.length} of ${shells.limits.running} running. Each gets ${megabytes(shells.limits.memory)} of memory when it starts.`
+                : ''
             : place === 'signin'
               ? 'Set on the server, in its .env file.'
               : 'Newest first.'
@@ -393,6 +415,12 @@ export function Organization() {
               <Button disabled={newHere.disabled} onClick={newHere.onSelect}>
                 {newHere.label}
               </Button>
+            </div>
+          ) : null}
+          {place === 'containers' ? (
+            <div className="b-toolbar">
+              <Button disabled={!stop || stop.disabled} onClick={stop?.onSelect}>Stop…</Button>
+              <Button disabled={!shells || !mayLimit()} onClick={() => setSheet('limits')}>Limits…</Button>
             </div>
           ) : null}
           {onUsers ? (
@@ -458,6 +486,24 @@ export function Organization() {
               }}
               empty=""
             />
+          ) : place === 'containers' ? (
+            <Table
+              label="Containers"
+              columns={containerColumns(ownerOf)}
+              rows={shells?.running ?? []}
+              id={(c) => c.key}
+              selected={selected}
+              onSelect={(c) => setSelected(c.key)}
+              onOpen={(c) => {
+                const owner = ownerOf(c)
+                if (owner) openUser(owner)
+              }}
+              onMenu={(e, c) => {
+                setSelected(c.key)
+                menu.open(e, forContainer(c))
+              }}
+              empty={noShells ?? (shells ? 'No container is running.' : 'Asking the server…')}
+            />
           ) : place === 'signin' ? (
             <Table label="Sign-in" columns={SIGN_IN} rows={providers} id={(p) => p.id} unsorted empty="" />
           ) : (
@@ -473,6 +519,8 @@ export function Organization() {
         <NewGroup onClose={() => setSheet(null)} />
       ) : sheet === 'policy' ? (
         <NewPolicy onClose={() => setSheet(null)} />
+      ) : sheet === 'limits' ? (
+        shells && <LimitsSheet now={shells} onClose={() => setSheet(null)} />
       ) : sheet ? (
         <PasswordSheet user={sheet} onClose={() => setSheet(null)} />
       ) : null}

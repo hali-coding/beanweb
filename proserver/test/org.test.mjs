@@ -91,6 +91,9 @@ describe('roles', needsDb, () => {
       ['DELETE', `/users/${nobody}/roles/auditor`, undefined, [root]],
       ['PUT', `/groups/${nobody}/roles/auditor`, undefined, [root]],
       ['DELETE', `/groups/${nobody}/roles/auditor`, undefined, [root]],
+      ['GET', '/containers', undefined, [root, people, rules, audit]],
+      ['PUT', '/containers/limits', { running: 1, memory: 512 }, [root]],
+      ['POST', `/containers/${'a'.repeat(32)}/stop`, undefined, [root]],
       ['PUT', '/apps/com.example.x', undefined, [root]],
       ['POST', '/apps/com.example.x/rollback', undefined, [root]],
       ['DELETE', '/apps/com.example.x', undefined, [root]],
@@ -613,7 +616,7 @@ test('migrating a filled database keeps people, their desktops and their passwor
     await pool.query(`INSERT INTO group_policy (group_id) SELECT id FROM groups`)
     await pool.query(`INSERT INTO local_accounts (provider, username, display_name, groups, password_hash) VALUES ('local', 'bob', 'Bob', '{it}', 'hash')`)
 
-    assert.deepEqual(await migrate(pool), ['006_organization.sql', '007_one_name_each.sql', '008_beancontainer_role.sql', '009_named_policies.sql'])
+    assert.deepEqual(await migrate(pool), ['006_organization.sql', '007_one_name_each.sql', '008_beancontainer_role.sql', '009_named_policies.sql', '010_container_limits.sql'])
     const users = await directory.listUsers(pool)
     assert.deepEqual(users.map((u) => [u.provider, u.username, u.roles, u.groups, !!u.account]), [
       ['okta', 'ada', [], [], false],

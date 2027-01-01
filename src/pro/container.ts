@@ -35,6 +35,14 @@ async function kept(): Promise<number | null | undefined> {
   }
 }
 
+/** How long a container is kept, in words. */
+export function keepLabel(minutes: number | null): string {
+  if (minutes === null) return 'Until stopped'
+  const hours = minutes / 60
+  const [n, unit] = Number.isInteger(hours) ? [hours, 'hour'] : [minutes, 'minute']
+  return `${n} ${unit}${n === 1 ? '' : 's'}`
+}
+
 export const containerApi = {
   kept,
   keep: (minutes: number | null) => post('keep', { minutes }),

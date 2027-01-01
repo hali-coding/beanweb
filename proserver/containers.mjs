@@ -29,6 +29,7 @@ const RECHECK_MS = 30_000
 const PING_MS = 25_000
 const MAX_MESSAGE = 1024 * 1024
 const HIGH_WATER = 1024 * 1024
+const MB = 1024 * 1024
 
 /**
  * Whose container, as the broker knows them. The id and the identity both: a
@@ -41,15 +42,19 @@ export const containerKey = ({ id, provider, subject }) =>
 export function createContainers({ config, context, recheckMs = RECHECK_MS }) {
   const { url, secret } = config.containers
   const sockets = new WebSocketServer({ noServer: true, maxPayload: MAX_MESSAGE, perMessageDeflate: false })
-  const headers = (key, name) => ({
-    'x-beanweb-identity': signIdentity(secret, { app: CONTAINER_APP, user: key, name, iat: Math.floor(Date.now() / 1000) }),
+  const headers = (claims) => ({
+    'x-beanweb-identity': signIdentity(secret, { app: CONTAINER_APP, ...claims, iat: Math.floor(Date.now() / 1000) }),
   })
+  /** About everyone's. The broker takes it for that and for no one container. */
+  const EVERYONE = { admin: true }
 
   /** One request to the broker, about one user's container. */
-  function call(key, method, path, body) {
+  const call = (key, method, path, body) => ask({ user: key }, method, path, body)
+
+  function ask(claims, method, path, body) {
     return new Promise((resolve, reject) => {
       const down = () => reject(new HttpError(503, 'BeanContainer is not running on this server right now.'))
-      const req = request(new URL(path, url), { method, headers: headers(key), timeout: 60_000 }, (res) => {
+      const req = request(new URL(path, url), { method, headers: headers(claims), timeout: 60_000 }, (res) => {
         let text = ''
         res.on('data', (c) => (text += c))
         res.on('error', down)
@@ -70,15 +75,24 @@ export function createContainers({ config, context, recheckMs = RECHECK_MS }) {
     })
   }
 
-  /** `ctx` has been checked: signed in, from our own page, allowed a container. */
-  function attach(req, socket, head, ctx, query) {
+  /**
+   * `ctx` has been checked: signed in, from our own page, allowed a container.
+   * `limits` are an administrator's, and go with every window: the one that
+   * starts a container is the one they are for.
+   */
+  function attach(req, socket, head, ctx, query, limits = {}) {
     const target = new URL('/attach', url)
     target.protocol = 'ws:'
+    const claims = {
+      user: containerKey(ctx.user),
+      name: ctx.user.username,
+      limits: { memory: limits.memory ? limits.memory * MB : undefined, running: limits.running ?? undefined },
+    }
     for (const name of ['id', 'cols', 'rows']) target.searchParams.set(name, query.get(name) ?? '')
 
     sockets.handleUpgrade(req, socket, head, (browser) => {
       browser.pause() // until there is somewhere for it to go
-      const broker = new WebSocket(target, { headers: headers(containerKey(ctx.user), ctx.user.username), perMessageDeflate: false })
+      const broker = new WebSocket(target, { headers: headers(claims), perMessageDeflate: false })
       let alive = true
       let typed = Date.now()
 
@@ -146,6 +160,18 @@ export function createContainers({ config, context, recheckMs = RECHECK_MS }) {
     /** The storage too, which a reset keeps. */
     erase: (user) => call(containerKey(user), 'POST', '/erase'),
     attach,
+    key: containerKey,
+    /** Everyone's that runs, by key, and the broker's own limits. Memory in MB. */
+    async overview() {
+      const { running, defaults, ceiling } = await ask(EVERYONE, 'GET', '/running')
+      const mb = (n) => Math.round(n / MB)
+      return {
+        running: running.map(({ user, memory, ...rest }) => ({ key: user, memory: mb(memory), ...rest })),
+        defaults: { ...defaults, memory: mb(defaults.memory) },
+        ceiling: ceiling && mb(ceiling),
+      }
+    },
+    stopKey: (key) => call(key, 'POST', '/stop'),
     /**
      * No shell for this one. Said on an open socket, because a page is not told
      * why a handshake failed: it would look like a lost connection, and be

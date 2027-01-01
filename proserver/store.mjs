@@ -451,6 +451,12 @@ export function purgeShared(pool, hours) {
 
 /* --- BeanContainer (containers.mjs) --------------------------------------- */
 
+/** What an administrator has set, each null where the server's own setting holds: `{ memory, running }`, memory in MB. */
+export async function containerLimits(db) {
+  const { rows } = await db.query('SELECT memory_mb AS memory, running FROM container_limits')
+  return rows[0]
+}
+
 /** The containers of users who are gone, as `{ id, provider, subject }`. */
 export async function containerRemovals(pool) {
   const { rows } = await pool.query(

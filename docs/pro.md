@@ -326,11 +326,20 @@ backup**, so work that matters belongs in a repository or on another machine.
 - They can run any program, and reach the internet from your server's address.
   They cannot reach the database, each other, or your private network.
 - Each has 1 GB of memory, one CPU, 5 GB of disk and 5 GB of storage, and four can run at once.
-  Nobody's container is stopped to make room: a fifth person is refused.
+  Nobody's container is stopped to make room: a fifth person is refused. An Administrator
+  can change the memory and the number (below).
   [proshell/README.md](../proshell/README.md) has the settings.
 - It runs in a privileged container with gVisor inside it. That is a strong
   boundary and not a perfect one, so give it to people you would trust with an
   account on the machine.
+
+**Seeing to them.** *Organization → Containers* lists every container that is running:
+whose it is, whether a window is open on it, and how long it keeps running. An
+Administrator can choose *Stop…* there, which ends what runs in it and keeps the files.
+*Limits…* sets how many may run at once and the memory for each. The two together
+have to fit in `SHELLSD_MEMORY`, which only the server's `.env` can change. Lowering
+them stops nobody: a container gets its new memory the next time it starts. Both are
+in the log.
 
 **Leaving it out altogether.** It does nothing until you turn it on. If a server
 must not be able to offer a shell at all, build without it:

@@ -5,14 +5,15 @@ import { IDENTITY_HEADER, verifyIdentity } from './identity.mjs'
 import { validKeep } from './keeps.mjs'
 
 /**
- * The broker's few routes, all of them about the one container the signed
- * header names:
+ * The broker's few routes, all but one of them about the one container the
+ * signed header names:
  *
  *   GET  /status                       none, stopped or running, and how long it is kept
  *   GET  /attach?id&cols&rows          (WebSocket) the shell
  *   POST /resize {id, cols, rows}      a window changed size
  *   POST /keep {minutes}               how long it runs unattended, null for always
  *   POST /stop, /reset, /erase
+ *   GET  /running                      everyone's, and this server's own limits; signed for an administrator
  *
  * The socket carries terminal bytes and nothing else, which is what xterm's
  * attach add-on speaks; that is why a resize is a request of its own. How it
@@ -37,7 +38,9 @@ export function createBroker({ containers, secret, log = () => {} }) {
   const server = createServer(async (req, res) => {
     try {
       if (req.url === '/health') return send(res, 200, { ok: true })
-      const user = who(req)?.user
+      const from = who(req)
+      if (from?.admin && `${req.method} ${req.url}` === 'GET /running') return send(res, 200, await containers.overview())
+      const user = from?.user
       if (!user) return send(res, 401, { error: 'not from the Pro server' })
       switch (`${req.method} ${req.url}`) {
         case 'GET /status':
@@ -75,7 +78,7 @@ export function createBroker({ containers, secret, log = () => {} }) {
     const url = new URL(req.url, 'http://x')
     const from = who(req)
     const id = url.searchParams.get('id') ?? ''
-    if (!from || url.pathname !== '/attach' || !WINDOW_ID.test(id)) {
+    if (!from?.user || url.pathname !== '/attach' || !WINDOW_ID.test(id)) {
       socket.end('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n')
       return
     }
@@ -94,7 +97,7 @@ export function createBroker({ containers, secret, log = () => {} }) {
     ws.close(code, reason)
   }
 
-  async function attach(ws, { user, name }, id, query) {
+  async function attach(ws, { user, name, limits }, id, query) {
     // What is typed while the container starts waits in the socket.
     ws.pause()
     let shell = null
@@ -104,7 +107,7 @@ export function createBroker({ containers, secret, log = () => {} }) {
       closed = true
       shell?.leave()
     })
-    shell = await containers.open(user, id, query.get('cols'), query.get('rows'), name, () => closed)
+    shell = await containers.open(user, id, query.get('cols'), query.get('rows'), name, { limits, hasLeft: () => closed })
     if (closed) return shell.leave()
 
     const { stream } = shell

@@ -3,7 +3,7 @@ import type { AppProps } from '@/apps/registry'
 import { useCloseGuard } from '@/lib/closeGuards'
 import { useDesktop } from '@/store/desktop'
 import { Box, Button, RadioButton } from '@/widgets/controls'
-import { containerApi } from './container'
+import { containerApi, keepLabel } from './container'
 import './beancontainer.css'
 
 /**
@@ -23,12 +23,7 @@ const choices = (now: number | null): (number | null)[] => [
   null,
 ]
 
-function label(minutes: number | null): string {
-  if (minutes === null) return 'Until I stop it'
-  const hours = minutes / 60
-  const [n, unit] = Number.isInteger(hours) ? [hours, 'hour'] : [minutes, 'minute']
-  return `${n} ${unit}${n === 1 ? '' : 's'}`
-}
+const label = (minutes: number | null) => (minutes === null ? 'Until I stop it' : keepLabel(minutes))
 
 export function ContainerPreferences({ windowId }: AppProps) {
   /** What the server has: undefined until it has said. */

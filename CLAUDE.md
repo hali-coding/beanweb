@@ -20,7 +20,7 @@ npm run build:pro  # the Pro edition       -> dist-pro/
 npm run preview    # serve the production build
 npm run build:pkgs # pack pkgs/* into installable .pkg files
 npm run typecheck  # types only
-npm test           # vitest run  (1018 tests)
+npm test           # vitest run  (1022 tests)
 npm run test:watch # vitest, watch mode
 ```
 
@@ -1394,10 +1394,14 @@ daemon of its own → the user's container. `proshell/README.md` is the referenc
 - **The container's own filesystem is the user's disk.** Nothing may remove a
   container but a reset, an erase (factory reset) or a deleted user, and `--overlay2=none` is what makes
   gVisor write to it at all rather than to memory.
-- **Only its own user's choice stops a container**: *Stop*, *Restart*, or the time
+- **Its own user's choice stops a container**: *Stop*, *Restart*, or the time
   they picked in *Container → Preferences…* passing with no window open
   (`proshell/keeps.mjs`, on a volume, as the broker restarts when nobody is there
-  to ask). Never another user wanting the room: a full server refuses.
+  to ask) -- or an Administrator's *Stop…*. Never another user wanting the room: a full server refuses.
+- **Organization's *Containers* goes through proserver** (`containers.manage`). Its
+  memory and count are in `container_limits`, null for the `.env` value, and travel in
+  the signed header of every attach: the broker has no database and no copy. Memory
+  changes only on a stopped container.
 - **`~/storage` is a volume, and only `erase` removes it.** `reset` must not. The
   mount is at `/storage` because the home folder's name is not known until
   `bean-init` has made the account; everything else goes by uid 1000, never by

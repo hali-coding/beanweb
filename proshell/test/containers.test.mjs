@@ -38,7 +38,8 @@ function fakeDocker() {
       return [...boxes.values()].filter((b) => b.running).map((b) => ({ Labels: b.body.Labels }))
     },
     getContainer: (name) => ({
-      async inspect() { return { State: { Running: box(name).running }, Created: 'then' } },
+      async inspect() { return { State: { Running: box(name).running, StartedAt: 'since' }, Created: 'then', HostConfig: box(name).body.HostConfig } },
+      async update(to) { assert.equal(box(name).running, false); calls.push(`update ${name}`); Object.assign(box(name).body.HostConfig, to) },
       async start() { calls.push(`start ${name}`); box(name).running = true },
       async stop() { if (!box(name).running) throw err(304); calls.push(`stop ${name}`); boxes.get(name).running = false },
       async remove() { box(name); calls.push(`remove ${name}`); boxes.delete(name) },
@@ -263,10 +264,46 @@ test('a window that closed while it waited does not undo a stop', async () => {
   ;(await containers.open(A, 'w1', 80, 24)).leave()
   let closed = false
   const stopping = containers.stop(A)
-  const late = containers.open(A, 'w2', 80, 24, 'ada', () => closed)
+  const late = containers.open(A, 'w2', 80, 24, 'ada', { hasLeft: () => closed })
   closed = true
   await stopping
   await assert.rejects(late, Refused)
   assert.equal((await containers.status(A)).state, 'stopped')
   await containers.open(A, 'w2', 80, 24) // and is not left counted
+})
+
+test('an administrator\'s limits hold for what starts after them, and stop nobody', async () => {
+  const { docker, containers } = setup()
+  const memory = () => docker.boxes.get(containerName(A)).body.HostConfig.Memory
+  await containers.open(A, 'w1', 80, 24)
+  await containers.open(B, 'w1', 80, 24)
+  await assert.rejects(containers.open(C, 'w1', 80, 24, 'c', { limits: { running: 2 } }), Refused)
+  await containers.open(C, 'w1', 80, 24, 'c', { limits: { running: 3, memory: 512 } })
+  assert.equal(docker.boxes.get(containerName(C)).body.HostConfig.Memory, 512)
+  await containers.open(A, 'w2', 80, 24, 'a', { limits: { running: 1, memory: 2048 } })
+  assert.equal(memory(), limits.memory, 'never changed under a running one')
+  await containers.stop(C)
+  await containers.stop(A)
+  await containers.open(A, 'w3', 80, 24, 'a', { limits: { memory: 2048 } })
+  assert.equal(memory(), 2048)
+  assert.equal(docker.boxes.get(containerName(A)).body.HostConfig.MemorySwap, 2048)
+  await containers.stop(A)
+  await containers.open(A, 'w4', 80, 24)
+  assert.equal(memory(), limits.memory, 'and back to this server\'s own')
+})
+
+test('the overview is every running container and this server\'s own limits', async () => {
+  const { clock, containers } = setup({ ceiling: 5 })
+  await containers.open(A, 'w1', 80, 24)
+  ;(await containers.open(B, 'w1', 80, 24)).leave()
+  await containers.keep(B, null)
+  const both = await containers.overview()
+  assert.deepEqual([both.defaults, both.ceiling], [{ memory: limits.memory, running: 2 }, 5])
+  const shared = { started: 'since', memory: limits.memory }
+  assert.deepEqual(both.running, [
+    { user: A, windows: 1, idleSince: null, keep: 1, ...shared },
+    { user: B, windows: 0, idleSince: clock.now, keep: null, ...shared },
+  ])
+  await containers.stop(B)
+  assert.deepEqual((await containers.overview()).running.map((c) => c.user), [A])
 })
