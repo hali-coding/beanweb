@@ -46,6 +46,19 @@ export function SharedDriveIcon({ size = 32, className }: IconProps) {
   )
 }
 
+/** A bucket: a drive with something to pour in. */
+export function DriveIcon({ size = 32, className }: IconProps) {
+  return (
+    <svg {...box(size)} className={className}>
+      <path d="M8 13C8 1 24 1 24 13" fill="none" stroke="#4b5468" strokeWidth="1.6" />
+      <path d="M4 12l3.5 16.5h17L28 12z" fill="#8fa4c8" stroke="#2f3d57" strokeWidth="1.5" strokeLinejoin="round" />
+      <path d="M5.3 18h21.4l-.9 4H6.2z" fill="#ffc900" />
+      <path d="M9 14.5l2 12" fill="none" stroke="#dce4f2" strokeWidth="1.6" strokeLinecap="round" />
+      <ellipse cx="16" cy="12" rx="12" ry="3.4" fill="#dce4f2" stroke="#2f3d57" strokeWidth="1.5" />
+    </svg>
+  )
+}
+
 export function TextFileIcon({ size = 32, className }: IconProps) {
   return (
     <svg {...box(size)} className={className}>

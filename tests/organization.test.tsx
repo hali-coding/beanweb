@@ -6,7 +6,7 @@ import { OPEN_POLICY, setPolicy } from '@/lib/policy'
 import { ORGANIZATION, listInApps } from '@/pro/appListing'
 import { installOrganization } from '@/pro/Organization'
 import { PROPERTIES } from '@/pro/OrgParts'
-import { describeEntry, resetOrg, useOrg, type OrgContainers, type OrgGroup, type OrgPolicy, type OrgUser, type Settings } from '@/pro/org'
+import { describeEntry, resetOrg, useOrg, type OrgContainers, type OrgDrive, type PersonalDrive, type OrgGroup, type OrgPolicy, type OrgUser, type Settings } from '@/pro/org'
 import { Desktop } from '@/shell/Desktop'
 import { useDesktop } from '@/store/desktop'
 import { useFs } from '@/store/fs'
@@ -17,13 +17,14 @@ import { useFs } from '@/store/fs'
  * refuses the rest is proserver/test/org.test.mjs.
  */
 
-const ALL = ['containers.manage', 'directory.read', 'users.manage', 'groups.manage', 'policies.manage', 'roles.manage', 'audit.read']
+const ALL = ['containers.manage', 'directory.read', 'users.manage', 'groups.manage', 'policies.manage', 'roles.manage', 'audit.read', 'drives.manage']
 const EVERYONE: Settings = {
   apps: ['tracker', 'com.example.crm'],
   allowInstall: false,
   allowFactoryReset: false,
   allowShutdown: false,
   sharedDrive: 'none',
+  allowOwnDrives: false,
   startup: 'own',
 }
 const rule = (id: number, name: string, over: Partial<OrgPolicy> = {}): OrgPolicy => ({
@@ -69,6 +70,7 @@ let sent: { call: string; body?: unknown }[]
 let refuse: string | null
 let shells: OrgContainers
 let hasShells: boolean
+let drives: (OrgDrive | PersonalDrive)[]
 
 function answer(path: string): unknown {
   if (path === '/users') return { self: 1, users }
@@ -86,6 +88,7 @@ function answer(path: string): unknown {
   if (path === '/providers') {
     return {
       containers: hasShells,
+      drives: true,
       providers: [
         { id: 'local', kind: 'local', label: 'Password', domains: [], requireGroups: [], minPassword: 10, maxAttempts: 5, lockMinutes: 15 },
         { id: 'okta', kind: 'oidc', label: 'Okta', domains: ['example.com'], requireGroups: [], issuer: 'https://id.example.com' },
@@ -93,6 +96,7 @@ function answer(path: string): unknown {
     }
   }
   if (path === '/containers') return shells
+  if (path === '/drives') return { drives }
   if (path.startsWith('/audit')) {
     const entry = { at: '2026-01-02T00:00:00Z', actor: 'ada', detail: null }
     if (path.endsWith('before=9')) return { entries: [{ ...entry, id: 4, action: 'group.create', target: 'Design' }] }
@@ -128,6 +132,13 @@ beforeEach(() => {
   sent = []
   refuse = null
   hasShells = true
+  drives = [
+    {
+      id: 'd1', owner: null, name: 'archive', endpoint: 'https://s3.test', region: 'us-east-1', bucket: 'acme', prefix: 'old/', pathStyle: true,
+      readOnly: false, keyHint: '…1234', safeWrites: true, everyone: 'none', groups: [{ id: 11, access: 'read' }],
+    },
+    { id: 'd2', owner: 2, name: 'bobs', endpoint: 'https://elsewhere.test' },
+  ]
   const shell = { started: '2026-01-02T10:00:00Z', memory: 1024 }
   shells = {
     running: [
@@ -691,5 +702,50 @@ describe('containers', () => {
     hasShells = false
     await act(() => useOrg.getState().load())
     expect(within(win).queryByRole('button', { name: 'Containers' })).toBeNull()
+  })
+})
+
+describe('drives', () => {
+  const openDrives = async () => {
+    const win = await open()
+    fireEvent.click(button('Drives', win))
+    await waitFor(() => expect(rowOf('archive', win)).toBeTruthy())
+    return win
+  }
+
+  it('lists the organisation’s, and of a personal one only whose it is and where it goes', async () => {
+    const win = await openDrives()
+    expect(rowOf('archive', win).textContent).toContain('1 group')
+    expect(rowOf('bobs', win).textContent).toBe('bobsBobOnly themelsewhere.test')
+    fireEvent.contextMenu(rowOf('bobs', win))
+    expect(menuItem('Properties…').disabled).toBe(true)
+    fireEvent.click(menuItem('Remove…'))
+    await waitFor(() => expect(document.querySelector('.b-alert-text')?.textContent).toContain('Bob loses it'))
+    fireEvent.click(alertButton('Remove'))
+    await waitFor(() => expect(sent.map((s) => s.call)).toEqual(['DELETE /drives/d2']))
+  })
+
+  it('gives one to a group, without touching its keys', async () => {
+    const win = await openDrives()
+    fireEvent.doubleClick(rowOf('archive', win))
+    await waitFor(() => expect(windowOf(/^archive$/)?.textContent).toContain('Who has it'))
+    const drive = windowOf(/^archive$/)
+    add('Add a group', 'Design', drive)
+    pick('Design', 'write', drive)
+    fireEvent.click(button('Remove Staff', drive))
+    fireEvent.click(button('Save', drive))
+    await waitFor(() => expect(sent).toHaveLength(1))
+    expect(sent[0]).toMatchObject({
+      call: 'PUT /drives/d1',
+      body: { name: 'archive', everyone: 'none', groups: [{ id: 10, access: 'write' }], accessKeyId: '', secretAccessKey: '' },
+    })
+    expect(sent[0].body).not.toHaveProperty('keyHint')
+    await waitFor(() => expect(windowOf(/^archive$/)).toBeFalsy())
+  })
+
+  it('are not there for someone who may not manage them', async () => {
+    as(['directory.read'])
+    const win = await open()
+    expect(within(win).queryByRole('button', { name: 'Drives' })).toBeNull()
   })
 })

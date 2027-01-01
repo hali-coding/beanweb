@@ -31,6 +31,7 @@ import { setAppTransport } from '@/lib/packages/transport'
 import { setOrgApps } from '@/lib/packages/orgApps'
 import { setSharedDrive } from '@/lib/sharedDrive'
 import { fetchSession, fetchState, logout, sharedApi, writeState } from './api'
+import { drivesDirty, flushDrives, startDrives } from './drives'
 import { sharedDrive, type ProSharedDrive } from './sharedDrive'
 import { serverBackend } from './serverBackend'
 import { serverPayloads } from './payloads'
@@ -154,7 +155,14 @@ async function boot() {
 
   // Asked for beside the user's own records rather than after them.
   const access = session.policy.sharedDrive
-  const mounted = access === 'none' ? null : mountSharedDrive()
+  const { drives, allowOwnDrives } = session.policy
+  const mounted = Promise.all([access === 'none' ? null : mountSharedDrive(), drives ? startDrives({ own: allowOwnDrives }) : null])
+  if (drives) {
+    registerPendingWriter(flushDrives)
+    window.addEventListener('beforeunload', (e) => {
+      if (drivesDirty()) e.preventDefault()
+    })
+  }
 
   if (session.policy.persist) {
     let state
@@ -216,7 +224,12 @@ async function boot() {
   setOrgApps(orgApps)
 
   // A slow drive appears when it has loaded; it does not hold up the desktop.
-  if (mounted) await Promise.race([mounted, new Promise((done) => setTimeout(done, SHARED_WAIT_MS))])
+  await Promise.race([mounted, new Promise((done) => setTimeout(done, SHARED_WAIT_MS))])
+
+  if (drives) {
+    const { installDrives } = await import('./installDrives')
+    installDrives()
+  }
 
   // Before the desktop, so that a startup list or a pin can name it; and here
   // even when it is not allowed, to take back what an earlier session listed.

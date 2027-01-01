@@ -10,8 +10,9 @@ import { OPEN_POLICY, setPolicy } from '@/lib/policy'
 import { setSignOutHandler } from '@/lib/session'
 import { setAppTransport } from '@/lib/packages/transport'
 import { setOrgApps } from '@/lib/packages/orgApps'
-import { setSharedDrive } from '@/lib/sharedDrive'
 import { setContainer } from '@/lib/container'
+import { addDrive, driveRoots, mountDrive } from '@/lib/drives'
+import { setOwnDrives } from '@/lib/ownDrives'
 
 /**
  * Both Zustand stores are module singletons, so state written by one test would
@@ -54,7 +55,9 @@ beforeEach(() => {
   setSignOutHandler(null)
   setAppTransport(null)
   setOrgApps(null)
-  setSharedDrive(null)
+  for (const root of driveRoots()) mountDrive(root, null)
+  addDrive.set(null)
+  setOwnDrives(null)
   setContainer(null)
   localStorage.clear()
   useDesktop.setState({

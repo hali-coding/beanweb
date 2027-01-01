@@ -2,13 +2,16 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { MenuBar, useContextMenu } from '@/widgets/Menu'
 import type { MenuDef, MenuItem } from '@/widgets/Menu'
 import { ScrollView } from '@/widgets/controls'
-import { FolderIcon, TextFileIcon, AppIcon, SharedDriveIcon, TrackerIcon } from '@/lib/icons'
+import { FolderIcon, TextFileIcon, AppIcon, DriveIcon, SharedDriveIcon, TrackerIcon } from '@/lib/icons'
 import type { FsNode } from '@/store/fs'
 import { seenAt, basename, dirname, joinPath, useFs } from '@/store/fs'
 import { useDesktop } from '@/store/desktop'
 import { useSettings } from '@/store/settings'
 import { copyNode, exportNode, importFiles, importFromHost } from '@/lib/transfer'
 import { SHARED_ROOT } from '@/lib/sharedDrive'
+import { addDrive, driveAt, getDrive, rootOf } from '@/lib/drives'
+import { fetchDocument } from '@/lib/documents'
+import { useFolder } from '@/lib/useFolder'
 import { pinMenuItem } from '@/lib/pins'
 import { startupMenuItem } from '@/lib/startup'
 import { appForFile, getApp, launchApp, registerApp, useApps } from './registry'
@@ -17,6 +20,7 @@ import './tracker.css'
 
 function iconFor(node: FsNode, size: number) {
   if (node.path === SHARED_ROOT && useFs.getState().shared) return <SharedDriveIcon size={size} />
+  if (rootOf(node.path) === node.path) return <DriveIcon size={size} />
   if (node.kind === 'dir') return <FolderIcon size={size} />
   if (node.kind === 'app') {
     const Icon = (node.appId && getApp(node.appId)?.icon) || AppIcon
@@ -28,6 +32,8 @@ function iconFor(node: FsNode, size: number) {
 const DOCUMENTS = '/boot/home/documents'
 
 function formatDate(ms: number) {
+  // A folder in a bucket is only a name, and has no date.
+  if (!ms) return ''
   return new Date(ms).toLocaleString(undefined, {
     year: 'numeric',
     month: 'short',
@@ -39,8 +45,9 @@ function formatDate(ms: number) {
 
 function sizeOf(node: FsNode) {
   if (node.kind === 'dir') return '--'
-  const bytes = node.content?.length ?? 0
-  return bytes < 1024 ? `${bytes} bytes` : `${(bytes / 1024).toFixed(1)} KiB`
+  const bytes = node.size ?? node.content?.length ?? 0
+  if (bytes < 1024) return `${bytes} bytes`
+  return bytes < 1024 * 1024 ? `${(bytes / 1024).toFixed(1)} KiB` : `${(bytes / 1024 / 1024).toFixed(1)} MiB`
 }
 
 /** One icon. Not a button while its name is a text field: a button's Space and Return would take the keys. */
@@ -116,9 +123,11 @@ export function Tracker({ windowId, args }: AppProps) {
   const mkdir = useFs((s) => s.mkdir)
   const remove = useFs((s) => s.remove)
   const rename = useFs((s) => s.rename)
-  // The organisation's drive, when there is one, and what may be done here.
-  const shared = useFs((s) => s.shared)
-  const here = useFs((s) => s.isShared(path))
+  // The drives there are, the one this is on, and what may be done here.
+  const drives = useFs((s) => s.drives)
+  const here = rootOf(path)
+  const folder = useFolder(path)
+  const { refresh } = folder
   const canWrite = useFs((s) => s.writable(path))
   const listOf = useFs((s) => s.list)
 
@@ -151,8 +160,10 @@ export function Tracker({ windowId, args }: AppProps) {
         // Whichever app claims the extension -- `.bas` the interpreter, `.svg`
         // Draw, and whatever an installed package registered. Anything
         // unclaimed is text, and opens in the editor.
-        const app = appForFile(node.name)
-        launchApp(app?.id ?? 'styledit', { path: node.path }, node.name)
+        const open = () => launchApp(appForFile(node.name)?.id ?? 'styledit', { path: node.path }, node.name)
+        const fetched = fetchDocument('Tracker', node.path)
+        if (!fetched) open()
+        else void fetched.then((ok) => ok && open())
       }
     },
     [navigate],
@@ -173,10 +184,12 @@ export function Tracker({ windowId, args }: AppProps) {
    * the *previous* selection when it ran -- the state has not committed yet.
    * Passing the path is what makes both routes act on the same file.
    */
-  // The drive itself is a fixture: what is in it can go, or be renamed.
-  const changeable = useCallback(
-    (target: string) => target !== '/' && !(shared && target === SHARED_ROOT) && useFs.getState().writable(target),
-    [shared],
+  // A drive itself is a fixture: what is in it can go, or be renamed.
+  const changeable = useCallback((target: string) => target !== '/' && rootOf(target) !== target && useFs.getState().writable(target), [])
+  /** A folder in a bucket is the start of each name in it, so renaming one would be copying everything. */
+  const renamable = useCallback(
+    (target: string) => changeable(target) && !(nodes[target]?.kind === 'dir' && driveAt(target)?.drive.lazy),
+    [changeable, nodes],
   )
 
   const finishRename = useCallback(
@@ -195,24 +208,30 @@ export function Tracker({ windowId, args }: AppProps) {
     [rename, showAlert],
   )
 
-  /** Copy to the other disk: to the drive's top from here, or back home. */
+  /** Copy to the top of a drive, or back home. */
   const copyAcross = useCallback(
-    async (target: string) => {
-      const to = useFs.getState().isShared(target) ? DOCUMENTS : SHARED_ROOT
+    async (target: string, to: string) => {
       if (to === DOCUMENTS && !useFs.getState().exists(DOCUMENTS)) mkdir(DOCUMENTS)
       const copy = await copyNode(target, to)
       setCopied(copy && `copied to ${copy}`)
     },
     [mkdir],
   )
-  const copyItem = useCallback(
-    (node: FsNode | undefined): MenuItem | null => {
-      if (!shared || !node || node.kind === 'app' || node.path === SHARED_ROOT || node.path === '/') return null
-      const back = useFs.getState().isShared(node.path)
-      if (!back && !shared.writable) return null
-      return { label: back ? 'Copy to My Documents' : 'Copy to Shared Drive', onSelect: () => void copyAcross(node.path) }
+  const copyItems = useCallback(
+    (node: FsNode | undefined): MenuItem[] => {
+      if (!node || node.kind === 'app' || node.path === '/' || rootOf(node.path) === node.path) return []
+      const from = rootOf(node.path)
+      return [
+        ...(from ? [{ label: 'Copy to My Documents', onSelect: () => void copyAcross(node.path, DOCUMENTS) }] : []),
+        ...Object.entries(drives)
+          .filter(([root, drive]) => root !== from && drive.writable)
+          .map(([root]) => ({
+            label: root === SHARED_ROOT ? 'Copy to Shared Drive' : `Copy to ${basename(root)}`,
+            onSelect: () => void copyAcross(node.path, root),
+          })),
+      ]
     },
-    [copyAcross, shared],
+    [copyAcross, drives],
   )
 
   const trashNode = useCallback(
@@ -224,8 +243,8 @@ export function Tracker({ windowId, args }: AppProps) {
       const answer = await showAlert(
         'warn',
         'Tracker',
-        useFs.getState().isShared(target)
-          ? `Delete "${node.name}" for everyone?\nIt is on the shared drive. This cannot be undone.`
+        driveAt(target)
+          ? `Delete "${node.name}" for everyone?\nIt is on ${driveAt(target)!.drive.name}. This cannot be undone.`
           : `Delete "${node.name}"?\nThis cannot be undone.`,
         ['Cancel', 'Delete'],
         1,
@@ -298,19 +317,34 @@ export function Tracker({ windowId, args }: AppProps) {
         ...(node.kind === 'text'
           ? [{ label: 'Export…', onSelect: () => exportNode(node.path) }]
           : []),
-        ...(copyItem(node) ? [copyItem(node)!] : []),
+        ...copyItems(node),
+        ...(getDrive(node.path)?.configure ? [{ label: 'Drive Settings…', onSelect: () => getDrive(node.path)?.configure?.() }] : []),
         { separator: true },
-        { label: 'Rename…', disabled: !changeable(node.path), onSelect: () => setRenaming(node.path) },
+        { label: 'Rename…', disabled: !renamable(node.path), onSelect: () => setRenaming(node.path) },
         { label: 'Move to Trash', disabled: !changeable(node.path), onSelect: () => void trashNode(node.path) },
       ]
     },
-    [changeable, copyItem, openNode, trashNode],
+    [changeable, copyItems, openNode, renamable, trashNode],
   )
+
+  // What is only here on a drive that is fetched as it is looked at, or where the drives are.
+  const driveItems: MenuItem[] = useMemo(() => {
+    const configure = driveAt(path)?.drive.configure
+    const add = addDrive.get()
+    return [
+      ...(folder.lazy ? [{ label: 'Refresh', onSelect: refresh }] : []),
+      ...(configure ? [{ label: 'Drive Settings…', onSelect: configure }] : []),
+      ...(atRoot && add ? [{ label: 'Add Drive…', onSelect: add }] : []),
+    ]
+    // `drives`: settings that were changed are a new drive under the same name.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [atRoot, drives, folder.lazy, path, refresh])
 
   const backgroundMenu: MenuItem[] = useMemo(
     () => [
       { label: 'New folder', shortcut: 'Alt+N', disabled: readOnly, onSelect: newFolder },
       { label: 'Import…', disabled: readOnly, onSelect: () => void importFromHost(path) },
+      ...driveItems,
       { separator: true },
       { label: 'Open Terminal here', onSelect: () => launchApp('terminal', { cwd: path }) },
       { label: 'Parent folder', disabled: atRoot, onSelect: () => navigate(dirname(path)) },
@@ -318,7 +352,7 @@ export function Tracker({ windowId, args }: AppProps) {
       { label: 'Icon view', checked: mode === 'icon', onSelect: () => setMode('icon') },
       { label: 'List view', checked: mode === 'list', onSelect: () => setMode('list') },
     ],
-    [atRoot, mode, navigate, newFolder, path, readOnly, setMode],
+    [atRoot, driveItems, mode, navigate, newFolder, path, readOnly, setMode],
   )
 
   // Right-clicking an item selects it first: every item action reads
@@ -346,7 +380,7 @@ export function Tracker({ windowId, args }: AppProps) {
           },
           {
             label: 'Rename…',
-            disabled: !selected || !nodes[selected] || !changeable(selected),
+            disabled: !selected || !nodes[selected] || !renamable(selected),
             onSelect: () => selected && setRenaming(selected),
           },
           {
@@ -361,7 +395,8 @@ export function Tracker({ windowId, args }: AppProps) {
             disabled: !exportable,
             onSelect: () => selected && exportNode(selected),
           },
-          ...(selected && copyItem(nodes[selected]) ? [copyItem(nodes[selected])!] : []),
+          ...(selected ? copyItems(nodes[selected]) : []),
+          ...(driveItems.length ? [{ separator: true }, ...driveItems] : []),
           { separator: true },
           { label: 'Close', shortcut: 'Alt+W', onSelect: () => void requestClose(windowId) },
         ],
@@ -371,7 +406,10 @@ export function Tracker({ windowId, args }: AppProps) {
         items: [
           { label: 'Parent folder', shortcut: 'Alt+Up', disabled: atRoot, onSelect: () => navigate(dirname(path)) },
           { label: 'Home', onSelect: () => navigate('/boot/home') },
-          ...(shared ? [{ label: 'Shared drive', onSelect: () => navigate(SHARED_ROOT) }] : []),
+          ...Object.keys(drives).map((root) => ({
+            label: root === SHARED_ROOT ? 'Shared drive' : basename(root),
+            onSelect: () => navigate(root),
+          })),
           { separator: true },
           {
             label: 'Open Terminal here',
@@ -387,7 +425,7 @@ export function Tracker({ windowId, args }: AppProps) {
         ],
       },
     ],
-    [atRoot, changeable, copyItem, readOnly, requestClose, shared, trashNode, exportable, mode, navigate, newFolder, nodes, openNode, path, selected, setMode, windowId],
+    [atRoot, changeable, copyItems, driveItems, drives, readOnly, renamable, requestClose, trashNode, exportable, mode, navigate, newFolder, nodes, openNode, path, selected, setMode, windowId],
   )
 
   const label = (node: FsNode) =>
@@ -426,7 +464,7 @@ export function Tracker({ windowId, args }: AppProps) {
         onContextMenu={(e) => context.open(e, backgroundMenu)}
       >
         {entries.length === 0 ? (
-          <p className="tracker-empty">{gone ? 'This folder is no longer here.' : 'This folder is empty.'}</p>
+          <p className="tracker-empty">{folder.reading ? 'Reading…' : (folder.problem ?? (gone ? 'This folder is no longer here.' : 'This folder is empty.'))}</p>
         ) : mode === 'icon' ? (
           entries.map((node) => (
             <TrackerIconItem
@@ -448,7 +486,7 @@ export function Tracker({ windowId, args }: AppProps) {
                 <th>Name</th>
                 <th>Size</th>
                 <th>Modified</th>
-                {here ? <th>Changed by</th> : null}
+                {here === SHARED_ROOT ? <th>Changed by</th> : null}
               </tr>
             </thead>
             <tbody>
@@ -468,7 +506,7 @@ export function Tracker({ windowId, args }: AppProps) {
                   </td>
                   <td>{sizeOf(node)}</td>
                   <td>{formatDate(node.modified)}</td>
-                  {here ? <td>{node.by}</td> : null}
+                  {here === SHARED_ROOT ? <td>{node.by}</td> : null}
                 </tr>
               ))}
             </tbody>
@@ -482,7 +520,9 @@ export function Tracker({ windowId, args }: AppProps) {
         {entries.length} item{entries.length === 1 ? '' : 's'}
         {selected && nodes[selected] ? ` — ${basename(selected)}` : ''}
         {copied ? ` — ${copied}` : ''}
-        {here && shared?.problem ? ` — ${shared.problem}` : ''}
+        {folder.refreshing && !folder.reading ? ' — reading…' : ''}
+        {folder.note ? ` — ${folder.note}` : ''}
+        {here && drives[here]?.problem && !(folder.problem && !entries.length) ? ` — ${drives[here].problem}` : ''}
         {here && !canWrite ? ' — read only' : ''}
       </div>
     </div>

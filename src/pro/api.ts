@@ -13,7 +13,8 @@
  */
 
 import type { Policy, PolicyUser } from '@/lib/policy'
-import type { SharedConflict, SharedNode } from '@/lib/sharedDrive'
+import type { DriveConflict, DriveNode, Version } from '@/lib/drives'
+import type { SharedNode } from '@/lib/sharedDrive'
 
 export const BASE_URL = '/api/pro'
 
@@ -84,6 +85,8 @@ export function parseSession(body: unknown): Session | null {
       persist: p.persist !== false,
       sharedDrive: p.sharedDrive === 'write' || p.sharedDrive === 'read' ? p.sharedDrive : 'none',
       allowContainer: p.allowContainer === true,
+      drives: p.drives === true,
+      allowOwnDrives: p.drives === true && p.allowOwnDrives === true,
     },
   }
 }
@@ -292,9 +295,10 @@ export interface SharedChanges {
   writable: boolean
 }
 
-export type SharedAnswer<T> =
+export type DriveAnswer<T> =
   | { ok: true; value: T }
-  | { ok: false; status: number; message: string; conflict?: SharedConflict }
+  | { ok: false; status: number; message: string; conflict?: DriveConflict }
+export type SharedAnswer<T> = DriveAnswer<T>
 
 function parseSharedNode(v: unknown): SharedNode | null {
   if (!isObj(v) || typeof v.path !== 'string' || !v.path.startsWith('/') || typeof v.version !== 'number') return null
@@ -309,9 +313,12 @@ function parseSharedNode(v: unknown): SharedNode | null {
   }
 }
 
-async function shared<T>(path: string, init: RequestInit, parse: (body: unknown) => T | null): Promise<SharedAnswer<T>> {
+const isVersion = (v: unknown): v is Version => typeof v === 'number' || typeof v === 'string'
+
+/** Ask a drive for something. A refusal is an answer, never thrown. */
+async function onDrive<T>(path: string, init: RequestInit, parse: (body: unknown) => T | null): Promise<DriveAnswer<T>> {
   try {
-    const res = await call(`/shared${path}`, init)
+    const res = await call(path, init)
     const body: unknown = await res.json().catch(() => null)
     if (res.ok) {
       const value = parse(body)
@@ -330,13 +337,15 @@ async function shared<T>(path: string, init: RequestInit, parse: (body: unknown)
       status: res.status,
       message,
       ...(res.status === 409 && c
-        ? { conflict: { version: typeof c.version === 'number' ? c.version : 0, by: typeof c.by === 'string' ? c.by : null, kind: c.kind === 'dir' || c.kind === 'text' ? c.kind : null } }
+        ? { conflict: { version: isVersion(c.version) ? c.version : 0, by: typeof c.by === 'string' ? c.by : null, kind: c.kind === 'dir' || c.kind === 'text' ? c.kind : null } }
         : {}),
     }
   } catch (e) {
     return { ok: false, status: 0, message: (e as Error).message }
   }
 }
+
+const shared = <T>(path: string, init: RequestInit, parse: (body: unknown) => T | null) => onDrive(`/shared${path}`, init, parse)
 
 const post = (body: unknown): RequestInit => ({
   method: 'POST',
@@ -373,4 +382,149 @@ export const sharedApi = {
   rename: (path: string, name: string) => shared('/rename', post({ path, name }), () => ({})),
   remove: (path: string, version: number) =>
     shared(`/node${at(path)}`, { method: 'DELETE', headers: { 'If-Match': String(version) } }, () => ({})),
+}
+
+/* --- S3 drives ------------------------------------------------------------ */
+
+/** What is kept about a drive, its keys aside: those go in and never come out. */
+export interface DriveSettings {
+  name: string
+  endpoint: string
+  region: string
+  bucket: string
+  /** The folder in the bucket that is the drive, or empty for all of it. */
+  prefix: string
+  pathStyle: boolean
+  readOnly: boolean
+}
+
+/** As typed. Both keys empty on a drive that has them leaves them as they are. */
+export interface DriveForm extends DriveSettings {
+  accessKeyId: string
+  secretAccessKey: string
+}
+
+/**
+ * Whether files there can be changed. `unsafe`: the storage server would replace
+ * a file whoever had changed it in between, so the drive is read only.
+ */
+export type DriveWrites = 'safe' | 'unsafe' | 'denied' | 'off'
+
+export interface DriveInfo {
+  id: string
+  name: string
+  mine: boolean
+  writable: boolean
+  /** One's own only. `keyHint` is the end of the key's id, null for one that cannot be read any more. */
+  settings?: DriveSettings & { keyHint: string | null }
+}
+
+export interface DriveListing {
+  nodes: DriveNode[]
+  /** Left out, for names that no path here can have. */
+  skipped: number
+  next: string | null
+}
+
+export function parseDriveSettings(v: unknown): (DriveSettings & { keyHint: string | null }) | null {
+  if (!isObj(v)) return null
+  const text = (key: string) => (typeof v[key] === 'string' ? (v[key] as string) : '')
+  return {
+    name: text('name'),
+    endpoint: text('endpoint'),
+    region: text('region'),
+    bucket: text('bucket'),
+    prefix: text('prefix'),
+    pathStyle: v.pathStyle === true,
+    readOnly: v.readOnly !== false,
+    keyHint: typeof v.keyHint === 'string' ? v.keyHint : null,
+  }
+}
+
+export const parseWrites = (body: unknown): DriveWrites =>
+  isObj(body) && (body.writes === 'safe' || body.writes === 'unsafe' || body.writes === 'off') ? body.writes : 'denied'
+
+/** Its name is a folder in the root here, whatever it is on the server. */
+const isName = (v: unknown): v is string => typeof v === 'string' && v !== '' && v !== '.' && v !== '..' && !v.includes('/')
+
+/** A request that is refused with a sentence for the user, thrown. */
+async function asked(path: string, method = 'GET', body?: unknown): Promise<unknown> {
+  const res = await call(path, {
+    method,
+    ...(body === undefined ? {} : { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }),
+  })
+  const answer: unknown = await res.json().catch(() => null)
+  if (res.ok) return answer
+  const message = res.status === 401 ? 'Your session has ended. Log in again to keep working.' : isObj(answer) && typeof answer.error === 'string' ? answer.error : null
+  throw new ProError(message ?? `The BeanWeb server said ${res.status}.`, res.status)
+}
+
+/** One's own drives, and the list of all one may use. */
+export const drivesApi = {
+  list: async (): Promise<DriveInfo[]> => {
+    const body = await asked('/drives')
+    return (isObj(body) && Array.isArray(body.drives) ? body.drives : []).flatMap((d): DriveInfo[] => {
+      if (!isObj(d) || typeof d.id !== 'string' || !isName(d.name) || d.name === 'boot' || d.name === 'shared') return []
+      const settings = d.mine === true ? parseDriveSettings(d.settings) : null
+      return [{ id: d.id, name: d.name, mine: d.mine === true, writable: d.writable === true, ...(settings ? { settings } : {}) }]
+    })
+  },
+  test: async (form: DriveForm, id?: string) => parseWrites(await asked('/drives/test', 'POST', { ...form, id })),
+  save: async (form: DriveForm, id?: string) => parseWrites(await asked(id ? `/drives/${id}` : '/drives', id ? 'PUT' : 'POST', form)),
+  remove: async (id: string) => void (await asked(`/drives/${id}`, 'DELETE')),
+  removeAll: async () => void (await asked('/drives', 'DELETE')),
+}
+
+function parseDriveNode(v: unknown): DriveNode | null {
+  if (!isObj(v) || typeof v.path !== 'string' || !v.path.startsWith('/') || v.path === '/' || !isVersion(v.version)) return null
+  if (v.kind !== 'dir' && v.kind !== 'text') return null
+  return {
+    path: v.path,
+    kind: v.kind,
+    version: v.version,
+    ...(typeof v.content === 'string' ? { content: v.content } : {}),
+    ...(typeof v.size === 'number' ? { size: v.size } : {}),
+    modified: typeof v.modified === 'number' ? v.modified : 0,
+  }
+}
+const parseMadeOnDrive = (body: unknown) => {
+  const node = isObj(body) ? parseDriveNode(body.node) : null
+  return node && { node }
+}
+
+/** What is in one drive. */
+export function driveApi(id: string) {
+  const base = `/drives/${encodeURIComponent(id)}`
+  return {
+    list: (path: string, token: string | null) =>
+      onDrive(`${base}/list${at(path)}${token ? `&token=${encodeURIComponent(token)}` : ''}`, {}, (body): DriveListing | null =>
+        isObj(body) && Array.isArray(body.nodes)
+          ? {
+              nodes: body.nodes.flatMap((n) => parseDriveNode(n) ?? []),
+              skipped: typeof body.skipped === 'number' ? body.skipped : 0,
+              next: typeof body.next === 'string' ? body.next : null,
+            }
+          : null,
+      ),
+    read: (path: string) =>
+      onDrive(`${base}/file${at(path)}`, {}, (body) => {
+        const made = parseMadeOnDrive(body)
+        return made?.node.content === undefined ? null : made
+      }),
+    downloadUrl: (path: string) => `${BASE_URL}${base}/download${at(path)}`,
+    write: (path: string, content: string, version: Version) =>
+      onDrive(
+        `${base}/file${at(path)}`,
+        {
+          method: 'PUT',
+          headers: { ...(version ? { 'If-Match': String(version) } : { 'If-None-Match': '*' }), 'Content-Type': 'text/plain;charset=utf-8' },
+          body: content,
+        },
+        parseMadeOnDrive,
+      ),
+    mkdir: (path: string) => onDrive(`${base}/folder`, post({ path }), parseMadeOnDrive),
+    rename: (path: string, name: string) => onDrive(`${base}/rename`, post({ path, name }), () => ({})),
+    remove: (path: string, version: Version) =>
+      onDrive(`${base}/node${at(path)}`, { method: 'DELETE', ...(version ? { headers: { 'If-Match': String(version) } } : {}) }, () => ({})),
+  }
 }

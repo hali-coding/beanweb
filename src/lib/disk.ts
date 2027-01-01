@@ -4,6 +4,7 @@ import { usePackages } from '@/store/packages'
 import { useSettings } from '@/store/settings'
 import { clearProgress } from '@/lib/beanchallenge/progress'
 import { getContainer } from '@/lib/container'
+import { getOwnDrives } from '@/lib/ownDrives'
 import { cancelInstalls, removePackage } from '@/lib/packages/install'
 
 /**
@@ -39,13 +40,14 @@ export function confirmFactoryReset(): Promise<boolean> {
  *   still being installed (`cancelInstalls`)
  * - Bean Challenge's progress
  * - a Pro user's Linux container and its storage, which are on the server
+ * - the S3 drives they added, and the keys to them; what is in the buckets stays
  *
  * Not `localStorage.clear()` plus a reload: a debounced write still pending
  * would land after the clear, and the packages store's open IndexedDB
  * connection would block a `deleteDatabase` indefinitely.
  *
- * Resolves to what could not be wiped, in words, or null. Only the container
- * can fail, being the one thing here that is somewhere else.
+ * Resolves to what could not be wiped, in words, or null. Only what is
+ * somewhere else can fail: the container, and the drives.
  */
 export async function factoryReset(): Promise<string | null> {
   // First, or an approved install still writing its payload is in no list
@@ -57,10 +59,16 @@ export async function factoryReset(): Promise<string | null> {
   const installed = usePackages.getState().installed.map((p) => p.manifest.id)
   for (const id of installed) await removePackage(id)
   clearProgress()
+  const left: string[] = []
+  try {
+    await getOwnDrives()?.disconnect()
+  } catch (e) {
+    left.push(`Your drives could not be disconnected. Remove them in Preferences.\n\n${(e as Error).message}`)
+  }
   try {
     await getContainer()?.erase()
   } catch (e) {
-    return `Your BeanContainer could not be reset, and still has everything that was in it.\n\n${(e as Error).message}`
+    left.push(`Your BeanContainer could not be reset, and still has everything that was in it.\n\n${(e as Error).message}`)
   }
-  return null
+  return left.join('\n\n') || null
 }

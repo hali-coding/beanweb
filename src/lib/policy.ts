@@ -46,6 +46,9 @@ export interface Policy {
   sharedDrive: 'none' | 'read' | 'write'
   /** A Linux container on the server (BeanContainer). The desktop edition has none. */
   allowContainer: boolean
+  /** S3 buckets as drives: whether there are any here, and whether the user may add their own. */
+  drives: boolean
+  allowOwnDrives: boolean
 }
 
 export const OPEN_POLICY: Policy = {
@@ -59,6 +62,8 @@ export const OPEN_POLICY: Policy = {
   persist: true,
   sharedDrive: 'none',
   allowContainer: false,
+  drives: false,
+  allowOwnDrives: false,
 }
 
 let current: Policy = OPEN_POLICY

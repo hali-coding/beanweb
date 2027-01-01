@@ -7,6 +7,7 @@ import { Button, TextControl } from '@/widgets/controls'
 import { MenuBar, useContextMenu, type MenuDef, type MenuItem } from '@/widgets/Menu'
 import { ORGANIZATION, listInApps } from './appListing'
 import { containerColumns, LimitsSheet, mayLimit, useContainerActions, useContainers } from './OrgContainers'
+import { driveColumns, installOrgDrives, mayDrives, openDrive, useDriveActions, useOrgDrives } from './OrgDrives'
 import { OrgProperties } from './OrgProperties'
 import { Picker } from './Picker'
 import {
@@ -60,7 +61,7 @@ import './organization.css'
  * not allow greyed. The server is what refuses.
  */
 
-type Place = 'users' | `users:${string}` | 'groups' | 'policies' | 'roles' | 'containers' | 'signin' | 'log'
+type Place = 'users' | `users:${string}` | 'groups' | 'policies' | 'roles' | 'containers' | 'drives' | 'signin' | 'log'
 
 function NewUser({ providers, onClose }: { providers: OrgProvider[]; onClose: () => void }) {
   const groups = useOrg((s) => s.groups)
@@ -236,7 +237,7 @@ function Log() {
 }
 
 export function Organization() {
-  const { loaded, error, users, groups, policies, roles, providers, containers, load } = useOrg()
+  const { loaded, error, users, groups, policies, roles, providers, containers, drives, load } = useOrg()
   const [place, setPlace] = useState<Place>('users')
   const [query, setQuery] = useState('')
   const [filter, setFilter] = useState('all')
@@ -251,6 +252,8 @@ export function Organization() {
   const policyActions = usePolicyActions()
   const containerActions = useContainerActions()
   const { now: shells, error: noShells } = useContainers(place === 'containers')
+  const driveActions = useDriveActions()
+  const { now: allDrives, error: noDrives } = useOrgDrives(place === 'drives')
   const locals = useMemo(() => providers.filter((p) => p.kind === 'local'), [providers])
 
   const go = (to: Place) => {
@@ -272,6 +275,7 @@ export function Organization() {
     { to: 'policies', label: 'Policies' },
     { to: 'roles', label: 'Roles' },
     ...(containers ? [{ to: 'containers' as Place, label: 'Containers' }] : []),
+    ...(drives && mayDrives() ? [{ to: 'drives' as Place, label: 'Drives' }] : []),
     { to: 'signin', label: 'Sign-in' },
     ...(can('audit.read') ? [{ to: 'log' as Place, label: 'Log' }] : []),
   ]
@@ -289,6 +293,8 @@ export function Organization() {
   const policy = place === 'policies' ? shownPolicies.find((p) => p.id === selected) : undefined
   const role = place === 'roles' ? roles.find((r) => r.id === selected) : undefined
   const container = place === 'containers' ? shells?.running.find((c) => c.key === selected) : undefined
+  const drive = place === 'drives' ? allDrives?.find((d) => d.id === selected) : undefined
+  const userOf = (id: number | null) => users.find((u) => u.id === id)
   const ownerOf = (c: OrgContainer) => users.find((u) => u.id === c.user)
   const openUser = (u: OrgUser) => openProperties({ kind: 'user', id: u.id }, u.displayName)
   const openGroup = (g: OrgGroup) => openProperties({ kind: 'group', id: g.id }, g.name)
@@ -315,12 +321,13 @@ export function Organization() {
   }
   const newGroup: MenuItem = { label: 'New Group…', disabled: !can('groups.manage'), onSelect: () => setSheet('group') }
   const newPolicy: MenuItem = { label: 'New Policy…', disabled: !can('policies.manage'), onSelect: () => setSheet('policy') }
+  const newDrive: MenuItem = { label: 'New Drive…', disabled: !mayDrives(), onSelect: () => openDrive(null) }
   const newHere = onUsers ? newUser : place === 'groups' ? newGroup : newPolicy
   const menus: MenuDef[] = [
-    { title: 'Organization', items: [newUser, newGroup, newPolicy, { separator: true }, { label: 'Refresh', onSelect: () => void load() }] },
+    { title: 'Organization', items: [newUser, newGroup, newPolicy, ...(drives ? [newDrive] : []), { separator: true }, { label: 'Refresh', onSelect: () => void load() }] },
     {
-      title: user ? 'User' : group ? 'Group' : policy ? 'Policy' : role ? 'Role' : container ? 'Container' : 'Selected',
-      items: user ? forUser(user) : group ? forGroup(group) : policy ? forPolicy(policy) : role ? [{ label: 'Properties…', onSelect: () => openRole(role) }] : container ? forContainer(container) : [{ label: 'Nothing is selected', disabled: true }],
+      title: user ? 'User' : group ? 'Group' : policy ? 'Policy' : role ? 'Role' : container ? 'Container' : drive ? 'Drive' : 'Selected',
+      items: user ? forUser(user) : group ? forGroup(group) : policy ? forPolicy(policy) : role ? [{ label: 'Properties…', onSelect: () => openRole(role) }] : container ? forContainer(container) : drive ? driveActions(drive, userOf(drive.owner)) : [{ label: 'Nothing is selected', disabled: true }],
     },
   ]
 
@@ -371,6 +378,8 @@ export function Organization() {
               ? shells
                 ? `${shells.running.length} of ${shells.limits.running} running. Each gets ${megabytes(shells.limits.memory)} of memory when it starts.`
                 : ''
+            : place === 'drives'
+              ? 'What is in a personal drive is its owner’s alone.'
             : place === 'signin'
               ? 'Set on the server, in its .env file.'
               : 'Newest first.'
@@ -421,6 +430,11 @@ export function Organization() {
             <div className="b-toolbar">
               <Button disabled={!stop || stop.disabled} onClick={stop?.onSelect}>Stop…</Button>
               <Button disabled={!shells || !mayLimit()} onClick={() => setSheet('limits')}>Limits…</Button>
+            </div>
+          ) : null}
+          {place === 'drives' ? (
+            <div className="b-toolbar">
+              <Button disabled={newDrive.disabled} onClick={newDrive.onSelect}>New Drive…</Button>
             </div>
           ) : null}
           {onUsers ? (
@@ -504,6 +518,21 @@ export function Organization() {
               }}
               empty={noShells ?? (shells ? 'No container is running.' : 'Asking the server…')}
             />
+          ) : place === 'drives' ? (
+            <Table
+              label="Drives"
+              columns={driveColumns(userOf)}
+              rows={allDrives ?? []}
+              id={(d) => d.id}
+              selected={selected}
+              onSelect={(d) => setSelected(d.id)}
+              onOpen={(d) => d.owner === null && openDrive(d)}
+              onMenu={(e, d) => {
+                setSelected(d.id)
+                menu.open(e, driveActions(d, userOf(d.owner)))
+              }}
+              empty={noDrives ?? (allDrives ? 'There are no drives yet.' : 'Asking the server…')}
+            />
           ) : place === 'signin' ? (
             <Table label="Sign-in" columns={SIGN_IN} rows={providers} id={(p) => p.id} unsorted empty="" />
           ) : (
@@ -548,6 +577,7 @@ function OrganizationIcon({ size = 32, className }: IconProps) {
 
 /** Called by `pro/main.tsx` before the desktop's first render, for people with a role. */
 export function installOrganization() {
+  installOrgDrives()
   listInApps(ORGANIZATION, true)
   registerApp({
     id: ORGANIZATION.id,

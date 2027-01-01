@@ -2,6 +2,7 @@ import { useId, useMemo } from 'react'
 import { PrefsIcon } from '@/lib/icons'
 import { Box, Button, CheckBox, RadioButton } from '@/widgets/controls'
 import { confirmFactoryReset } from '@/lib/disk'
+import { getOwnDrives } from '@/lib/ownDrives'
 import { getPolicy, volumeLocation } from '@/lib/policy'
 import { canStartup } from '@/lib/startup'
 import { countOwn, useFs } from '@/store/fs'
@@ -50,6 +51,7 @@ export function Preferences() {
   // that ever changes.
   const group = useId()
   const clockGroup = useId()
+  const Drives = getOwnDrives()?.Box
 
   return (
     <div className="prefs b-scroll">
@@ -116,6 +118,8 @@ export function Preferences() {
           in Tracker, the Deskbar and the desktop.
         </p>
       </Box>
+
+      {Drives ? <Drives /> : null}
 
       <Box label="Disk">
         <dl className="prefs-specs">

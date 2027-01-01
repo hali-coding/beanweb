@@ -1,12 +1,13 @@
 import { useMemo, useRef } from 'react'
 import { useDesktop } from '@/store/desktop'
 import { basename, dirname, useFs } from '@/store/fs'
-import { uniqueName } from '@/lib/transfer'
+import { driveAt, type Version } from '@/lib/drives'
+import { exportNode, uniqueName } from '@/lib/transfer'
 
 /**
  * Saving a document that someone else may have open.
  *
- * The user's own disk takes every write. The shared drive refuses one that was
+ * The user's own disk takes every write. A drive refuses one that was
  * based on an older version than the one there, so that the second person to
  * save does not undo the first without ever knowing. What to do about it is a
  * question for the person, and it must read the same in every editor, which is
@@ -18,13 +19,33 @@ import { uniqueName } from '@/lib/transfer'
  * person's version and naming that one would overwrite it.
  */
 
+/**
+ * Fetch a file's text so that it can be opened, if that is still to be done:
+ * null when it is here already. False when it cannot be, with the reason shown.
+ * Anything that opens a file calls this first, as an app reads it at once.
+ */
+export function fetchDocument(app: string, path: string): Promise<boolean> | null {
+  const loading = useFs.getState().load(path)
+  return loading && finishFetch(app, path, loading)
+}
+
+async function finishFetch(app: string, path: string, loading: NonNullable<ReturnType<ReturnType<typeof useFs.getState>['load']>>): Promise<boolean> {
+  const answer = await loading
+  if (answer.ok) return true
+  const { showAlert } = useDesktop.getState()
+  const text = `"${basename(path)}" cannot be opened.\n\n${answer.message}`
+  if (!answer.download) await showAlert('stop', app, text)
+  else if ((await showAlert('warn', app, text, ['Cancel', 'Download'], 1)) === 1) exportNode(path)
+  return false
+}
+
 export interface Saved {
   path: string
-  version: number
+  version: Version
 }
 
 /** The version of what is on the disk now; 0 for a new file, or the user's own. */
-export const versionOf = (path: string): number => useFs.getState().nodes[path]?.version ?? 0
+export const versionOf = (path: string): Version => useFs.getState().nodes[path]?.version ?? 0
 
 /**
  * Write `content` to `path`, asking when it cannot simply be done. Resolves to
@@ -38,20 +59,23 @@ export async function saveDocument(
   app: string,
   path: string,
   content: string,
-  version: number,
+  version: Version,
   { copies = true } = {},
 ): Promise<Saved | null> {
   const fs = useFs.getState()
   const { showAlert, showSavePanel } = useDesktop.getState()
   const name = basename(path)
+  const where = driveAt(path)?.drive.name ?? 'the disk'
 
   const saveCopy = async (directory: string): Promise<Saved | null> => {
     const target = await showSavePanel('Save a copy', directory, uniqueName(directory, name))
     return target ? saveDocument(app, target, content, versionOf(target)) : null
   }
 
-  if (!fs.writable(path)) {
-    const text = `"${name}" is on the shared drive, which you cannot change.`
+  // Only what came from a drive has a version. Written now, it would land on the user's own disk instead.
+  const unmounted = version !== 0 && !fs.onDrive(path)
+  if (unmounted || !fs.writable(path)) {
+    const text = unmounted ? `"${name}" was on a drive that is no longer here.` : `"${name}" is on ${where}, which you cannot change.`
     if (!copies) {
       await showAlert('stop', app, text)
       return null
@@ -73,7 +97,7 @@ export async function saveDocument(
     ? [`"${name}" is now a folder${there.by ? `, made by ${there.by}` : ''}, so this cannot be saved under that name here.`, null]
     : there.version
       ? [`${there.by ?? 'Someone else'} changed "${name}" after you opened it.\n\nReplacing it discards those changes.`, 'Replace']
-      : [`"${name}" is no longer on the shared drive. Someone has deleted or renamed it.`, 'Save It Again']
+      : [`"${name}" is no longer on ${where}. Someone has deleted or renamed it.`, 'Save It Again']
   const buttons = ['Cancel', ...(over ? [over] : []), ...(copies ? ['Save a Copy'] : [])]
   const chosen = buttons[await showAlert('warn', app, text, buttons, buttons.length - 1)]
   if (over && chosen === over) return saveDocument(app, path, content, there.version, { copies })
@@ -89,10 +113,10 @@ export async function saveDocument(
  * would be told that they had changed the file themselves.
  */
 export function useDocument(app: string) {
-  const version = useRef(0)
+  const version = useRef<Version>(0)
   const saving = useRef<Promise<unknown> | null>(null)
   return useMemo(() => {
-    const save = async (path: string, content: string, base?: number): Promise<string | null> => {
+    const save = async (path: string, content: string, base?: Version): Promise<string | null> => {
       while (saving.current) await saving.current
       const run = saveDocument(app, path, content, base ?? version.current)
       saving.current = run.catch(() => undefined)
@@ -115,8 +139,8 @@ export function useDocument(app: string) {
       saveTo: (path: string, content: string) => save(path, content, versionOf(path)),
       /** Whether the disk holds another version than the one this window opened. */
       behind: (path: string) => {
-        const { nodes, isShared } = useFs.getState()
-        return !saving.current && isShared(path) && Boolean(nodes[path]) && nodes[path].version !== version.current
+        const { nodes, onDrive } = useFs.getState()
+        return !saving.current && onDrive(path) && Boolean(nodes[path]) && nodes[path].version !== version.current
       },
     }
   }, [app])

@@ -4,7 +4,7 @@ import { basename, dirname, resolvePath, useFs } from '@/store/fs'
 import { useDesktop } from '@/store/desktop'
 import { exportNode, importFromHost } from '@/lib/transfer'
 import { getPolicy } from '@/lib/policy'
-import { SHARED_ROOT } from '@/lib/sharedDrive'
+import { driveAt } from '@/lib/drives'
 import { appForFile, launchApp, listApps, registerApp } from './registry'
 import type { AppProps } from './registry'
 import './terminal.css'
@@ -22,10 +22,22 @@ const FORTUNES = [
   'Yesterday it worked.\nToday it is not working.\nsoftware is like that.',
 ]
 
+/** What a command has to have from a drive that is fetched as it is looked at: the way to its path, and the file's text. */
+const LOOKS = new Set(['ls', 'cd', 'cat', 'edit', 'basic', 'draw', 'open', 'mkdir', 'touch', 'rm', 'export', 'tree'])
+const READS = new Set(['cat', 'edit', 'basic', 'draw', 'open'])
+/** Folders `tree` opens there before it stops. */
+const MOST_OPENED = 100
+
 let lineSeq = 0
 
 export function Terminal({ windowId, args }: AppProps) {
-  const [cwd, setCwd] = useState(args?.cwd ?? '/boot/home')
+  const [cwd, setCwdState] = useState(args?.cwd ?? '/boot/home')
+  // Also where a command that had to wait finds it, before the next render.
+  const cwdRef = useRef(cwd)
+  const setCwd = useCallback((to: string) => {
+    cwdRef.current = to
+    setCwdState(to)
+  }, [])
   const [lines, setLines] = useState<Line[]>(() => [
     { id: ++lineSeq, kind: 'out', text: 'BeanWeb Terminal — type `help` for a list of commands.' },
     { id: ++lineSeq, kind: 'out', text: '' },
@@ -68,25 +80,22 @@ export function Terminal({ windowId, args }: AppProps) {
     inputRef.current?.focus()
   }, [])
 
-  const run = useCallback(
-    (raw: string) => {
-      const trimmed = raw.trim()
-      emit(`${cwd}> ${trimmed}`, 'echo')
-      if (!trimmed) return
-
+  const obey = useCallback(
+    (trimmed: string) => {
+      const cwd = cwdRef.current
       const [cmd, ...rest] = trimmed.split(/\s+/)
       const arg = rest.join(' ')
       const state = fs.getState()
 
       /** Why nothing at `target` may be changed, or null. */
-      const locked = (target: string) => (state.writable(target) ? null : 'the shared drive is read-only for you')
+      const locked = (target: string) => (state.writable(target) ? null : `${driveAt(target)?.drive.name} is read-only for you`)
 
       /** Make an empty file at `target` unless it has one, then go on. */
       const create = (verb: string, target: string, then?: () => void) => {
         if (state.nodes[target]) return then?.()
         const no = locked(target)
         if (no) return emit(`${verb}: ${basename(target)}: ${no}`, 'err')
-        if (!state.isShared(target)) {
+        if (!state.onDrive(target)) {
           state.write(target, '')
           return then?.()
         }
@@ -236,8 +245,9 @@ export function Terminal({ windowId, args }: AppProps) {
         case 'rm': {
           if (!arg) return emit('rm: missing operand', 'err')
           const target = resolvePath(cwd, arg)
-          if (state.isShared(target) && state.nodes[target]) {
-            if (target === SHARED_ROOT) return emit('rm: the shared drive cannot be removed', 'err')
+          if (state.onDrive(target) && state.nodes[target]) {
+            const at = driveAt(target)
+            if (at?.root === target) return emit(`rm: ${at.drive.name} cannot be removed`, 'err')
             const no = locked(target)
             if (no) return emit(`rm: ${arg}: ${no}`, 'err')
           }
@@ -307,7 +317,68 @@ export function Terminal({ windowId, args }: AppProps) {
           emit(`${cmd}: command not found`, 'err')
       }
     },
-    [cwd, emit, fs],
+    [emit, fs, setCwd],
+  )
+
+  // One command at a time, where one has to wait for a drive.
+  const waiting = useRef<Promise<void> | null>(null)
+
+  const fetchFirst = useCallback(
+    (trimmed: string): Promise<boolean> | null => {
+      const [cmd, ...rest] = trimmed.split(/\s+/)
+      const arg = rest.join(' ')
+      const here = cwdRef.current
+      const target = resolvePath(here, cmd === 'tree' ? '.' : arg || '.')
+      const { visit, load, openFolder } = fs.getState()
+      if (!LOOKS.has(cmd)) return null
+      const visited = visit(target)
+      if (!visited) return null
+      return (async () => {
+        await visited
+        if (cmd === 'tree') {
+          let left = MOST_OPENED
+          const look = async (dir: string, depth: number): Promise<void> => {
+            for (const n of fs.getState().list(dir)) {
+              if (n.kind !== 'dir' || depth >= 3 || left-- <= 0) continue
+              await openFolder(n.path)
+              await look(n.path, depth + 1)
+            }
+          }
+          await look(target, 0)
+          if (left < 0) emit('(not every folder here has been opened)')
+        }
+        const loaded = READS.has(cmd) ? await load(target) : null
+        if (loaded && !loaded.ok) emit(`${cmd}: ${arg}: ${loaded.message}${loaded.download ? ' Try export.' : ''}`, 'err')
+        return !loaded || loaded.ok
+      })()
+    },
+    [emit, fs],
+  )
+
+  const run = useCallback(
+    (raw: string) => {
+      const trimmed = raw.trim()
+      const go = () => {
+        emit(`${cwdRef.current}> ${trimmed}`, 'echo')
+        return trimmed ? fetchFirst(trimmed) : null
+      }
+      const finish = async (fetching: Promise<boolean> | null) => {
+        if (trimmed && (!fetching || (await fetching))) obey(trimmed)
+      }
+      // Straight from the keypress where nothing is waited for: a file picker insists on that.
+      if (!waiting.current) {
+        const fetching = go()
+        if (!fetching) return trimmed ? obey(trimmed) : undefined
+        waiting.current = finish(fetching)
+      } else {
+        waiting.current = waiting.current.then(() => finish(go()))
+      }
+      const mine = waiting.current
+      void mine.finally(() => {
+        if (waiting.current === mine) waiting.current = null
+      })
+    },
+    [emit, fetchFirst, obey],
   )
 
   const onKeyDown = useCallback(

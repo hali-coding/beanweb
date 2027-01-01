@@ -1,6 +1,6 @@
 import { create } from 'zustand'
 import { can } from '@/lib/policy'
-import { BASE_URL } from './api'
+import { BASE_URL, parseWrites, type DriveForm, type DriveSettings } from './api'
 
 /**
  * The organisation, as the Organization window sees it: the client for
@@ -20,6 +20,8 @@ export interface Settings {
   allowFactoryReset: boolean
   allowShutdown: boolean
   sharedDrive: 'none' | 'read' | 'write'
+  /** May add S3 buckets of their own. */
+  allowOwnDrives: boolean
   /** `own` leaves people their own list. */
   startup: 'own' | string[]
 }
@@ -119,6 +121,28 @@ export interface OrgContainers {
   ceiling: number | null
 }
 
+export type DriveAccess = 'none' | 'read' | 'write'
+export interface DriveSharing {
+  everyone: DriveAccess
+  groups: { id: number; access: 'read' | 'write' }[]
+}
+
+/** An organisation's drive, with everything but its keys. */
+export interface OrgDrive extends DriveSettings, DriveSharing {
+  id: string
+  owner: null
+  keyHint: string | null
+  safeWrites: boolean
+}
+
+/** Somebody's own: that it is there, and where it goes. */
+export interface PersonalDrive {
+  id: string
+  owner: number
+  name: string
+  endpoint: string
+}
+
 export interface AuditEntry {
   id: number
   at: string
@@ -188,6 +212,10 @@ export const orgApi = {
   containers: () => call<OrgContainers>('GET', '/containers'),
   stopContainer: (key: string) => send('POST', `/containers/${key}/stop`),
   setContainerLimits: (limits: ContainerLimits) => send('PUT', '/containers/limits', limits),
+  drives: async () => (await call<{ drives: (OrgDrive | PersonalDrive)[] }>('GET', '/drives')).drives,
+  testDrive: async (drive: DriveForm & DriveSharing, id?: string) => parseWrites(await call('POST', '/drives/test', { ...drive, id })),
+  saveDrive: async (drive: DriveForm & DriveSharing, id?: string) => parseWrites(await call(id ? 'PUT' : 'POST', id ? `/drives/${id}` : '/drives', drive)),
+  deleteDrive: (id: string) => send('DELETE', `/drives/${id}`),
   audit: async (before?: number) =>
     (await call<{ entries: AuditEntry[] }>('GET', `/audit${before === undefined ? '' : `?before=${before}`}`)).entries,
 }
@@ -209,10 +237,12 @@ interface OrgStore {
   providers: OrgProvider[]
   /** Whether this server has BeanContainer at all. */
   containers: boolean
+  /** And S3 drives. */
+  drives: boolean
   load: () => Promise<void>
 }
 
-const EMPTY = { loaded: false, error: null, version: 0, self: 0, users: [], groups: [], roles: [], policies: [], providers: [], containers: false }
+const EMPTY = { loaded: false, error: null, version: 0, self: 0, users: [], groups: [], roles: [], policies: [], providers: [], containers: false, drives: false }
 
 let latest = 0
 
@@ -226,7 +256,7 @@ export const useOrg = create<OrgStore>((set, get) => ({
         call<{ groups: OrgGroup[] }>('GET', '/groups'),
         call<{ roles: OrgRole[] }>('GET', '/roles'),
         call<{ policies: OrgPolicy[] }>('GET', '/policies'),
-        call<{ providers: OrgProvider[]; containers: boolean }>('GET', '/providers'),
+        call<{ providers: OrgProvider[]; containers: boolean; drives?: boolean }>('GET', '/providers'),
       ])
       // A slower answer to an earlier question is older news.
       if (mine !== latest) return
@@ -241,6 +271,7 @@ export const useOrg = create<OrgStore>((set, get) => ({
         policies: policies.policies,
         providers: providers.providers,
         containers: providers.containers,
+        drives: providers.drives === true,
       })
     } catch (e) {
       if (mine === latest) set({ error: (e as Error).message })
@@ -330,6 +361,7 @@ export function describeSettings(s: Partial<Settings>, brief = false): string {
     may(s.allowFactoryReset, 'factory reset'),
     may(s.allowShutdown, 'shutdown'),
     s.sharedDrive && `shared drive: ${s.sharedDrive}`,
+    may(s.allowOwnDrives, 'drives of their own'),
     s.startup === 'own' && 'opens their own list',
     Array.isArray(s.startup) && `opens: ${s.startup.join(', ') || 'nothing'}`,
   ]
@@ -385,6 +417,9 @@ const ACTIONS: Record<string, string> = {
   'app.deploy': 'Deployed service',
   'app.rollback': 'Rolled back service',
   'app.stop': 'Stopped service',
+  'drive.create': 'Added drive',
+  'drive.update': 'Changed drive',
+  'drive.delete': 'Removed drive',
   'container.stop': 'Stopped container',
   'container.limits': 'Set container limits',
 }

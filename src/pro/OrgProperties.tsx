@@ -342,6 +342,7 @@ const SWITCHES = [
   ['allowInstall', 'Install packages from Coffee Shop'],
   ['allowFactoryReset', 'Reset their desktop'],
   ['allowShutdown', 'Restart and shut down'],
+  ['allowOwnDrives', 'Add S3 buckets as drives of their own'],
 ] as const
 const SHARED = { none: 'No access', read: 'Read only', write: 'Read and change' }
 

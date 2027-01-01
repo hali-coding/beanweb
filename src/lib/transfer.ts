@@ -1,6 +1,6 @@
 import { useDesktop } from '@/store/desktop'
-import { joinPath, useFs } from '@/store/fs'
-import { SHARED_ROOT, getSharedDrive, type SharedResult } from '@/lib/sharedDrive'
+import { basename, joinPath, useFs } from '@/store/fs'
+import { cannotChange, driveAt, type DriveResult } from '@/lib/drives'
 
 /**
  * The two doors between the virtual disk and the real computer.
@@ -77,7 +77,7 @@ export async function importFiles(files: File[], dir: string): Promise<string[]>
   if (!parent || parent.kind !== 'dir') return []
 
   if (!useFs.getState().writable(dir)) {
-    void useDesktop.getState().showAlert('stop', 'Import', 'You can read the shared drive, but not change it.')
+    void useDesktop.getState().showAlert('stop', 'Import', cannotChange(driveAt(dir)!.drive))
     return []
   }
 
@@ -152,38 +152,76 @@ export function mimeFor(name: string): string {
 export function exportNode(path: string): boolean {
   const node = useFs.getState().nodes[path]
   if (!node || node.kind !== 'text') return false
+  const at = driveAt(path)
+  // As it is, whatever it is: a picture there is no text to hand over.
+  if (at?.drive.lazy) {
+    at.drive.lazy.download(at.inside)
+    return true
+  }
   exportText(node.name, node.content ?? '', mimeFor(node.name))
   return true
 }
 
+/** From a drive that is fetched as it goes: more than this is not what anyone meant to put on their desktop. */
+const MAX_COPIED = 500
+
 /**
  * Copy a file, or a folder and everything in it, into `dir` -- which is how
- * something gets from the user's own disk to the shared drive and back.
+ * something gets from the user's own disk to a drive and back.
  * Resolves the new path, or null with the reason shown. Applications are left
- * out: a stub means nothing on somebody else's desktop.
+ * out: a stub means nothing on somebody else's desktop. So is a file in a bucket
+ * that is not text, and that is said.
  */
 export async function copyNode(path: string, dir: string): Promise<string | null> {
-  const { nodes, list, put, mkdir, isShared } = useFs.getState()
-  const node = nodes[path]
+  const fs = useFs.getState
+  const { put, mkdir, onDrive } = fs()
+  const node = fs().nodes[path]
   if (!node || node.kind === 'app') return null
+  const say = (text: string) => void useDesktop.getState().showAlert('stop', 'Copy', text)
 
-  // From a snapshot, so a folder copied into itself does not copy the copy.
-  const walk = (from: string): string[] => [from, ...(nodes[from].kind === 'dir' ? list(from).flatMap((n) => walk(n.path)) : [])]
-  const all = walk(path).filter((p) => nodes[p].kind !== 'app')
+  // All of it before the first is written, so a folder copied into itself does not copy the copy.
+  const all: string[] = []
+  const walk = async (from: string): Promise<string | null> => {
+    if (all.push(from) > MAX_COPIED && driveAt(from)?.drive.lazy) return `There is too much in it: more than ${MAX_COPIED} files and folders.`
+    if (fs().nodes[from]?.kind !== 'dir') return null
+    const opened = await fs().openFolder(from)
+    if (opened?.problem) return opened.problem
+    for (const n of fs().list(from)) {
+      const why = n.kind === 'app' ? null : await walk(n.path)
+      if (why) return why
+    }
+    return null
+  }
+  // What it is called there, and whether that is free, is only known once the folder has been looked at.
+  const why = (await fs().openFolder(dir))?.problem ?? (await walk(path))
+  if (why) {
+    say(`"${node.name}" was not copied. ${why}`)
+    return null
+  }
+  const before = fs().nodes
   const target = joinPath(dir, uniqueName(dir, node.name))
+  const left: string[] = []
 
   for (const from of all) {
     const to = target + from.slice(path.length)
-    let made: SharedResult = { ok: true, version: 0 }
-    if (nodes[from].kind !== 'dir') made = await put(to, nodes[from].content ?? '')
-    else if (isShared(to)) made = await getSharedDrive()!.mkdir(to.slice(SHARED_ROOT.length))
-    else mkdir(to)
+    let made: DriveResult = { ok: true, version: 0 }
+    if (before[from]?.kind !== 'dir') {
+      const loaded = await fs().load(from)
+      if (loaded && !loaded.ok) {
+        if (loaded.download && from !== path) left.push(basename(from))
+        else made = loaded
+      } else made = await put(to, fs().read(from) ?? before[from]?.content ?? '')
+    } else if (onDrive(to)) {
+      const { drive, inside } = driveAt(to)!
+      made = await drive.mkdir(inside)
+    } else mkdir(to)
     if (made.ok) continue
-    const why = made.conflict ? 'There is already one there.' : made.message
-    void useDesktop
-      .getState()
-      .showAlert('stop', 'Copy', `"${node.name}" was not copied${to === target ? '' : ' in full'}. ${why}`)
+    say(`"${node.name}" was not copied${from === path ? '' : ' in full'}. ${made.conflict ? 'There is already one there.' : made.message}`)
     return null
+  }
+  if (left.length) {
+    const names = left.slice(0, 5).map((n) => `"${n}"`).join(', ')
+    say(`"${node.name}" was copied without ${names}${left.length > 5 ? ` and ${left.length - 5} more` : ''}: not text, or too large to open here.`)
   }
   return target
 }

@@ -27,7 +27,7 @@ export function StyledEdit({ windowId, args }: AppProps) {
 
   const read = useFs((s) => s.read)
   const onDisk = useFs((s) => (path ? s.nodes[path] : undefined))
-  const isShared = useFs((s) => s.isShared)
+  const onDrive = useFs((s) => s.onDrive)
   const file = useDocument('StyledEdit')
   const setTitle = useDesktop((s) => s.setTitle)
   const showAlert = useDesktop((s) => s.showAlert)
@@ -231,7 +231,7 @@ export function StyledEdit({ windowId, args }: AppProps) {
       />
       <div className="sedit-status b-fixed">
         {path ?? 'Untitled — not saved yet'}
-        {path && isShared(path) && (behind && dirty ? ` — ${onDisk?.by || 'someone else'} has changed this file` : '')}
+        {path && onDrive(path) && (behind && dirty ? ` — ${onDisk?.by || 'someone else'} has changed this file` : '')}
         <span className="b-spacer" />
         {text.length} chars
       </div>
