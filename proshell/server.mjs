@@ -104,7 +104,7 @@ export function createBroker({ containers, secret, log = () => {} }) {
       closed = true
       shell?.leave()
     })
-    shell = await containers.open(user, id, query.get('cols'), query.get('rows'), name)
+    shell = await containers.open(user, id, query.get('cols'), query.get('rows'), name, () => closed)
     if (closed) return shell.leave()
 
     const { stream } = shell

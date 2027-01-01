@@ -257,3 +257,16 @@ test('reset removes the container, and before the image is ready says to wait', 
   image = null
   await assert.rejects(containers.open(A, 'w2', 80, 24), (e) => e instanceof Refused && e.retry)
 })
+
+test('a window that closed while it waited does not undo a stop', async () => {
+  const { containers } = setup()
+  ;(await containers.open(A, 'w1', 80, 24)).leave()
+  let closed = false
+  const stopping = containers.stop(A)
+  const late = containers.open(A, 'w2', 80, 24, 'ada', () => closed)
+  closed = true
+  await stopping
+  await assert.rejects(late, Refused)
+  assert.equal((await containers.status(A)).state, 'stopped')
+  await containers.open(A, 'w2', 80, 24) // and is not left counted
+})

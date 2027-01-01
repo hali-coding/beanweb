@@ -130,9 +130,14 @@ export function createContainers({ docker, image, limits, maxRunning, keeps, max
       return { state: !info ? 'none' : info.State.Running ? 'running' : 'stopped', created: info?.Created ?? null, ready: !!image(), keep: keeps.get(user) }
     },
 
-    /** Open the user's shell: a duplex stream of terminal bytes, and how to leave it. */
-    open: (user, id, cols, rows, username) =>
+    /**
+     * Open the user's shell: a duplex stream of terminal bytes, and how to leave
+     * it. `hasLeft` is asked once it is this window's turn: one that closed while it
+     * waited behind a stop must not start the container again.
+     */
+    open: (user, id, cols, rows, username, hasLeft = () => false) =>
       queued(user, async () => {
+        if (hasLeft()) throw new Refused('The window has closed.')
         if (count(user) >= maxWindows) throw new Refused('Your BeanContainer is open in too many windows.')
         if (windows.get(user)?.has(id)) throw new Refused('That window is already connected.')
         // Counted from here, so that it is not idle while its user comes back.

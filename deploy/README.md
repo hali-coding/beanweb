@@ -337,9 +337,11 @@ memory (`SHELLSD_MEMORY`, 5 GB) and disk (`SHELLS_DISK`, 50 GB) to spare, and
 set lower ones in `.env` if not. Then give a group the `beancontainer` role.
 
 Names this adds on sysweb1: the containers `beanweb-pro-test-shellsd-1` and
-`beanweb-pro-test-proshell-1`, and the volumes `beanweb-pro-test_shellsd-disk`
-and `_shellsd-certs`. Nothing on the host's ports. **`shellsd-disk` is not
+`beanweb-pro-test-proshell-1`, and the volumes `beanweb-pro-test_shellsd-disk`,
+`_shellsd-certs` and `_proshell-state`. Nothing on the host's ports. **`shellsd-disk` is not
 rebuildable and not backed up**: it is everything users have in there.
+`proshell-state` is how long each user keeps their container running; without it
+they are all back on the default.
 
 **Turning it off:** `docker compose -p beanweb-pro-test stop shellsd proshell`,
 then in `.env` set `BEANCONTAINER=off` and take `shells` out of
