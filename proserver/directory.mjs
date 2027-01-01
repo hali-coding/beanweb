@@ -69,7 +69,8 @@ export const audit = (pool, by, action, target, detail) => writeLog(pool, by, ac
 
 const label = (u) => `${u.provider}:${u.username}`
 
-async function change(pool, by, need, fn) {
+/** Also for the organisation's drives (drives.mjs). */
+export async function change(pool, by, need, fn) {
   return tx(pool, async (c) => {
     await lock(c)
     const caps = by.cli ? { has: () => true } : await capabilitiesOf(c, by.id)

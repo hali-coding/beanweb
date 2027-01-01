@@ -575,7 +575,7 @@ test('group policies become named ones that take nothing away', needsDb, async (
       await migrate(pool)
 
       const { settings } = await directory.everyonePolicy(pool)
-      assert.deepEqual(settings, changed ? { ...NARROW, allowShutdown: true, startup: ['tracker'] } : OPEN)
+      assert.deepEqual(settings, changed ? { ...NARROW, allowShutdown: true, allowOwnDrives: true, startup: ['tracker'] } : OPEN)
       const groups = await directory.listGroups(pool)
       const named = Object.fromEntries((await directory.listPolicies(pool)).filter((p) => !p.everyone).map((p) => {
         assert.equal(p.groups.length, 1)
@@ -616,7 +616,7 @@ test('migrating a filled database keeps people, their desktops and their passwor
     await pool.query(`INSERT INTO group_policy (group_id) SELECT id FROM groups`)
     await pool.query(`INSERT INTO local_accounts (provider, username, display_name, groups, password_hash) VALUES ('local', 'bob', 'Bob', '{it}', 'hash')`)
 
-    assert.deepEqual(await migrate(pool), ['006_organization.sql', '007_one_name_each.sql', '008_beancontainer_role.sql', '009_named_policies.sql', '010_container_limits.sql'])
+    assert.deepEqual(await migrate(pool), ['006_organization.sql', '007_one_name_each.sql', '008_beancontainer_role.sql', '009_named_policies.sql', '010_container_limits.sql', '011_drives.sql'])
     const users = await directory.listUsers(pool)
     assert.deepEqual(users.map((u) => [u.provider, u.username, u.roles, u.groups, !!u.account]), [
       ['okta', 'ada', [], [], false],

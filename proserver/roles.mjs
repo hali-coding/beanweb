@@ -11,6 +11,7 @@
  *   audit.read            the log
  *   services.manage       deploy, update and stop Pro app services
  *   containers.manage     stop anyone's BeanContainer, and how much they may all use
+ *   drives.manage         the organisation's S3 drives, and remove anyone's own
  *   desktop.unrestricted  every app and every switch, whatever the policies say
  *   apps.admin            is `admin: true` to Pro apps
  *   container.use         a Linux shell in BeanContainer
@@ -24,6 +25,7 @@ export const CAPABILITIES = [
   'audit.read',
   'services.manage',
   'containers.manage',
+  'drives.manage',
   'desktop.unrestricted',
   'apps.admin',
   'container.use',
