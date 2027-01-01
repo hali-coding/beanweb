@@ -343,7 +343,12 @@ test('tells a prompt from a program, and ends a shell with all in it', { skip: s
   await until(/main idle bash\n\d+ tab-0000000a idle bash\n$/)
   tmux('send-keys', '-t', '=tab-0000000a:', 'sleep 60', 'Enter')
   await until(/main idle bash\n\d+ tab-0000000a busy sleep\n$/)
+  const pid = Number(tmux('list-panes', '-t', '=tab-0000000a:', '-F', '#{pane_pid}'))
+  const alive = () => spawnSync('kill', ['-0', String(pid)]).status === 0
+  assert.ok(alive())
   sh(END, 'end', 'tab-0000000a')
   sh(END, 'end', 'tab-0000000b')
   await until(/^\d+ main idle bash\n$/)
+  for (let i = 0; i < 100 && alive(); i++) await new Promise((r) => setTimeout(r, 50))
+  assert.equal(alive(), false, 'its bash is gone too')
 })
