@@ -6,7 +6,7 @@ import { OPEN_POLICY, setPolicy } from '@/lib/policy'
 import { ORGANIZATION, listInApps } from '@/pro/appListing'
 import { installOrganization } from '@/pro/Organization'
 import { PROPERTIES } from '@/pro/OrgParts'
-import { describeEntry, resetOrg, useOrg, type OrgGroup, type OrgPolicy, type OrgUser, type Settings } from '@/pro/org'
+import { describeEntry, resetOrg, useOrg, type OrgContainers, type OrgGroup, type OrgPolicy, type OrgUser, type Settings } from '@/pro/org'
 import { Desktop } from '@/shell/Desktop'
 import { useDesktop } from '@/store/desktop'
 import { useFs } from '@/store/fs'
@@ -17,7 +17,7 @@ import { useFs } from '@/store/fs'
  * refuses the rest is proserver/test/org.test.mjs.
  */
 
-const ALL = ['directory.read', 'users.manage', 'groups.manage', 'policies.manage', 'roles.manage', 'audit.read']
+const ALL = ['containers.manage', 'directory.read', 'users.manage', 'groups.manage', 'policies.manage', 'roles.manage', 'audit.read']
 const EVERYONE: Settings = {
   apps: ['tracker', 'com.example.crm'],
   allowInstall: false,
@@ -67,6 +67,8 @@ let everyone: Settings
 let policies: OrgPolicy[]
 let sent: { call: string; body?: unknown }[]
 let refuse: string | null
+let shells: OrgContainers
+let hasShells: boolean
 
 function answer(path: string): unknown {
   if (path === '/users') return { self: 1, users }
@@ -83,13 +85,14 @@ function answer(path: string): unknown {
   }
   if (path === '/providers') {
     return {
-      containers: true,
+      containers: hasShells,
       providers: [
         { id: 'local', kind: 'local', label: 'Password', domains: [], requireGroups: [], minPassword: 10, maxAttempts: 5, lockMinutes: 15 },
         { id: 'okta', kind: 'oidc', label: 'Okta', domains: ['example.com'], requireGroups: [], issuer: 'https://id.example.com' },
       ],
     }
   }
+  if (path === '/containers') return shells
   if (path.startsWith('/audit')) {
     const entry = { at: '2026-01-02T00:00:00Z', actor: 'ada', detail: null }
     if (path.endsWith('before=9')) return { entries: [{ ...entry, id: 4, action: 'group.create', target: 'Design' }] }
@@ -124,6 +127,17 @@ beforeEach(() => {
   policies = [rule(51, 'Kiosk', { description: 'Reception', settings: { apps: ['tracker'] }, groups: [11] })]
   sent = []
   refuse = null
+  hasShells = true
+  const shell = { started: '2026-01-02T10:00:00Z', memory: 1024 }
+  shells = {
+    running: [
+      { ...shell, key: 'b0b', user: 2, windows: 2, idleSince: null, keep: null },
+      { ...shell, key: '90ne', user: null, windows: 0, idleSince: Date.now() - 200 * 60_000, keep: 30, memory: 512 },
+    ],
+    limits: { memory: 1024, running: 4 },
+    defaults: { memory: 1024, running: 4 },
+    ceiling: 5120,
+  }
   vi.stubGlobal(
     'fetch',
     vi.fn(async (url: string, init: RequestInit = {}) => {
@@ -609,4 +623,73 @@ it('puts a policy change in the log in words', () => {
   expect(describeEntry({ id: 1, at: '', actor: '', action: 'policy.set', target: '', detail: old })).toBe(
     'every app; installing; shared drive: none; opens their own list',
   )
+})
+
+describe('containers', () => {
+  const containers = async () => {
+    const win = await open()
+    fireEvent.click(button('Containers', win))
+    await waitFor(() => expect(rowOf('Bob', win)).toBeTruthy())
+    return win
+  }
+
+  it('lists what is running, one of somebody deleted too', async () => {
+    const win = await containers()
+    const cells = (text: string) => [...rowOf(text, win).children].map((c) => c.textContent)
+    expect(cells('Bob').slice(0, 3)).toEqual(['Bob', 'bob', '2 open'])
+    expect(cells('Bob').slice(4)).toEqual(['Until stopped', '1 GB'])
+    expect(cells('A deleted user')[2]).toBe('None for 3 hours')
+    expect(cells('A deleted user').slice(4)).toEqual(['30 minutes', '512 MB'])
+    expect(within(win).getAllByRole('status')[0].textContent).toBe('2 of 4 running. Each gets 1 GB of memory when it starts.')
+  })
+
+  it('stops the one selected, once that is confirmed', async () => {
+    const win = await containers()
+    expect(button('Stop…', win).disabled).toBe(true)
+    fireEvent.click(rowOf('Bob', win))
+    fireEvent.click(button('Stop…', win))
+    await waitFor(() => expect(alertButton('Stop')).toBeTruthy())
+    expect(document.querySelector('.b-alert')?.textContent).toContain('Bob’s container')
+    expect(sent).toEqual([])
+    shells = { ...shells, running: shells.running.slice(1) }
+    fireEvent.click(alertButton('Stop'))
+    await waitFor(() => expect(rowOf('Bob', win)).toBeUndefined())
+    expect(sent).toEqual([{ call: 'POST /containers/b0b/stop' }])
+    expect(button('Stop…', win).disabled).toBe(true)
+  })
+
+  it('sets the limits, adding them up, and keeps what was typed when refused', async () => {
+    const win = await containers()
+    fireEvent.click(button('Limits…', win))
+    const sheet = within(win).getByRole('dialog')
+    const type = (label: RegExp, value: string) => fireEvent.change(within(sheet).getByLabelText(label), { target: { value } })
+    const sum = () => within(sheet).getByRole('status').textContent
+    expect(sum()).toBe('Up to 4 GB together, of the 5 GB this server has for them.')
+    expect(button('Use Server Defaults', sheet).disabled).toBe(true)
+    type(/at once/, 'many')
+    expect(sum()).toBe('')
+    fireEvent.click(button('Save', sheet))
+    await waitFor(() => expect(within(sheet).getByRole('alert').textContent).toMatch(/whole numbers/))
+    expect(sent).toEqual([])
+    type(/at once/, '8')
+    type(/Memory/, '512')
+    refuse = 'Too much.'
+    fireEvent.click(button('Save', sheet))
+    await waitFor(() => expect(within(sheet).getByRole('alert').textContent).toBe('Too much.'))
+    refuse = null
+    fireEvent.click(button('Save', sheet))
+    await waitFor(() => expect(within(win).queryByRole('dialog')).toBeNull())
+    expect(sent.at(-1)).toEqual({ call: 'PUT /containers/limits', body: { running: 8, memory: 512 } })
+  })
+
+  it('is for looking at without the capability, and not there without BeanContainer', async () => {
+    as(['directory.read'])
+    const win = await containers()
+    fireEvent.click(rowOf('Bob', win))
+    expect(button('Stop…', win).disabled).toBe(true)
+    expect(button('Limits…', win).disabled).toBe(true)
+    hasShells = false
+    await act(() => useOrg.getState().load())
+    expect(within(win).queryByRole('button', { name: 'Containers' })).toBeNull()
+  })
 })

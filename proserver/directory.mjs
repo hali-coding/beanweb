@@ -127,6 +127,19 @@ async function change(pool, by, need, fn) {
   })
 }
 
+/* --- BeanContainer ---------------------------------------------------------- */
+
+/** Refuses whoever may not stop this person's container. Stopping it is the broker's. */
+export const mayStopContainer = (pool, by, id) => change(pool, by, 'containers.manage', ({ user }) => user(id))
+
+/** `{ memory, running }`, each null for the server's own setting. */
+export const setContainerLimits = (pool, by, { memory, running }) =>
+  change(pool, by, 'containers.manage', async ({ c, log }) => {
+    await c.query('UPDATE container_limits SET memory_mb = $1, running = $2', [memory, running])
+    const shown = (v, unit = '') => (v === null ? 'the server’s own' : `${v}${unit}`)
+    await log('container.limits', '', { 'at once': shown(running), 'memory each': shown(memory, ' MB') })
+  })
+
 const endSessions = (c, userId) => c.query('DELETE FROM sessions WHERE user_id = $1', [userId])
 
 /* --- the first Administrator ---------------------------------------------- */

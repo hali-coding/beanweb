@@ -9,6 +9,7 @@ import { join } from 'node:path'
 import Docker from 'dockerode'
 import { createContainers } from './containers.mjs'
 import { checkRuntime, ensureImage } from './image.mjs'
+import { createKeeps } from './keeps.mjs'
 import { bytes } from './plan.mjs'
 import { createBroker } from './server.mjs'
 
@@ -57,12 +58,22 @@ const limits = {
   disk: bytes(env.CONTAINER_DISK || '5g'),
   storage: bytes(env.CONTAINER_STORAGE || '5g'),
 }
+/** What shellsd itself is held to. Written for Docker, which takes more spellings than `bytes`. */
+function ceiling() {
+  try {
+    return bytes(env.SHELLSD_MEMORY || '0') || null
+  } catch (err) {
+    log(`[proshell] SHELLSD_MEMORY: ${err.message}; limits will not be checked against it`)
+    return null
+  }
+}
 const containers = createContainers({
   docker,
   image: () => image,
   limits,
   maxRunning: number('CONTAINER_MAX_RUNNING', 4),
-  idleMs: number('CONTAINER_IDLE_MINUTES', 120) * 60_000,
+  ceiling: ceiling(),
+  keeps: createKeeps({ file: join(env.STATE_DIR || '/state', 'keep.json'), fallback: number('CONTAINER_IDLE_MINUTES', 120), log }),
   log,
 })
 

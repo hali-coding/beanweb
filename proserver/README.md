@@ -171,7 +171,7 @@ ever asks for a capability, never for a role by name.
 
 | Role | |
 |---|---|
-| `administrator` | Everything, including who holds a role. Gets every app and switch whatever the policies say, is `admin` to Pro apps, and deploys them. |
+| `administrator` | Everything, including who holds a role. Gets every app and switch whatever the policies say, is `admin` to Pro apps, and deploys them. Stops anyone’s BeanContainer and sets what they may all use. |
 | `user-manager` | Accounts, groups and memberships. |
 | `policy-manager` | Policies, and which groups have them. |
 | `auditor` | Sees all of it and the log, and changes nothing. |

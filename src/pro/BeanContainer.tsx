@@ -1,12 +1,13 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { Terminal } from '@xterm/xterm'
 import type { IconProps } from '@/lib/icons'
-import { registerApp, type AppProps } from '@/apps/registry'
+import { launchApp, registerApp, type AppProps } from '@/apps/registry'
 import { useDesktop } from '@/store/desktop'
 import { Button } from '@/widgets/controls'
 import { MenuBar } from '@/widgets/Menu'
 import { setContainer } from '@/lib/container'
 import { BEANCONTAINER, listInApps } from './appListing'
+import { ContainerPreferences } from './ContainerPreferences'
 import { attachUrl, CLOSE, containerApi, windowId } from './container'
 import './beancontainer.css'
 
@@ -14,8 +15,9 @@ import './beancontainer.css'
  * A Linux shell of one's own, running on the server (`proshell/README.md`).
  *
  * The window is a view of it and nothing more: closing it leaves the shell
- * running, and the next one, in any browser, joins the same shell. So there is
- * no close guard, though there may well be work in there.
+ * running for as long as its Preferences say, and the next one, in any browser,
+ * joins the same shell. So there is no close guard, though there may well be
+ * work in there.
  *
  * xterm.js owns the screen and React never draws a character of it. What React
  * has is the one notice over it, for when there is no shell to show.
@@ -31,7 +33,41 @@ const RETRY_MS = [500, 1000, 2000, 5000, 10_000]
  */
 const WHEEL = { up: '\x1b[9001~', down: '\x1b[9002~', home: '\x1b[9003~' }
 
+const PREFERENCES = 'beancontainer-preferences'
+
 type Notice = { text: string; button?: string } | null
+
+const KEPT = 'Everything running in your container will be stopped. Your files and what you installed are kept.'
+
+/** What ends the shell, and what is said about it. Without `done`, a new one follows. */
+const ENDINGS = {
+  stop: {
+    title: 'Stop Container',
+    text: KEPT,
+    button: 'Stop',
+    doing: 'Stopping your container…',
+    call: 'stop',
+    done: { text: 'Your container is stopped.', button: 'Start' },
+  },
+  restart: {
+    title: 'Restart Container',
+    text: KEPT,
+    button: 'Restart',
+    doing: 'Restarting your container…',
+    call: 'stop',
+    done: null,
+  },
+  reset: {
+    title: 'Reset Container',
+    text:
+      'Your container will be thrown away and replaced by a new one.\n\n' +
+      'Everything you installed and every file is lost, except what is in ~/storage. This cannot be undone.',
+    button: 'Reset',
+    doing: 'Resetting your container…',
+    call: 'reset',
+    done: null,
+  },
+} as const
 
 /** Alt is the desktop's; and a browser has no copy or paste keys Linux does not want. */
 function keyFor(e: KeyboardEvent): 'desktop' | 'copy' | 'paste' | null {
@@ -175,35 +211,20 @@ export function BeanContainer({ windowId: win }: AppProps) {
     if (active && !notice) term.current?.focus()
   }, [active, notice])
 
-  /** Something that ends the shell, and then a new one. */
-  const restart = useCallback(async (what: 'stop' | 'reset', doing: string) => {
+  const ask = useCallback(async (what: keyof typeof ENDINGS) => {
+    const { title, text, button, doing, call, done } = ENDINGS[what]
+    const answer = await useDesktop.getState().showAlert(what === 'reset' ? 'stop' : 'warn', title, text, ['Cancel', button], 0)
+    if (answer !== 1) return
     setNotice({ text: doing })
     line.current.cut()
     try {
-      await containerApi[what]()
-      line.current.open()
+      await containerApi[call]()
+      if (done) setNotice(done)
+      else line.current.open()
     } catch (e) {
       setNotice({ text: (e as Error).message, button: 'Try Again' })
     }
   }, [])
-
-  const ask = useCallback(
-    async (what: 'stop' | 'reset') => {
-      const reset = what === 'reset'
-      const answer = await useDesktop.getState().showAlert(
-        reset ? 'stop' : 'warn',
-        reset ? 'Reset Container' : 'Restart Container',
-        reset
-          ? 'Your container will be thrown away and replaced by a new one.\n\n' +
-              'Everything you installed and every file is lost, except what is in ~/storage. This cannot be undone.'
-          : 'Everything running in your container will be stopped. Your files and what you installed are kept.',
-        ['Cancel', reset ? 'Reset' : 'Restart'],
-        0,
-      )
-      if (answer === 1) await restart(what, reset ? 'Resetting your container…' : 'Restarting your container…')
-    },
-    [restart],
-  )
 
   return (
     <>
@@ -212,8 +233,11 @@ export function BeanContainer({ windowId: win }: AppProps) {
           {
             title: 'Container',
             items: [
-              { label: 'Restart…', onSelect: () => void ask('stop') },
+              { label: 'Stop…', onSelect: () => void ask('stop') },
+              { label: 'Restart…', onSelect: () => void ask('restart') },
               { label: 'Reset…', onSelect: () => void ask('reset') },
+              { separator: true },
+              { label: 'Preferences…', onSelect: () => void launchApp(PREFERENCES) },
               { separator: true },
               { label: 'Close', shortcut: 'Alt+W', onSelect: () => void useDesktop.getState().requestClose(win) },
             ],
@@ -297,6 +321,18 @@ export function installBeanContainer(allowed: boolean) {
     defaultW: 680,
     defaultH: 440,
     minW: 320,
+    minH: 180,
+    singleton: true,
+  })
+  registerApp({
+    id: PREFERENCES,
+    name: 'BeanContainer Preferences',
+    component: ContainerPreferences,
+    icon: BeanContainerIcon,
+    hidden: true,
+    defaultW: 340,
+    defaultH: 290,
+    minW: 260,
     minH: 180,
     singleton: true,
   })

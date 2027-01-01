@@ -178,6 +178,8 @@ services:
       CONTAINER_STORAGE: ${CONTAINER_STORAGE:-5g}
       CONTAINER_IDLE_MINUTES: ${CONTAINER_IDLE_MINUTES:-120}
       CONTAINER_MAX_RUNNING: ${CONTAINER_MAX_RUNNING:-4}
+      # Only to know it: shellsd's mem_limit above is what holds.
+      SHELLSD_MEMORY: ${SHELLSD_MEMORY:-5g}
     volumes:
       - type: volume
         source: shellsd-certs
@@ -185,6 +187,7 @@ services:
         read_only: true
         volume:
           subpath: client
+      - proshell-state:/state
     restart: unless-stopped
     networks: [shells-api, shells-control]
 
@@ -213,3 +216,5 @@ volumes:
   shellsd-certs:
   # Not rebuildable: users' containers. Not in the nightly database dump.
   shellsd-disk:
+  # How long each user keeps their container running.
+  proshell-state:

@@ -91,6 +91,34 @@ export interface OrgProvider {
   persist?: boolean
 }
 
+/** A BeanContainer that is running. Memory here is in MB. */
+export interface OrgContainer {
+  key: string
+  /** Null for one left behind by somebody deleted. */
+  user: number | null
+  windows: number
+  /** When the last window on it closed, in milliseconds; null while one is open. */
+  idleSince: number | null
+  /** Minutes it runs unattended; null until it is stopped. */
+  keep: number | null
+  started: string
+  memory: number
+}
+
+export interface ContainerLimits {
+  memory: number
+  running: number
+}
+
+export interface OrgContainers {
+  running: OrgContainer[]
+  limits: ContainerLimits
+  /** The server's own, which hold where nothing else is set. */
+  defaults: ContainerLimits
+  /** What there is for all of them, if the server knows. */
+  ceiling: number | null
+}
+
 export interface AuditEntry {
   id: number
   at: string
@@ -157,6 +185,9 @@ export const orgApi = {
     send('PATCH', `/policies/${id}`, changes),
   deletePolicy: (id: number) => send('DELETE', `/policies/${id}`),
   setGroupPolicy: (group: number, policy: number, on: boolean) => send(on ? 'PUT' : 'DELETE', `/groups/${group}/policies/${policy}`),
+  containers: () => call<OrgContainers>('GET', '/containers'),
+  stopContainer: (key: string) => send('POST', `/containers/${key}/stop`),
+  setContainerLimits: (limits: ContainerLimits) => send('PUT', '/containers/limits', limits),
   audit: async (before?: number) =>
     (await call<{ entries: AuditEntry[] }>('GET', `/audit${before === undefined ? '' : `?before=${before}`}`)).entries,
 }
@@ -323,6 +354,9 @@ export const some = (names: string[], few = 3) =>
 
 export const count = (n: number, what: string, many = `${what}s`) => `${n.toLocaleString()} ${n === 1 ? what : many}`
 
+/** `1.5 GB`, `512 MB`. */
+export const megabytes = (mb: number) => (mb >= 1024 ? `${Number((mb / 1024).toFixed(2)).toLocaleString()} GB` : `${mb} MB`)
+
 const ACTIONS: Record<string, string> = {
   'user.create': 'Made account',
   'user.delete': 'Deleted user',
@@ -351,6 +385,8 @@ const ACTIONS: Record<string, string> = {
   'app.deploy': 'Deployed service',
   'app.rollback': 'Rolled back service',
   'app.stop': 'Stopped service',
+  'container.stop': 'Stopped container',
+  'container.limits': 'Set container limits',
 }
 export const actionName = (action: string) => ACTIONS[action] ?? action
 

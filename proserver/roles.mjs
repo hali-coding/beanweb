@@ -10,6 +10,7 @@
  *   roles.manage          who holds a role, and anything about those who do
  *   audit.read            the log
  *   services.manage       deploy, update and stop Pro app services
+ *   containers.manage     stop anyone's BeanContainer, and how much they may all use
  *   desktop.unrestricted  every app and every switch, whatever the policies say
  *   apps.admin            is `admin: true` to Pro apps
  *   container.use         a Linux shell in BeanContainer
@@ -22,6 +23,7 @@ export const CAPABILITIES = [
   'roles.manage',
   'audit.read',
   'services.manage',
+  'containers.manage',
   'desktop.unrestricted',
   'apps.admin',
   'container.use',

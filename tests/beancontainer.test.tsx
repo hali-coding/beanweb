@@ -61,6 +61,7 @@ class FakeSocket extends EventTarget {
 }
 
 let answer: (path: string) => Response
+let kept: number | null | undefined
 const asked: [string, unknown][] = []
 const latest = () => FakeSocket.all.at(-1)!
 
@@ -68,15 +69,18 @@ beforeEach(() => {
   term.made.length = 0
   FakeSocket.all = []
   asked.length = 0
+  kept = 120
   answer = () => Response.json({ ok: true })
   vi.stubGlobal('WebSocket', FakeSocket)
   vi.stubGlobal('fetch', async (path: string, init?: RequestInit) => {
-    asked.push([path, JSON.parse((init?.body as string) ?? 'null')])
+    if (!init?.method) return Response.json({ state: 'running', keep: kept })
+    asked.push([path, JSON.parse((init.body as string) ?? 'null')])
     return answer(path)
   })
 })
 afterEach(() => {
   unregisterApp('beancontainer')
+  unregisterApp('beancontainer-preferences')
   vi.unstubAllGlobals()
   vi.useRealTimers()
 })
@@ -162,6 +166,73 @@ describe('the window', () => {
     act(() => latest().shell())
     act(() => old.end(4000)) // late, and no longer ours
     expect(screen.queryByRole('status')).toBeNull()
+  })
+
+  it('stops when told to twice, and starts again only when asked', async () => {
+    await openWindow()
+    act(() => latest().shell())
+    menu('Container', 'Stop…')
+    await screen.findByText(/Your files and what you installed are kept/)
+    fireEvent.click(screen.getByText('Stop', { selector: 'button, button *' }))
+    await screen.findByText('Your container is stopped.')
+    expect(asked.map((a) => a[0])).toEqual(['/api/pro/container/stop'])
+    expect(FakeSocket.all).toHaveLength(1)
+    fireEvent.click(screen.getByText('Start'))
+    expect(FakeSocket.all).toHaveLength(2)
+  })
+
+  it('has its settings in a window of their own, which Confirm saves and closes', async () => {
+    kept = 90
+    await openWindow()
+    menu('Container', 'Preferences…')
+    const radio = (name: string) => screen.getByRole<HTMLInputElement>('radio', { name })
+    const confirm = () => screen.getByRole<HTMLButtonElement>('button', { name: 'Confirm' })
+    await waitFor(() => expect(radio('90 minutes').checked).toBe(true))
+    expect(screen.getAllByRole('radio').map((r) => (r as HTMLInputElement).value)).toEqual(['30', '90', '120', '480', '1440', 'null'])
+    fireEvent.click(radio('Until I stop it'))
+    expect(asked).toEqual([])
+    answer = () => Response.json({ error: 'No.' }, { status: 502 })
+    fireEvent.click(confirm())
+    expect((await screen.findByRole('alert')).textContent).toBe('No.')
+    await waitFor(() => expect(confirm().disabled).toBe(false))
+    answer = () => Response.json({ ok: true })
+    fireEvent.click(confirm())
+    await waitFor(() => expect(screen.queryByRole('radio')).toBeNull())
+    expect(asked).toEqual(Array(2).fill(['/api/pro/container/keep', { minutes: null }]))
+    expect(useDesktop.getState().alerts).toEqual([])
+    // With nothing changed it only closes.
+    menu('Container', 'Preferences…')
+    await waitFor(() => expect(confirm().disabled).toBe(false))
+    fireEvent.click(confirm())
+    await waitFor(() => expect(screen.queryByRole('radio')).toBeNull())
+    expect(asked).toHaveLength(2)
+  })
+
+  it('asks before closing its settings over an unsaved choice', async () => {
+    await openWindow()
+    menu('Container', 'Preferences…')
+    fireEvent.click(await screen.findByRole('radio', { name: '8 hours' }))
+    const close = () => act(async () => void useDesktop.getState().requestClose(useDesktop.getState().activeId!))
+    await close()
+    const cancel = await screen.findByText('Cancel')
+    await act(async () => void fireEvent.click(cancel))
+    expect(screen.getByRole<HTMLInputElement>('radio', { name: '8 hours' }).checked).toBe(true)
+    await close()
+    await screen.findByText('Save your changes before closing?')
+    fireEvent.click(screen.getAllByRole('button', { name: 'Save' }).at(-1)!)
+    await waitFor(() => expect(screen.queryByRole('radio')).toBeNull())
+    expect(asked).toEqual([['/api/pro/container/keep', { minutes: 480 }]])
+  })
+
+  it('offers to try again when the settings cannot be read', async () => {
+    kept = undefined
+    await openWindow()
+    menu('Container', 'Preferences…')
+    await screen.findByText(/could not be read/)
+    expect(screen.queryByRole('radio')).toBeNull()
+    kept = null
+    fireEvent.click(screen.getByText('Try Again'))
+    expect((await screen.findByRole<HTMLInputElement>('radio', { name: 'Until I stop it' })).checked).toBe(true)
   })
 
   it('leaves Alt+W to the desktop and the rest of Alt to the shell', async () => {

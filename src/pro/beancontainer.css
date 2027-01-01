@@ -29,3 +29,30 @@
   background: var(--panel);
   color: var(--panel-text);
 }
+
+/* The settings window is chrome, and themed like any other. */
+.bc-prefs {
+  flex: 1 1 auto;
+  min-height: 0;
+  padding: 10px 12px 12px;
+  background: var(--panel);
+}
+.bc-prefs-choices {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+}
+.bc-prefs-note {
+  margin: 8px 0 0;
+  font-size: var(--fs-small);
+  line-height: 14px;
+  color: var(--panel-text-dim);
+}
+.bc-prefs-foot {
+  margin-top: 12px;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 12px;
+}

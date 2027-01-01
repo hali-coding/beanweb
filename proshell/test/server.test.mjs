@@ -21,12 +21,14 @@ before(async () => {
   const containers = {
     status: async (u) => ({ state: 'running', u }),
     resize: async (...a) => (calls.push(['resize', ...a]), true),
+    keep: async (...a) => calls.push(['keep', ...a]),
     stop: async (u) => calls.push(['stop', u]),
     reset: async (u) => calls.push(['reset', u]),
     erase: async (u) => calls.push(['erase', u]),
-    async open(u, id, cols, rows, name) {
+    overview: async () => ({ running: [] }),
+    async open(u, id, cols, rows, name, { limits }) {
       if (refuse) throw refuse
-      shell = { typed: '', left: 0, name }
+      shell = { typed: '', left: 0, name, limits }
       shell.stream = new Duplex({ read() {}, write(chunk, _e, done) { shell.typed += chunk; done() } })
       return { stream: shell.stream, leave: () => shell.left++ }
     },
@@ -49,8 +51,12 @@ const attach = (headers = { 'x-beanweb-identity': sign() }, id = randomUUID()) =
 const soon = () => new Promise((r) => setTimeout(r, 60))
 
 test('only a fresh, correctly signed header is anyone', () => {
-  assert.deepEqual(verifyIdentity(sign(), { secret }), { user, name: '' })
-  assert.deepEqual(verifyIdentity(sign({ name: 'ada' }), { secret }), { user, name: 'ada' })
+  const none = { memory: undefined, running: undefined }
+  assert.deepEqual(verifyIdentity(sign({ limits: { memory: 512, running: -1 } }), { secret }).limits, { memory: 512, running: undefined })
+  assert.deepEqual(verifyIdentity(sign({ user: undefined, admin: true }), { secret }), { admin: true })
+  assert.equal(verifyIdentity(sign({ admin: true }), { secret }).admin, undefined, 'a user is never an administrator as well')
+  assert.deepEqual(verifyIdentity(sign(), { secret }), { user, name: '', limits: none })
+  assert.deepEqual(verifyIdentity(sign({ name: 'ada' }), { secret }), { user, name: 'ada', limits: none })
   assert.equal(verifyIdentity(sign({ name: { a: 1 } }), { secret }).name, '')
   assert.equal(verifyIdentity(sign({}, 'other'), { secret }), null)
   assert.equal(verifyIdentity(sign({ iat: 1 }), { secret }), null)
@@ -68,9 +74,10 @@ test('unsigned requests get nothing', async () => {
 })
 
 test('bytes go both ways, and the end of the shell is the end of the socket', async () => {
-  const a = await attach({ 'x-beanweb-identity': sign({ name: 'ada' }) })
+  const a = await attach({ 'x-beanweb-identity': sign({ name: 'ada', limits: { memory: 512 } }) })
   await soon()
   assert.equal(shell.name, 'ada')
+  assert.equal(shell.limits.memory, 512)
   a.ws.send('ls\r')
   shell.stream.push('files')
   await soon()
@@ -112,4 +119,26 @@ test('resize, stop, reset and erase name the signed user', async () => {
 test('the image tag follows what is in the folder', () => {
   assert.match(imageTag(), /^beancontainer:[0-9a-f]{16}$/)
   assert.equal(imageTag(), imageTag())
+})
+
+test('a time to keep it is checked before it is kept', async () => {
+  calls.length = 0
+  const keep = (minutes) =>
+    fetch(`http://${base}/keep`, { method: 'POST', headers: { 'x-beanweb-identity': sign() }, body: JSON.stringify({ minutes }) }).then((r) => r.status)
+  for (const bad of [undefined, 0, -5, 1.5, '30', 1e9]) assert.equal(await keep(bad), 400, String(bad))
+  assert.equal(await keep(30), 200)
+  assert.equal(await keep(null), 200)
+  assert.deepEqual(calls, [['keep', user, 30], ['keep', user, null]])
+})
+
+test('everyone\'s containers are for an administrator, who is nobody\'s user', async () => {
+  const ask = (path, claims, method = 'GET') =>
+    fetch(`http://${base}${path}`, { method, headers: { 'x-beanweb-identity': sign(claims) } }).then((r) => r.status)
+  const admin = { user: undefined, admin: true }
+  assert.equal(await ask('/running', admin), 200)
+  assert.equal(await ask('/running', {}), 404)
+  calls.length = 0
+  for (const path of ['/stop', '/reset', '/erase']) assert.equal(await ask(path, admin, 'POST'), 401)
+  assert.equal(await attach({ 'x-beanweb-identity': sign(admin) }), 403)
+  assert.deepEqual(calls, [])
 })
