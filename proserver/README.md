@@ -260,9 +260,13 @@ the encryption and `outbound.mjs` where a request may go.
   field are authenticated with them, so a row copied onto another drive, or an
   endpoint changed in the database, does not decrypt. No route returns a key.
 - **Addresses** are checked on the connection itself, after the name has been looked
-  up, so a name that changes its answer gains nothing. Redirects are not followed.
+  up, so a name that changes its answer gains nothing. Redirects are not followed. An
+  endpoint in `DRIVES_ALLOWED_ENDPOINTS` skips the check, so the bucket always goes in
+  the path there, whatever the drive says: in front of the host it would be another host.
 - **Changes** compare the ETag first and then send `If-Match` or `If-None-Match`.
-  Both are needed: MinIO ignores `If-Match` on a deletion without a word. Adding a
+  Both are needed: MinIO ignores `If-Match` on a deletion, and `If-None-Match` on the
+  copy a rename makes, without a word. There, a change made in the moment between the
+  comparison and the request is lost. Adding a
   drive tries this on the server, and one that replaces a file regardless is read only.
 
 To change `DRIVES_KEY`: put the new one in `DRIVES_KEY` and the old one in

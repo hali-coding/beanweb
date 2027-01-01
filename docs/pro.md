@@ -331,7 +331,8 @@ means entering the keys again.
 
 **Where a drive may be.** Only public `https` addresses, or anyone could use the
 server to look around its own network. To allow a storage server of yours, put its
-exact address in `DRIVES_ALLOWED_ENDPOINTS`, such as `http://10.0.0.5:9000`.
+exact address in `DRIVES_ALLOWED_ENDPOINTS`, such as `http://10.0.0.5:9000`. The bucket's name
+always goes in the path there.
 
 Some limits to know about:
 
@@ -341,7 +342,8 @@ Some limits to know about:
   with *Refresh*. What others change does not appear by itself.
 - **Two people, one file** works as on the shared drive: a save is refused if the file
   has changed since you opened it. A storage server that cannot check this makes
-  the drive read only.
+  the drive read only. MinIO checks a save, but not a deletion or a new name, so there a
+  change made in the same instant as one of those can be lost.
 - **Folders can be made, and deleted when they are empty, but not renamed.**
 - **Not inside BeanContainer.**
 - Removing a drive, resetting a desktop or deleting a user leaves what is in the

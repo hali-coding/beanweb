@@ -302,7 +302,8 @@ export function createDrives({ config, pool }) {
       const row = id === null ? null : await own(ctx, id)
       const { settings, pair, writes } = await tried(ctx.user.id, body, row)
       const others = (await rowsFor(ctx)).filter((r) => r.id !== id)
-      if (others.some((r) => r.name.toLowerCase() === settings.name.toLowerCase())) {
+      // Its own name may stay, though an organisation's drive has taken it since (`view`).
+      if (settings.name !== row?.name && others.some((r) => r.name.toLowerCase() === settings.name.toLowerCase())) {
         throw new HttpError(409, `There is already a drive called "${settings.name}".`)
       }
       const drive = id ?? randomUUID()
@@ -321,16 +322,20 @@ export function createDrives({ config, pool }) {
 
     async removeOwn(ctx, by, id) {
       // Whatever the policy says now: taking one's keys back is always allowed.
-      const { rows } = UUID.test(id) ? await pool.query('DELETE FROM drives WHERE id = $1 AND owner_id = $2 RETURNING name', [id, ctx.user.id]) : { rows: [] }
-      if (!rows[0]) throw gone()
-      await directory.audit(pool, by, 'drive.delete', rows[0].name)
+      if (!UUID.test(id)) throw gone()
+      await tx(pool, async (c) => {
+        const { rows } = await c.query('DELETE FROM drives WHERE id = $1 AND owner_id = $2 RETURNING name', [id, ctx.user.id])
+        if (!rows[0]) throw gone()
+        await directory.audit(c, by, 'drive.delete', rows[0].name)
+      })
     },
 
     /** All of one's own, for a factory reset. */
-    async removeAllOwn(ctx, by) {
-      const { rows } = await pool.query('DELETE FROM drives WHERE owner_id = $1 RETURNING name', [ctx.user.id])
-      for (const { name } of rows) await directory.audit(pool, by, 'drive.delete', name)
-    },
+    removeAllOwn: (ctx, by) =>
+      tx(pool, async (c) => {
+        const { rows } = await c.query('DELETE FROM drives WHERE owner_id = $1 RETURNING name', [ctx.user.id])
+        for (const { name } of rows) await directory.audit(c, by, 'drive.delete', name)
+      }),
 
     /* --- for those who manage them --------------------------------------------- */
 

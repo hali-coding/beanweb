@@ -90,7 +90,8 @@ export function openBucket(settings, keys, { allowedEndpoints, requestMs = 20_00
   const client = new S3Client({
     endpoint: parsed.endpoint,
     region: settings.region,
-    forcePathStyle: settings.pathStyle,
+    // An endpoint allowed by name is not checked as it is connected to, so the bucket may not change the name.
+    forcePathStyle: settings.pathStyle || parsed.allowed,
     credentials: keys,
     maxAttempts: 2,
     // Not every S3 server knows the newer checksums.
@@ -249,17 +250,20 @@ export function openBucket(settings, keys, { allowedEndpoints, requestMs = 20_00
         throw new HttpError(404, 'That is no longer on this drive.')
       }
       if (target === path) return { ok: true }
-      // Asked first, as not every server lets a copy depend on it.
+      // Asked first, as not every server minds a copy's If-None-Match.
       if ((await head(target)) || (await folderAt(target))) return conflict(target)
+      const copy = {
+        Bucket: bucket, Key: keyOf(target), CopySourceIfMatch: there.ETag,
+        CopySource: `${bucket}/${keyOf(path).split('/').map(encodeURIComponent).join('/')}`,
+      }
       try {
-        await send(
-          new CopyObjectCommand({
-            Bucket: bucket, Key: keyOf(target), CopySourceIfMatch: there.ETag,
-            CopySource: `${bucket}/${keyOf(path).split('/').map(encodeURIComponent).join('/')}`,
-          }),
-        )
+        await send(new CopyObjectCommand({ ...copy, IfNoneMatch: '*' })).catch((err) => {
+          if (statusOf(err) !== 501) throw err
+          return send(new CopyObjectCommand(copy))
+        })
       } catch (err) {
-        if (isConflict(err)) return conflict(path)
+        // Either condition: the target has been made since, or the file changed.
+        if (isConflict(err)) return conflict((await head(target)) ? target : path)
         throw err
       }
       try {
@@ -311,15 +315,18 @@ export function openBucket(settings, keys, { allowedEndpoints, requestMs = 20_00
         if (statusOf(err) === 501 || statusOf(err) === 400) return { writes: 'unsafe' }
         throw err
       }
+      let safe
       try {
-        const safe =
+        safe =
           (await refuses(put('two', { IfNoneMatch: '*' }))) &&
           (await refuses(put('two', { IfMatch: '"00000000000000000000000000000000"' }))) &&
           (await put('two', { IfMatch: made.ETag }).then(() => true, () => false))
-        return { writes: safe ? 'safe' : 'unsafe' }
       } finally {
-        await send(new DeleteObjectCommand(params)).catch(() => undefined)
+        await send(new DeleteObjectCommand(params)).catch(() => {
+          throw new HttpError(502, `The test file "${params.Key}" could not be deleted and is still in the bucket. The key has to be allowed to delete, or the drive read only.`)
+        })
       }
+      return { writes: safe ? 'safe' : 'unsafe' }
     },
   }
   // One place where what the server said is turned into what the person is told.

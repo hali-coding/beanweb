@@ -7,6 +7,7 @@ import { DB, give, signedIn, startApp } from './helpers.mjs'
 import { createVault } from '../vault.mjs'
 import { isPublic, parseEndpoint, publicLookup } from '../outbound.mjs'
 import { resealAll } from '../drives.mjs'
+import { openBucket } from '../s3.mjs'
 import { loadConfig } from '../config.mjs'
 
 /**
@@ -311,9 +312,60 @@ describe('drives', needsBoth, () => {
     assert.equal((await ada.add({ name: 'Team' })).status, 409, 'a name already in the root')
     const own = (await ada.add({ name: 'later', prefix: 'l' })).body.id
     const late = (await root.call('POST', '/admin/drives', org({ name: 'later', everyone: 'read' }))).body.id
+    const same = { accessKeyId: '', secretAccessKey: '' }
+    assert.equal((await ada.call('PUT', `/drives/${own}`, drive({ ...same, name: 'later', prefix: 'l2' }))).status, 200, 'its own name may stay')
+    assert.equal((await ada.call('PUT', `/drives/${own}`, drive({ ...same, name: 'team', prefix: 'l2' }))).status, 409)
     const names = (await ada.call('GET', '/drives')).body.drives
     assert.deepEqual([names.find((d) => d.id === late).name, names.find((d) => d.id === own).name], ['later', 'later 2'])
     assert.equal((await root.call('PUT', `/admin/drives/${late}`, org({ name: 'later', groups: [{ id: 999999, access: 'read' }] }))).status, 404)
+  })
+
+  test('a rename over a file made at the same moment is refused', async () => {
+    const seen = []
+    let made = false
+    strange.answer = (req, res) => {
+      const { pathname } = new URL(req.url, 'http://x')
+      if (req.method === 'PUT') {
+        seen.push([pathname, req.headers['if-none-match']])
+        made = true
+        return res.writeHead(412).end('<Error><Code>PreconditionFailed</Code></Error>')
+      }
+      if (req.method === 'GET') return res.writeHead(200).end('<ListBucketResult><KeyCount>0</KeyCount></ListBucketResult>')
+      if (pathname === '/b/old' || made) return res.writeHead(200, { etag: pathname === '/b/old' ? '"old"' : '"new"' }).end()
+      res.writeHead(404).end()
+    }
+    const settings = { endpoint: strange.origin, region: 'us-east-1', bucket: 'b', prefix: '', pathStyle: false }
+    const on = openBucket(settings, { accessKeyId: KEY, secretAccessKey: SECRET }, { allowedEndpoints: [strange.origin] })
+    assert.deepEqual(await on.rename('/old', 'new'), { conflict: { version: '"new"', by: null, kind: 'text' } })
+    // In the path although the drive says otherwise: `b.127.0.0.1` is not what was allowed.
+    assert.deepEqual(seen, [['/b/new', '*']])
+  })
+
+  test('a test file that could not be deleted is named', async () => {
+    let puts = 0
+    strange.answer = (req, res) => {
+      if (req.method === 'DELETE') return res.writeHead(403).end('<Error><Code>AccessDenied</Code></Error>')
+      if (req.method === 'PUT') {
+        const ok = [1, 4].includes(++puts)
+        return res.writeHead(ok ? 200 : 412, { etag: '"1"' }).end(ok ? '' : '<Error><Code>PreconditionFailed</Code></Error>')
+      }
+      res.writeHead(200).end('<ListBucketResult></ListBucketResult>')
+    }
+    const { status, body } = await ada.add({ name: 'keeps', endpoint: strange.origin })
+    assert.equal(status, 502)
+    assert.match(body.error, /"\.beanweb-test-[0-9a-f-]+" could not be deleted/)
+  })
+
+  test('a drive is not removed without a record of it', async () => {
+    const { id } = (await ada.add({ name: 'recorded' })).body
+    await app.pool.query(`ALTER TABLE audit_log ADD CONSTRAINT no_record CHECK (action <> 'drive.delete') NOT VALID`)
+    try {
+      assert.equal((await ada.call('DELETE', `/drives/${id}`)).status, 500)
+      assert.equal((await ada.call('DELETE', '/drives')).status, 500)
+    } finally {
+      await app.pool.query('ALTER TABLE audit_log DROP CONSTRAINT no_record')
+    }
+    assert.ok((await ada.call('GET', '/drives')).body.drives.some((d) => d.id === id))
   })
 
   test('access can be taken away while the storage server is down', async () => {
