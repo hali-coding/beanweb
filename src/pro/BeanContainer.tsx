@@ -281,7 +281,10 @@ interface Tab {
 const intoView = (el: HTMLElement | null) => el?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' })
 
 const STARTING = 'Starting your container…'
-/** The server's own limit is for all of a user's windows together. */
+/**
+ * How many a window opens. One that finds more shows them all, as a shell left
+ * out would run on unseen. The server's own limit is for a user's windows together.
+ */
 const MAX_TABS = 12
 
 export function BeanContainer({ windowId: win }: AppProps) {
@@ -309,8 +312,10 @@ export function BeanContainer({ windowId: win }: AppProps) {
   const load = useCallback(async () => {
     const mine = ++looking.current
     setNotice({ text: STARTING })
-    const found = (await containerApi.shells()) ?? []
+    const found = await containerApi.shells()
     if (mine !== looking.current) return
+    // Not the same as none: opening the first would hide the others.
+    if (!found) return setNotice({ text: 'Your shells could not be listed.', button: 'Try Again' })
     const names = found.length ? found.map((s) => s.name) : [FIRST]
     show(names.map((name, i) => ({ name, number: i + 1, round: mine })))
     setCurrent(names[0])

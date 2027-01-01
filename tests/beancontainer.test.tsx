@@ -300,6 +300,18 @@ describe('tabs', () => {
     expect(tabs()).toEqual(['Shell 1*', 'Shell 2'])
   })
 
+  it('opens nothing when the shells cannot be listed, and tries again when told to', async () => {
+    shells = null
+    installBeanContainer(true)
+    render(<Desktop />)
+    act(() => void launchApp('beancontainer'))
+    await screen.findByText('Your shells could not be listed.')
+    expect(FakeSocket.all).toHaveLength(0)
+    shells = [{ name: 'main', command: 'bash' }, { name: 'tab-0000000a', command: 'vim' }]
+    fireEvent.click(screen.getByText('Try Again'))
+    await waitFor(() => expect(FakeSocket.all.map(shellOf)).toEqual(['main', 'tab-0000000a']))
+  })
+
   it('goes with its shell, except the last', async () => {
     await openWindow()
     act(() => latest().shell())
