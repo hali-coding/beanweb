@@ -20,7 +20,7 @@ npm run build:pro  # the Pro edition       -> dist-pro/
 npm run preview    # serve the production build
 npm run build:pkgs # pack pkgs/* into installable .pkg files
 npm run typecheck  # types only
-npm test           # vitest run  (1016 tests)
+npm test           # vitest run  (1017 tests)
 npm run test:watch # vitest, watch mode
 ```
 
@@ -1395,7 +1395,7 @@ daemon of its own → the user's container. `proshell/README.md` is the referenc
   container but a reset, an erase (factory reset) or a deleted user, and `--overlay2=none` is what makes
   gVisor write to it at all rather than to memory.
 - **Only its own user's choice stops a container**: *Stop*, *Restart*, or the time
-  they picked under *Keep Running* passing with no window open
+  they picked in *Container → Preferences…* passing with no window open
   (`proshell/keeps.mjs`, on a volume, as the broker restarts when nobody is there
   to ask). Never another user wanting the room: a full server refuses.
 - **`~/storage` is a volume, and only `erase` removes it.** `reset` must not. The

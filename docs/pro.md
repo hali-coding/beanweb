@@ -315,7 +315,7 @@ which also gives them the newest image. **What they put in `~/storage` survives
 that too**, and goes only with a factory reset of their desktop or when the user
 is deleted. The shared drive is not reachable from the container.
 
-**How long it runs.** Each person chooses, under *Keep Running*, how long their
+**How long it runs.** Each person chooses, in *Container → Preferences…*, how long their
 container runs once they have closed the window: from 30 minutes to until they stop
 it, and two hours if they never choose. When that time is up, or they choose
 *Container → Stop…*, running programs end and the files stay. **None of it is in the nightly

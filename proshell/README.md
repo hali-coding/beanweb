@@ -46,10 +46,10 @@ Files last until *Container → Reset…*, except those in `~/storage`, which is
 volume of its own and lasts until a factory reset or the user being deleted.
 
 Running programs last until the container is stopped: by *Stop…* or *Restart…*, when no
-window has been open on it for as long as its user chose under *Keep Running*, which
+window has been open on it for as long as its user chose in *Container → Preferences…*, which
 may be for ever, or when `shellsd` restarts, which a deploy does only if `daemon/`
 changed. Never to make room: a full server refuses whoever comes next, so one where
-people choose *Until I Stop It* needs a `CONTAINER_MAX_RUNNING` to match.
+people choose *Until I stop it* needs a `CONTAINER_MAX_RUNNING` to match.
 
 What each user chose is in the `proshell-state` volume (`keeps.mjs`). Losing it puts
 everyone back on `CONTAINER_IDLE_MINUTES`.

@@ -1,12 +1,13 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { Terminal } from '@xterm/xterm'
 import type { IconProps } from '@/lib/icons'
-import { registerApp, type AppProps } from '@/apps/registry'
+import { launchApp, registerApp, type AppProps } from '@/apps/registry'
 import { useDesktop } from '@/store/desktop'
 import { Button } from '@/widgets/controls'
 import { MenuBar } from '@/widgets/Menu'
 import { setContainer } from '@/lib/container'
 import { BEANCONTAINER, listInApps } from './appListing'
+import { ContainerPreferences } from './ContainerPreferences'
 import { attachUrl, CLOSE, containerApi, windowId } from './container'
 import './beancontainer.css'
 
@@ -14,7 +15,7 @@ import './beancontainer.css'
  * A Linux shell of one's own, running on the server (`proshell/README.md`).
  *
  * The window is a view of it and nothing more: closing it leaves the shell
- * running for as long as *Keep Running* says, and the next one, in any browser,
+ * running for as long as its Preferences say, and the next one, in any browser,
  * joins the same shell. So there is no close guard, though there may well be
  * work in there.
  *
@@ -31,6 +32,8 @@ const RETRY_MS = [500, 1000, 2000, 5000, 10_000]
  * is what understands them.
  */
 const WHEEL = { up: '\x1b[9001~', down: '\x1b[9002~', home: '\x1b[9003~' }
+
+const PREFERENCES = 'beancontainer-preferences'
 
 type Notice = { text: string; button?: string } | null
 
@@ -66,21 +69,6 @@ const ENDINGS = {
   },
 } as const
 
-const KEEP = [30, 120, 480, 1440]
-
-/** The usual times, the server's own default if it is another, and no end at all. */
-const keepChoices = (now: number | null | undefined): (number | null)[] => [
-  ...(typeof now === 'number' && !KEEP.includes(now) ? [...KEEP, now].sort((a, b) => a - b) : KEEP),
-  null,
-]
-
-function keepLabel(minutes: number | null): string {
-  if (minutes === null) return 'Until I Stop It'
-  const hours = minutes / 60
-  const [n, unit] = Number.isInteger(hours) ? [hours, 'Hour'] : [minutes, 'Minute']
-  return `${n} ${unit}${n === 1 ? '' : 's'} After Closing`
-}
-
 /** Alt is the desktop's; and a browser has no copy or paste keys Linux does not want. */
 function keyFor(e: KeyboardEvent): 'desktop' | 'copy' | 'paste' | null {
   if (e.altKey && !e.ctrlKey && (e.key.toLowerCase() === 'w' || e.key === 'Tab')) return 'desktop'
@@ -91,8 +79,6 @@ function keyFor(e: KeyboardEvent): 'desktop' | 'copy' | 'paste' | null {
 
 export function BeanContainer({ windowId: win }: AppProps) {
   const [notice, setNotice] = useState<Notice>({ text: 'Starting your container…' })
-  /** undefined until the server has said. */
-  const [keep, setKeep] = useState<number | null | undefined>(undefined)
   const screen = useRef<HTMLDivElement>(null)
   const term = useRef<Terminal | null>(null)
   /** `cut` lets go of the shell without a word, for when its end is our doing. */
@@ -225,23 +211,6 @@ export function BeanContainer({ windowId: win }: AppProps) {
     if (active && !notice) term.current?.focus()
   }, [active, notice])
 
-  useEffect(() => {
-    let over = false
-    void containerApi.kept().then((k) => !over && setKeep(k))
-    return () => {
-      over = true
-    }
-  }, [])
-
-  const choose = useCallback(async (minutes: number | null) => {
-    try {
-      await containerApi.keep(minutes)
-      setKeep(minutes)
-    } catch (e) {
-      void useDesktop.getState().showAlert('warn', 'BeanContainer', (e as Error).message)
-    }
-  }, [])
-
   const ask = useCallback(async (what: keyof typeof ENDINGS) => {
     const { title, text, button, doing, call, done } = ENDINGS[what]
     const answer = await useDesktop.getState().showAlert(what === 'reset' ? 'stop' : 'warn', title, text, ['Cancel', button], 0)
@@ -268,17 +237,10 @@ export function BeanContainer({ windowId: win }: AppProps) {
               { label: 'Restart…', onSelect: () => void ask('restart') },
               { label: 'Reset…', onSelect: () => void ask('reset') },
               { separator: true },
+              { label: 'Preferences…', onSelect: () => void launchApp(PREFERENCES) },
+              { separator: true },
               { label: 'Close', shortcut: 'Alt+W', onSelect: () => void useDesktop.getState().requestClose(win) },
             ],
-          },
-          {
-            title: 'Keep Running',
-            items: keepChoices(keep).map((m) => ({
-              label: keepLabel(m),
-              checked: keep === m,
-              disabled: keep === undefined,
-              onSelect: () => void choose(m),
-            })),
           },
           {
             title: 'Edit',
@@ -359,6 +321,18 @@ export function installBeanContainer(allowed: boolean) {
     defaultW: 680,
     defaultH: 440,
     minW: 320,
+    minH: 180,
+    singleton: true,
+  })
+  registerApp({
+    id: PREFERENCES,
+    name: 'BeanContainer Preferences',
+    component: ContainerPreferences,
+    icon: BeanContainerIcon,
+    hidden: true,
+    defaultW: 340,
+    defaultH: 250,
+    minW: 260,
     minH: 180,
     singleton: true,
   })

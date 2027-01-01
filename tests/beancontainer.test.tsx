@@ -61,7 +61,7 @@ class FakeSocket extends EventTarget {
 }
 
 let answer: (path: string) => Response
-let kept: number | null
+let kept: number | null | undefined
 const asked: [string, unknown][] = []
 const latest = () => FakeSocket.all.at(-1)!
 
@@ -80,6 +80,7 @@ beforeEach(() => {
 })
 afterEach(() => {
   unregisterApp('beancontainer')
+  unregisterApp('beancontainer-preferences')
   vi.unstubAllGlobals()
   vi.useRealTimers()
 })
@@ -180,28 +181,33 @@ describe('the window', () => {
     expect(FakeSocket.all).toHaveLength(2)
   })
 
-  it('shows how long it is kept, and changes it only once the server has', async () => {
+  it('has its settings in a window of their own, marked only once the server has them', async () => {
     kept = 90
     await openWindow()
-    const open = async () => {
-      const title = screen.getByText('Keep Running')
-      fireEvent.pointerDown(title)
-      return (await screen.findByText('Until I Stop It')).closest('.b-menu-panel, [role=menu], .b-menu')!
-    }
-    await act(async () => {})
-    expect((await open()).textContent).toMatch(/30 Minutes After Closing.*90 Minutes After Closing.*2 Hours After Closing.*24 Hours/)
+    menu('Container', 'Preferences…')
+    const radio = (name: string) => screen.getByRole<HTMLInputElement>('radio', { name })
+    await waitFor(() => expect(radio('90 minutes').checked).toBe(true))
+    expect(screen.getAllByRole('radio').map((r) => (r as HTMLInputElement).value)).toEqual(['30', '90', '120', '480', '1440', 'null'])
     answer = () => Response.json({ error: 'No.' }, { status: 502 })
-    fireEvent.click(screen.getByText('Until I Stop It'))
-    await screen.findByText('No.')
-    expect(asked).toEqual([['/api/pro/container/keep', { minutes: null }]])
-    fireEvent.click(screen.getByText('OK'))
+    fireEvent.click(radio('Until I stop it'))
+    expect((await screen.findByRole('alert')).textContent).toBe('No.')
+    expect(radio('90 minutes').checked).toBe(true)
     answer = () => Response.json({ ok: true })
-    await open()
-    expect(screen.getByText('90 Minutes After Closing')).toBeDefined()
-    fireEvent.click(screen.getByText('Until I Stop It'))
-    await act(async () => {})
-    await open()
-    expect(screen.queryByText('90 Minutes After Closing')).toBeNull()
+    fireEvent.click(radio('Until I stop it'))
+    await waitFor(() => expect(radio('Until I stop it').checked).toBe(true))
+    expect(asked).toEqual(Array(2).fill(['/api/pro/container/keep', { minutes: null }]))
+    expect(screen.queryByRole('alert')).toBeNull()
+  })
+
+  it('offers to try again when the settings cannot be read', async () => {
+    kept = undefined
+    await openWindow()
+    menu('Container', 'Preferences…')
+    await screen.findByText(/could not be read/)
+    expect(screen.queryByRole('radio')).toBeNull()
+    kept = null
+    fireEvent.click(screen.getByText('Try Again'))
+    expect((await screen.findByRole<HTMLInputElement>('radio', { name: 'Until I stop it' })).checked).toBe(true)
   })
 
   it('leaves Alt+W to the desktop and the rest of Alt to the shell', async () => {
