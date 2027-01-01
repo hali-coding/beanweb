@@ -223,7 +223,7 @@ describe('drives', needsBoth, () => {
     assert.equal(new Set([...first.nodes, ...rest.nodes].map((n) => n.path)).size, 1005)
     for (const path of ['/../many-more/secret', '/..', '//x', 'x', '/a/./b', '/a\u0000', '/%2e%2e/many-more']) {
       assert.notEqual((await on.read(path)).status, 200, path)
-      assert.notEqual((await on.write(path.replace('%2e%2e', '..'), 'x')).status, 200, path)
+      assert.notEqual((await on.write(path.replaceAll('%2e%2e', '..'), 'x')).status, 200, path)
     }
   })
 
