@@ -353,10 +353,10 @@ export function BeanContainer({ windowId: win }: AppProps) {
     async (tab: Tab) => {
       const { showAlert } = useDesktop.getState()
       const shells = await containerApi.shells()
-      const command = shells?.find((s) => s.name === tab.name)?.command
+      const shell = shells?.find((s) => s.name === tab.name)
       // Not known is asked about as well: it may be somebody's work.
-      if (command !== 'bash' && (!shells || command !== undefined)) {
-        const text = `${command || 'Something'} may still be running in Shell ${tab.number}. Closing the tab ends it.`
+      if (!shells || shell?.busy) {
+        const text = `${shell?.command || 'Something'} may still be running in Shell ${tab.number}. Closing the tab ends it.`
         if ((await showAlert('warn', 'Close Tab', text, ['Cancel', 'Close Tab'], 0)) !== 1) return
       }
       try {
