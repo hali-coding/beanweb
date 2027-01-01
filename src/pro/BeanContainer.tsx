@@ -331,7 +331,7 @@ export function installBeanContainer(allowed: boolean) {
     icon: BeanContainerIcon,
     hidden: true,
     defaultW: 340,
-    defaultH: 250,
+    defaultH: 290,
     minW: 260,
     minH: 180,
     singleton: true,

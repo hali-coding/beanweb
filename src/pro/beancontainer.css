@@ -49,3 +49,10 @@
   line-height: 14px;
   color: var(--panel-text-dim);
 }
+.bc-prefs-foot {
+  margin-top: 12px;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 12px;
+}
