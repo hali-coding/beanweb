@@ -298,8 +298,8 @@ logging out leaves it running, and opening it again returns to the same shells.
 
 **Tabs.** The **+** beside the tabs, or *Container → New Tab*, opens another shell in the
 same container, with the same files and programs. Shift and the left and right arrows
-move between them. Closing a tab ends its shell, and asks first if something is running
-in it; `exit` closes it too. Closing the *window* ends nothing. *New Tab* stops at twelve, but a
+move between them. Closing a tab asks first, and then ends its shell and what runs in
+it, in the background too; `exit` closes it without asking. Closing the *window* ends nothing. *New Tab* stops at twelve, but a
 window that finds more shells running shows them all. *Stop* leaves no tab until *Start*.
 
 **Turning it on.** Set `BEANCONTAINER=on` and a `CONTAINER_SECRET` in `.env`,

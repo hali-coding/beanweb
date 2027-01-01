@@ -332,7 +332,7 @@ describe('tabs', () => {
     expect(screen.getByRole('status').textContent).toContain('The shell has ended.')
   })
 
-  it('asks before closing one that is busy, and not one at its prompt', async () => {
+  it('asks before closing one, and names what it is busy with', async () => {
     await openWindow()
     addTab()
     await waitFor(() => expect(FakeSocket.all).toHaveLength(2))
@@ -340,11 +340,22 @@ describe('tabs', () => {
     shells = [{ name: 'main', command: 'bash', busy: false }, { name, command: 'vim', busy: true }]
     fireEvent.click(screen.getByRole('button', { name: 'Close Shell 2' }))
     await screen.findByText(/vim may still be running in Shell 2/)
+    expect(document.activeElement?.textContent).toBe('Cancel')
     fireEvent.click(screen.getByText('Cancel'))
     expect(asked).toEqual([])
+    // Not in the list, so not known to be idle.
+    shells = [{ name: 'main', command: 'bash', busy: false }]
+    await act(async () => {})
+    fireEvent.click(screen.getByRole('button', { name: 'Close Shell 2' }))
+    await screen.findByText(/Something may still be running in Shell 2/)
+    fireEvent.click(screen.getByText('Cancel'))
     shells = [{ name: 'main', command: 'bash', busy: false }, { name, command: 'bash', busy: false }]
     await act(async () => {})
     fireEvent.click(screen.getByRole('button', { name: 'Close Shell 2' }))
+    await screen.findByText(/^Close Shell 2\?/)
+    expect(document.activeElement?.textContent).toBe('Close Tab')
+    expect(asked).toEqual([])
+    fireEvent.click(screen.getByText('Close Tab'))
     await waitFor(() => expect(tabs()).toEqual(['Shell 1*']))
     expect(asked).toEqual([['/api/pro/container/end', { shell: name }]])
     expect(latest().readyState).toBe(3)
