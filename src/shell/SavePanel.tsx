@@ -2,7 +2,10 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Button, ScrollView, TextControl } from '@/widgets/controls'
 import { FolderIcon, TextFileIcon } from '@/lib/icons'
 import { dirname, joinPath, useFs } from '@/store/fs'
+import { useFolder } from '@/lib/useFolder'
 import { selectSavePanels, useDesktop } from '@/store/desktop'
+import { cannotChange, driveAt } from '@/lib/drives'
+import { fetchDocument } from '@/lib/documents'
 import { hasType, typeList } from '@/lib/fileTypes'
 import type { SavePanelState } from '@/lib/types'
 
@@ -51,6 +54,9 @@ function SavePanelBody({ panel }: { panel: SavePanelState }) {
     const { types } = panel
     return types ? all.filter((n) => n.kind === 'dir' || (n.kind === 'text' && hasType(n.name, types))) : all
   }, [nodes, listOf, dir, panel])
+
+  // A folder on some drives is only fetched once somebody looks in it.
+  const { reading, problem } = useFolder(dir)
 
   const atRoot = dir === '/'
   const locked = useFs((s) => !opening && !s.writable(dir))
@@ -113,12 +119,15 @@ function SavePanelBody({ panel }: { panel: SavePanelState }) {
           await showAlert('stop', verb, refused)
           return
         }
+        // What opens it reads it at once, so it has to be here first.
+        const fetched = fetchDocument(verb, target)
+        if (fetched && !(await fetched)) return
         dismiss(panel.id, target)
         return
       }
 
       if (locked) {
-        await showAlert('stop', verb, 'You can read the shared drive, but not change it.')
+        await showAlert('stop', verb, cannotChange(driveAt(dir)!.drive))
         return
       }
       if (existing?.kind === 'dir') {
@@ -183,7 +192,7 @@ function SavePanelBody({ panel }: { panel: SavePanelState }) {
         <ScrollView className="savepanel-list">
           {entries.length === 0 ? (
             <p className="savepanel-empty">
-              {panel.types ? `No ${typeList(panel.types)} files here.` : 'This folder is empty.'}
+              {reading ? 'Reading…' : (problem ?? (panel.types ? `No ${typeList(panel.types)} files here.` : 'This folder is empty.'))}
             </p>
           ) : (
             entries.map((node) => (

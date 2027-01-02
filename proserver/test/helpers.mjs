@@ -19,7 +19,7 @@ export const needsDb = DB ? {} : { skip: 'TEST_DATABASE_URL is not set' }
 /** A policy that gives little, for telling what something else adds to it. */
 export const NARROW = {
   apps: ['tracker', 'styledit', 'terminal', 'preferences'],
-  allowInstall: false, allowFactoryReset: false, allowShutdown: false, sharedDrive: 'none', startup: 'own',
+  allowInstall: false, allowFactoryReset: false, allowShutdown: false, allowOwnDrives: false, sharedDrive: 'none', startup: 'own',
 }
 
 /** Make a policy and give it to a group. */

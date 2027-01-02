@@ -25,6 +25,7 @@ proxies that path to it (`deploy/nginx/`); in development Vite's proxy does
 | `user_payloads` | Installed packages' files, as one opaque zip per package. |
 | `container_removals` | Deleted users whose container is still to be removed. The containers themselves are in `shellsd`, not here. |
 | `shared_drive`, `shared_nodes` | The shared drive: its revision counter, and a row per file and folder. Deleted rows stay without their content for a week or more, so open desktops hear about them. |
+| `drives`, `drive_groups` | S3 drives: where each is, its keys encrypted with `DRIVES_KEY`, and the groups that have it. One with no `owner_id` is the organisation's. |
 | `local_accounts` | Names and scrypt password hashes for the `local` sign-in module. |
 
 Migrations are numbered `.sql` files in `migrations/`. They are applied in
@@ -50,6 +51,9 @@ wrong, naming each one.
 | `BOOTSTRAP_ADMIN` | | The first Administrator: `group:<name>`, or `<provider>:<subject>`, the provider's id for one person. Only looked at when someone signs in while there is no Administrator; see *Roles*, below. |
 | `STATE_QUOTA_BYTES` / `PAYLOAD_QUOTA_BYTES` | 16 MiB / 64 MiB | Storage limits per user. |
 | `SHARED_QUOTA_BYTES` | 16 MiB | Storage limit for the whole shared drive. Every open desktop downloads all of it. |
+| `DRIVES_KEY` | | 32 bytes in base64. Encrypts the keys of S3 drives; without it there are no drives. Or `DRIVES_KEY_FILE`, for a mounted secret. See *S3 drives*, below. |
+| `DRIVES_KEY_PREVIOUS` | | The key before, while changing it. Also as `_FILE`. |
+| `DRIVES_ALLOWED_ENDPOINTS` | | Storage servers that are not on a public https address, as exact origins (`http://10.0.0.5:9000`), comma-separated. |
 | `BEANCONTAINER` | `false` | Turns BeanContainer on. An image built with the build argument `WITH_BEANCONTAINER=false` has none, and refuses to start with this on. Needs the next one, and the `shells` compose profile. |
 | `CONTAINER_SECRET` / `CONTAINER_URL` | / `http://proshell:8096` | Signs requests to the broker (at least 32 characters), and where that is. Its own settings are in [proshell/README.md](../proshell/README.md). |
 | `APP_DEPLOY` | `false` | Lets Administrators deploy Pro app services from Coffee Shop ([docs/pro-apps.md](../docs/pro-apps.md)). Needs the next two, and the `apps` compose profile running the deployer. |
@@ -247,6 +251,29 @@ rest:
 - it refuses every write to the records of a session that does not persist;
 - it checks a capability on every `/admin` route.
 
+## S3 drives
+
+`drives.mjs` is who has which drive, `s3.mjs` what is done in a bucket, `vault.mjs`
+the encryption and `outbound.mjs` where a request may go.
+
+- **Keys** are sealed with AES-256-GCM. The drive, its owner, its endpoint and the
+  field are authenticated with them, so a row copied onto another drive, or an
+  endpoint changed in the database, does not decrypt. No route returns a key.
+- **Addresses** are checked on the connection itself, after the name has been looked
+  up, so a name that changes its answer gains nothing. Redirects are not followed. An
+  endpoint in `DRIVES_ALLOWED_ENDPOINTS` skips the check, so the bucket always goes in
+  the path there, whatever the drive says: in front of the host it would be another host.
+- **Changes** compare the ETag first and then send `If-Match` or `If-None-Match`.
+  Both are needed: MinIO ignores `If-Match` on a deletion, and `If-None-Match` on the
+  copy a rename makes, without a word. There, a change made in the moment between the
+  comparison and the request is lost. Adding a
+  drive tries this on the server, and one that replaces a file regardless is read only.
+
+To change `DRIVES_KEY`: put the new one in `DRIVES_KEY` and the old one in
+`DRIVES_KEY_PREVIOUS`, restart, run
+`docker compose exec proserver node drive-keys.mjs rotate`, and take
+`DRIVES_KEY_PREVIOUS` out again.
+
 ## API
 
 The Organization window (`src/pro/Organization.tsx`) uses the admin routes and
@@ -272,6 +299,13 @@ Every route is under `/api/pro`. Any request that is not a GET must carry an
 | `GET /container/attach?id&cols&rows` | The shell, as a WebSocket. Checks `Origin` itself, being a GET, and closes with 4001 once the session or the permission is gone. |
 | `GET /container`, `POST /container/{resize,stop,reset,erase}` | The user's own container. A reset loses everything but `~/storage`, and an erase, which a factory reset does, that too. |
 | `POST /shared/folder` `{path}`, `POST /shared/rename` `{path, name}` | 409 if the name is taken. |
+| `GET /drives` | The drives this person has: `{ drives: [{ id, name, mine, writable, settings?, safeWrites? }] }`, with `settings` for their own. Never a key, only `keyHint`. |
+| `POST /drives`, `PUT /drives/:id` `{name, endpoint, region, bucket, prefix, pathStyle, readOnly, accessKeyId, secretAccessKey}`, `DELETE /drives/:id`, `DELETE /drives` | Their own; the last is all of them. Saving connects first, and answers `{ id, writes }`: `safe`, `unsafe`, `denied` or `off`. Empty keys leave them as they are, unless the endpoint changes. |
+| `POST /drives/test` | The same body, with `id` for one there is. Saves nothing. 20 a minute. |
+| `GET /drives/:id/list?path=[&token=]` | `{ nodes, skipped, next }`, a page at a time. |
+| `GET /drives/:id/file?path=`, `GET …/download?path=` | A text file as JSON (413 over 2 MiB, 415 if not text), or any file as it is. |
+| `PUT /drives/:id/file?path=`, `DELETE …/node?path=` | Require `If-Match: "<etag>"`, or `If-None-Match: *` for a new file; an empty folder is deleted without either. 409 with `{ conflict }` as for the shared drive. |
+| `POST /drives/:id/folder` `{path}`, `POST …/rename` `{path, name}` | Only a file can be renamed. |
 | `GET /apps` | `{ apps: [{ id, status, version, desiredVersion, previousVersion, detail? }] }`: every app service; `detail` (the last failure) for those who can deploy. |
 | `GET` … `DELETE /apps/:id/<path>` | The gateway to an app's service: session, policy and Origin checked, cookies stripped, `X-BeanWeb-Identity` signed in. 403 if the policy leaves the app out, 503 if it is not running. |
 | `PUT /admin/apps/:id`, `POST /admin/apps/:id/rollback`, `DELETE /admin/apps/:id` | Deploy or update from the catalogue, go back to the previous image, stop (data kept). 202; 501 while `APP_DEPLOY` is off. |
@@ -285,6 +319,7 @@ Every route is under `/api/pro`. Any request that is not a GET must carry an
 | `GET /admin/policies`, `POST /admin/policies` `{name, description?, settings?}` | Everyone's first, each with the ids of its `groups`. |
 | `PATCH /admin/policies/:id` `{name?, description?, settings?}`, `DELETE /admin/policies/:id` | `settings` replaces all of them. One that is missing or null is as in Everyone's; in Everyone's own none may be missing. |
 | `PUT` / `DELETE /admin/groups/:id/policies/:policyId` | Give a group a policy, or take it away. |
+| `GET /admin/drives`, `POST /admin/drives`, `PUT /admin/drives/:id`, `POST /admin/drives/test`, `DELETE /admin/drives/:id` | The organisation's drives, as `/drives` with `everyone` (`none`, `read`, `write`) and `groups: [{ id, access }]`. Of a personal one it lists only the name, owner and endpoint, and can delete it. |
 | `GET /admin/providers` | How people sign in, without secrets. |
 | `GET /admin/audit[?before=<id>]` | The log, newest first, 200 at a time. |
 
@@ -313,7 +348,7 @@ serves it, so it would need no client change.
 ## Running it locally
 
 `npm run pro up` in the repository's root starts all of it in Docker, with
-BeanContainer, the Coffee Shop, the client and three accounts, and prints how to
+an S3 drive on RustFS and one on MinIO, BeanContainer, the Coffee Shop, the client and three accounts, and prints how to
 use it. `npm run pro down` deletes everything in it. To run this server by
 itself, or against an OIDC provider:
 
@@ -336,11 +371,16 @@ groups and believes both. It exists for development and the tests only.
 ```bash
 docker run -d --rm --name beanweb-proserver-testdb -e POSTGRES_USER=beanweb \
   -e POSTGRES_PASSWORD=test -e POSTGRES_DB=beanweb_test -p 127.0.0.1:55432:5432 postgres:17
-TEST_DATABASE_URL=postgres://beanweb:test@127.0.0.1:55432/beanweb_test npm test
+docker run -d --rm --name beanweb-test-s3 -e RUSTFS_ACCESS_KEY=beanweb-test-key \
+  -e RUSTFS_SECRET_KEY=beanweb-test-secret -p 127.0.0.1:9000:9000 rustfs/rustfs:1.1.0
+TEST_DATABASE_URL=postgres://beanweb:test@127.0.0.1:55432/beanweb_test \
+  TEST_S3_ENDPOINT=http://127.0.0.1:9000 npm test
 ```
 
 Each test file works in a schema of its own. Without `TEST_DATABASE_URL`,
-only the database-free tests run and the rest are reported as skipped. CI
-runs the full suite against a Postgres service container. `test/oidc.test.mjs`
+only the database-free tests run and the rest are reported as skipped, and the
+drives' need `TEST_S3_ENDPOINT` as well. CI runs the full suite against Postgres
+and RustFS. Run the drives' against MinIO too when `s3.mjs` changes, as the two
+differ (`TEST_S3_ACCESS_KEY` and `TEST_S3_SECRET_KEY` name other keys). `test/oidc.test.mjs`
 runs the whole OpenID Connect round trip against `dev/idp.mjs`, including
 discovery, PKCE, state and nonce.

@@ -62,6 +62,13 @@ check_password() { # name password
 	[ "${#2}" -ge "$min" ] || die "the password for \"$1\" needs at least $min characters"
 }
 
+# A random secret in a file, made once.
+make_secret() { # file bytes
+	[ -s "$1" ] && return 0
+	(umask 077 && node -e 'process.stdout.write(require("crypto").randomBytes(Number(process.argv[1])).toString("base64"))' "$2" >"$1") ||
+		die "could not write $1"
+}
+
 pro_init() {
 	PGDATA=/data/postgres
 	want="$(postgres --version | sed -E 's/^[^0-9]*([0-9]+).*/\1/')"
@@ -94,14 +101,17 @@ pro_init() {
 
 	# Kept in the volume so sessions survive a restart.
 	if [ -z "${SESSION_SECRET:-}" ]; then
-		f=/data/session-secret
-		if [ ! -s "$f" ]; then
-			(umask 077 && node -e 'process.stdout.write(require("crypto").randomBytes(48).toString("base64"))' >"$f") ||
-				die "could not write $f"
-		fi
-		SESSION_SECRET="$(cat "$f")"
+		make_secret /data/session-secret 48
+		SESSION_SECRET="$(cat /data/session-secret)"
 	fi
 	export SESSION_SECRET
+
+	# What S3 drives' keys are encrypted with. Beside the database, which is no
+	# more than this image can do by itself: set one of these to keep it elsewhere.
+	if [ -z "${DRIVES_KEY:-}" ] && [ -z "${DRIVES_KEY_FILE:-}" ]; then
+		make_secret /data/drives-key 32
+		export DRIVES_KEY_FILE=/data/drives-key
+	fi
 
 	# Once only, so an account later removed or given a new password stays
 	# that way. BEANWEB_*_PASSWORD therefore only matter on the first start.

@@ -1,9 +1,11 @@
+import { pipeline } from 'node:stream/promises'
 import { HttpError, cookie, parseCookies, readBody, readJson, redirect, sendJson, sendLargeJson, sign, unsign } from './http.mjs'
 import { explainPolicy, resolvePolicy, SETTINGS } from './policy.mjs'
 import { chooseProvider } from './auth/index.mjs'
 import { hashPassword, normalizeUsername, passwordProblem, USERNAME } from './auth/local.mjs'
 import { HAS_CONTAINERS } from './config.mjs'
 import * as directory from './directory.mjs'
+import { createDrives } from './drives.mjs'
 import * as store from './store.mjs'
 import { newGatewaySecret, readCatalogueManifest, signIdentity, slugFor, specFromManifest } from './apps.mjs'
 import { forward } from './gateway.mjs'
@@ -22,8 +24,9 @@ import { MAX_SHARED_FILE, SHARED_ACCESS, sharedName, sharedPath, sharedText } fr
  *    Browsers send `Origin` on every non-GET request, so a write without one,
  *    or from anywhere else, is refused. That and SameSite are the CSRF defence.
  *  - **A user only ever reaches their own rows.** Every query takes the user
- *    id from the session, never from the request. The one thing users have in
- *    common is the shared drive, behind its own policy field.
+ *    id from the session, never from the request. What users have in common is
+ *    the shared drive, behind its own policy field, and the organisation's S3
+ *    drives, behind who each is given to.
  *
  * What the client hides because of a policy (an app, the install button) is
  * presentation; what is refused *here* -- a payload upload without
@@ -58,6 +61,8 @@ export function createApp({ config, pool, providers, recheckMs }) {
 
   /* --- who is asking ------------------------------------------------------ */
 
+  // Off until there is a key to encrypt people's keys with.
+  const drives = config.drives.keys.length ? createDrives({ config, pool }) : null
   const containers = config.containers.enabled ? createContainers({ config, context, recheckMs }) : null
 
   /** The signed-in user, their groups and their policy -- or null. */
@@ -91,6 +96,7 @@ export function createApp({ config, pool, providers, recheckMs }) {
       organization: capabilities.has('directory.read'),
       persist,
       shared: !guest,
+      drives: !!drives && !guest && persist,
       container: !!containers && persist && capabilities.has('container.use'),
     })
     return { guest, capabilities, policy, everyone, policies }
@@ -356,6 +362,95 @@ export function createApp({ config, pool, providers, recheckMs }) {
     const ctx = await shared(req, 'write')
     const path = sharedPath(queryOf(req).get('path'))
     sendShared(res, await store.removeShared(pool, { path, seen: ifMatch(req, 15), user: ctx.user }))
+  })
+
+  /* --- S3 drives (drives.mjs) ------------------------------------------------ */
+
+  const driven = async (req) => {
+    const ctx = await required(req)
+    if (!ctx.policy.drives) throw new HttpError(404, 'Your account has no drives.')
+    return ctx
+  }
+  const ON_DRIVE = 'this drive'
+  const drivePath = (req) => sharedPath(queryOf(req).get('path'), ON_DRIVE)
+  const DRIVE_BODY = 16 * 1024
+
+  route('GET', /^\/drives$/, async (req, res) => {
+    sendJson(res, 200, { drives: await drives.list(await driven(req)) })
+  })
+  route('POST', /^\/drives$/, async (req, res) => {
+    const ctx = await driven(req)
+    sendJson(res, 200, await drives.saveOwn(ctx, by(ctx), await readJson(req, DRIVE_BODY)))
+  })
+  route('DELETE', /^\/drives$/, async (req, res) => {
+    const ctx = await driven(req)
+    await drives.removeAllOwn(ctx, by(ctx))
+    sendJson(res, 200, { ok: true })
+  })
+  route('POST', /^\/drives\/test$/, async (req, res) => {
+    sendJson(res, 200, await drives.test(await driven(req), await readJson(req, DRIVE_BODY)))
+  })
+  route('PUT', /^\/drives\/([^/]+)$/, async (req, res, [id]) => {
+    const ctx = await driven(req)
+    sendJson(res, 200, await drives.saveOwn(ctx, by(ctx), await readJson(req, DRIVE_BODY), id))
+  })
+  route('DELETE', /^\/drives\/([^/]+)$/, async (req, res, [id]) => {
+    const ctx = await driven(req)
+    await drives.removeOwn(ctx, by(ctx), id)
+    sendJson(res, 200, { ok: true })
+  })
+
+  route('GET', /^\/drives\/([^/]+)\/list$/, async (req, res, [id]) => {
+    const ctx = await driven(req)
+    const at = queryOf(req).get('path')
+    const token = queryOf(req).get('token') ?? ''
+    if (token.length > 4096) throw new HttpError(400, 'token: too long')
+    sendLargeJson(req, res, await drives.run(ctx, id, 'read', 'list', at === '/' ? at : drivePath(req), token))
+  })
+  route('GET', /^\/drives\/([^/]+)\/file$/, async (req, res, [id]) => {
+    sendLargeJson(req, res, await drives.run(await driven(req), id, 'read', 'read', drivePath(req)))
+  })
+
+  // Never as what it says it is: a page in a bucket would be a page of this site.
+  route('GET', /^\/drives\/([^/]+)\/download$/, async (req, res, [id]) => {
+    const ctx = await driven(req)
+    const path = drivePath(req)
+    const gone = new AbortController()
+    res.on('close', () => gone.abort())
+    await drives.download(ctx, id, path, gone.signal, async ({ body, size }) => {
+      res.writeHead(200, {
+        'Content-Type': 'application/octet-stream',
+        ...(Number.isInteger(size) ? { 'Content-Length': size } : {}),
+        'Content-Disposition': `attachment; filename*=UTF-8''${encodeURIComponent(path.slice(path.lastIndexOf('/') + 1)).replace(/['()*]/g, (c) => `%${c.charCodeAt(0).toString(16)}`)}`,
+        'X-Content-Type-Options': 'nosniff',
+        'Content-Security-Policy': "default-src 'none'; sandbox",
+        'Cache-Control': 'no-store',
+      })
+      // A stream that stops early must not look like a whole file: the socket goes with it.
+      await pipeline(body, res).catch(() => res.destroy())
+    })
+  })
+
+  route('PUT', /^\/drives\/([^/]+)\/file$/, async (req, res, [id]) => {
+    const ctx = await driven(req)
+    const path = drivePath(req)
+    const version = req.headers['if-none-match'] === '*' ? 0 : etag(req)
+    const content = sharedText(await readBody(req, MAX_SHARED_FILE), ON_DRIVE)
+    sendShared(res, await drives.run(ctx, id, 'write', 'write', path, content, version))
+  })
+  route('POST', /^\/drives\/([^/]+)\/folder$/, async (req, res, [id]) => {
+    const ctx = await driven(req)
+    sendShared(res, await drives.run(ctx, id, 'write', 'mkdir', sharedPath((await readJson(req)).path, ON_DRIVE)))
+  })
+  route('POST', /^\/drives\/([^/]+)\/rename$/, async (req, res, [id]) => {
+    const ctx = await driven(req)
+    const { path, name } = await readJson(req)
+    sendShared(res, await drives.run(ctx, id, 'write', 'rename', sharedPath(path, ON_DRIVE), sharedName(name, ON_DRIVE)))
+  })
+  // A folder has no version, and only goes when it is empty.
+  route('DELETE', /^\/drives\/([^/]+)\/node$/, async (req, res, [id]) => {
+    const ctx = await driven(req)
+    sendShared(res, await drives.run(ctx, id, 'write', 'remove', drivePath(req), req.headers['if-match'] === undefined ? 0 : etag(req)))
   })
 
   /* --- BeanContainer -------------------------------------------------------- */
@@ -808,9 +903,26 @@ export function createApp({ config, pool, providers, recheckMs }) {
     await directory.audit(pool, by, 'container.stop', user ? `${user.provider}:${user.username}` : 'a deleted user')
   })
 
+  /* Drives: the organisation's, and that people have their own. Personal ones show no more than where they lead. */
+  const withDrives = () => {
+    if (!drives) throw new HttpError(404, 'This server has no drives. Whoever runs it can turn them on with DRIVES_KEY.')
+    return drives
+  }
+  view(/^\/admin\/drives$/, 'drives.manage', async () => ({ drives: await withDrives().overview() }))
+  const manage = (method, pattern, run) =>
+    route(method, pattern, async (req, res, [id]) => {
+      const ctx = await holder(req, 'drives.manage')
+      sendJson(res, 200, (await run(withDrives(), ctx, req, id)) ?? { ok: true })
+    })
+  manage('POST', /^\/admin\/drives$/, async (d, ctx, req) => d.saveShared(ctx, by(ctx), await readJson(req, 64 * 1024)))
+  manage('POST', /^\/admin\/drives\/test$/, async (d, ctx, req) => d.test(ctx, await readJson(req, 64 * 1024), { organisation: true }))
+  manage('PUT', /^\/admin\/drives\/([^/]+)$/, async (d, ctx, req, id) => d.saveShared(ctx, by(ctx), await readJson(req, 64 * 1024), id))
+  manage('DELETE', /^\/admin\/drives\/([^/]+)$/, async (d, ctx, req, id) => d.removeAny(by(ctx), id))
+
   /** How people sign in. Set in the server's configuration; never a secret here. */
   view(/^\/admin\/providers$/, 'directory.read', async () => ({
     containers: !!containers,
+    drives: !!drives,
     providers: config.providers.map((p) => ({
       id: p.id,
       kind: p.kind,
@@ -865,7 +977,11 @@ export function createApp({ config, pool, providers, recheckMs }) {
     }
   }
 
-  return Object.assign(handle, { upgrade, removeContainers, close: () => containers?.close() })
+  const close = () => {
+    containers?.close()
+    drives?.close()
+  }
+  return Object.assign(handle, { upgrade, removeContainers, close })
 }
 
 /** A failed sign-in goes back to the login screen with a sentence to show. */
@@ -880,6 +996,13 @@ function ifMatch(req, digits = 9) {
   return Number(raw)
 }
 
+/** The version of a file on an S3 drive, which is the storage server's own and only ever handed back to it. */
+function etag(req) {
+  const raw = req.headers['if-match'] ?? ''
+  if (!/^"[\x21\x23-\x7e]{1,200}"$/.test(raw)) throw new HttpError(428, 'If-Match: the version last seen is required')
+  return raw
+}
+
 /** What a policy decides (policy.mjs). A setting left out, or null, is as in Everyone's. */
 function parseSettings(body) {
   if (!body || typeof body !== 'object' || Array.isArray(body)) throw new HttpError(400, 'settings: expected an object')
@@ -892,6 +1015,7 @@ function parseSettings(body) {
     allowInstall: flag,
     allowFactoryReset: flag,
     allowShutdown: flag,
+    allowOwnDrives: flag,
     sharedDrive: [(v) => SHARED_ACCESS.includes(v), 'none, read or write'],
     startup: [idsOr('own'), '"own" or a list of app ids'],
   }

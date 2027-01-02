@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # BeanWeb Pro on this machine, for development: the Pro server and its
-# database, BeanContainer, the Coffee Shop, and the client with hot reload.
+# database, two S3 servers (RustFS and MinIO), BeanContainer, the Coffee Shop, and the client with hot reload.
 #
 #   npm run pro up        start it, and print how to use it
 #   npm run pro down      stop it, and delete everything that was in it
@@ -17,6 +17,9 @@ cd "$(dirname "$0")/.."
 
 PROJECT=beanweb-pro-dev
 PASSWORD=beanweb-local
+# As in proserver/dev/stack.env.
+S3_KEY=beanweb-dev
+S3_SECRET=beanweb-dev-secret
 STATE=node_modules/.cache/$PROJECT
 
 usage() { sed -n '2,/^set /{/^#/s/^# \{0,1\}//p}' "$0"; }
@@ -34,7 +37,7 @@ export WEB_PORT API_PORT STORE_PORT PUBLIC_ORIGIN="$URL" PORT="$API_PORT" BIND_A
 # `shells` always, but for `up` without them: `down` has to find all there is.
 compose() {
   docker compose -p "$PROJECT" --env-file proserver/dev/stack.env \
-    -f proserver/docker-compose.yml -f proserver/dev/stack.yml --profile "${PROFILE:-shells}" "$@"
+    -f proserver/docker-compose.yml -f proserver/dev/stack.yml --profile "${PROFILE:-shells}" --profile "${MINIO_PROFILE:-minio}" "$@"
 }
 
 # The client's process, if it is still that: a pid can be someone else's by now.
@@ -84,7 +87,7 @@ up() {
   say 'Building and starting the servers (a few minutes the first time)'
   local PROFILE=shells
   [ "$WITH_BEANCONTAINER" = true ] || PROFILE=none
-  compose up -d --build > "$STATE/up.log" 2>&1 || { tail -20 "$STATE/up.log" >&2; die 'The servers did not start.'; }
+  MINIO_PROFILE=none compose up -d --build > "$STATE/up.log" 2>&1 || { tail -20 "$STATE/up.log" >&2; die 'The servers did not start.'; }
   wait_for 90 'The Pro server' curl -sf "http://localhost:$API_PORT/api/pro/health"
   say 'Starting the client'
   PRO_URL="http://localhost:$API_PORT" STORE_URL="http://localhost:$STORE_PORT" \
@@ -96,6 +99,13 @@ up() {
   account power Power --groups power-users
   account staff Staff --groups staff
   compose exec -T proserver node accounts.mjs grant group:power-users beancontainer >/dev/null
+  say 'Making the S3 drives'
+  drive rustfs
+  if compose up -d --no-deps minio >> "$STATE/up.log" 2>&1; then
+    drive minio
+  else
+    say 'MinIO could not be fetched, so this goes on without it. MINIO_IMAGE names another image.'
+  fi
   if [ "$WITH_BEANCONTAINER" = true ]; then
     say "Building the users' Linux image (a few minutes)"
     wait_for 900 'BeanContainer' shells_ready
@@ -108,6 +118,19 @@ account() {
   local name="$1" shown="$2"
   shift 2
   printf '%s\n' "$PASSWORD" | compose exec -T proserver node accounts.mjs add "$name" --name "$shown" "$@" >/dev/null
+}
+
+# drive <service>: a bucket with a few files, given to everyone by the administrator.
+drive() {
+  local jar api="http://localhost:$API_PORT/api/pro"
+  compose exec -T proserver node --input-type=module - "http://$1:9000" < proserver/dev/bucket.mjs >> "$STATE/up.log" 2>&1 ||
+    die "$1 did not take a bucket. See $STATE/up.log"
+  jar="$(mktemp)"
+  send() { curl -sf -b "$jar" -c "$jar" -H 'Content-Type: application/json' -H "Origin: $URL" -d "$2" "$api$1" >/dev/null; }
+  send /auth/local/login "{\"username\":\"admin\",\"password\":\"$PASSWORD\"}" &&
+    send /admin/drives "{\"name\":\"$1\",\"endpoint\":\"http://$1:9000\",\"region\":\"us-east-1\",\"bucket\":\"beanweb\",\"prefix\":\"\",\"pathStyle\":true,\"readOnly\":false,\"accessKeyId\":\"$S3_KEY\",\"secretAccessKey\":\"$S3_SECRET\",\"everyone\":\"write\",\"groups\":[]}" ||
+    { rm -f "$jar"; die "The drive on $1 could not be added."; }
+  rm -f "$jar"
 }
 
 wipe() {
@@ -142,6 +165,9 @@ details() {
     client        $URL   (vite, hot reload, pid $pid)
     Pro server    http://localhost:$API_PORT/api/pro/health
     Coffee Shop   http://localhost:$STORE_PORT/api/coffeeshop
+
+  ${b}S3 drives${n}     rustfs and minio are in the root for everyone. To add one by hand:
+    http://rustfs:9000 or http://minio:9000, bucket beanweb, key $S3_KEY, secret $S3_SECRET
 
   ${b}Servers${n}
 $(compose ps -a --format '{{.Service}}	{{.Status}}' | expand -t 14 | sed 's/^/    /')

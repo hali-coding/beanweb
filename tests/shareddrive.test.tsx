@@ -33,9 +33,11 @@ const press = async (label: string) => {
 const menuItems = () => $$<HTMLButtonElement>('.b-menu-item')
 const menuItem = (label: string) => menuItems().find((n) => n.textContent?.trim().startsWith(label))
 
+type Row = SharedNode & { version: number; by: string }
+
 function server() {
   let writable = true
-  const rows = new Map<string, SharedNode & { gone?: boolean }>()
+  const rows = new Map<string, Row & { gone?: boolean }>()
   let revision = 0
   const live = (p: string) => (rows.get(p)?.gone ? undefined : rows.get(p))
   const ok = <T,>(value: T): SharedAnswer<T> => ({ ok: true, value })
@@ -43,7 +45,7 @@ function server() {
     ok: false, status: 409, message: 'changed by someone else', conflict: { version: n?.version ?? 0, by: n?.by ?? null, kind: n?.kind ?? null },
   })
   const put = (path: string, kind: 'dir' | 'text', content: string | undefined, by: string) => {
-    const node: SharedNode = { path, kind, content, version: ++revision, by, modified: revision }
+    const node: Row = { path, kind, content, version: ++revision, by, modified: revision }
     rows.set(path, node)
     return node
   }

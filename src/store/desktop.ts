@@ -1,6 +1,7 @@
 import { create } from 'zustand'
 import { getCloseGuard } from '@/lib/closeGuards'
-import { getSharedDrive } from '@/lib/sharedDrive'
+import { driveRoots } from '@/lib/drives'
+import { getOwnDrives } from '@/lib/ownDrives'
 import { getContainer } from '@/lib/container'
 import type {
   AlertKind,
@@ -307,11 +308,12 @@ export const useDesktop = create<DesktopStore>((set, get) => ({
           '  \u2022 the Claude API key and model choice are forgotten\n' +
           '  \u2022 Bean Challenge progress is cleared\n' +
           (getContainer() ? '  \u2022 your BeanContainer and everything in it is thrown away, ~/storage too\n' : '') +
+          (getOwnDrives() ? '  \u2022 drives you added are disconnected and their keys forgotten\n' : '') +
           '\n' +
           (open > 0
             ? 'Open applications are asked to quit first, and one holding unsaved work can stop this.\n\n'
             : '') +
-          (getSharedDrive() ? 'Files on the shared drive are left alone.\n\n' : '') +
+          (driveRoots().length ? 'Files on your drives and the shared drive are left alone.\n\n' : '') +
           'This cannot be undone.',
         ['Cancel', 'Reset'],
         0,

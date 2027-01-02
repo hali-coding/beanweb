@@ -119,6 +119,7 @@ export function sharedDrive(
   }
 
   return {
+    name: 'the shared drive',
     get writable() {
       return mayWrite
     },
@@ -128,10 +129,10 @@ export function sharedDrive(
       listeners.add(fn)
       return () => void listeners.delete(fn)
     },
-    write: (path, content, version) => change(() => api.write(path, content, version)),
+    write: (path, content, version) => change(() => api.write(path, content, Number(version))),
     mkdir: (path) => change(() => api.mkdir(path)),
     rename: (path, name) => change(() => api.rename(path, name)),
-    remove: (path, version) => change(() => api.remove(path, version)),
+    remove: (path, version) => change(() => api.remove(path, Number(version))),
     report: onFailure,
     poll: () => inTurn(refresh),
     dirty: () => pending > 0,

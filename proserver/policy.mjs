@@ -19,6 +19,7 @@ export const ORGANIZATION_APP = 'organization'
  *   allowInstall       packages from Coffee Shop
  *   allowFactoryReset
  *   allowShutdown
+ *   allowOwnDrives     add S3 drives of their own
  *   sharedDrive        none, read or write
  *   startup            'own', their own list, or the ids that open at login
  *
@@ -27,13 +28,13 @@ export const ORGANIZATION_APP = 'organization'
  * What comes with a role is in no policy: a shell (`container.use`), and the
  * Organization window, or a policy could hide the way to mend it.
  */
-const SWITCHES = ['allowInstall', 'allowFactoryReset', 'allowShutdown']
+const SWITCHES = ['allowInstall', 'allowFactoryReset', 'allowShutdown', 'allowOwnDrives']
 export const SETTINGS = ['apps', ...SWITCHES, 'sharedDrive', 'startup']
 
-/** Everyone's on a new server. Migration 009 has it too. */
-export const OPEN = { apps: '*', allowInstall: true, allowFactoryReset: true, allowShutdown: true, sharedDrive: 'write', startup: 'own' }
+/** Everyone's on a new server. Migrations 009 and 011 have it too. */
+export const OPEN = { apps: '*', allowInstall: true, allowFactoryReset: true, allowShutdown: true, allowOwnDrives: true, sharedDrive: 'write', startup: 'own' }
 /** For a setting Everyone's somehow lacks. */
-const CLOSED = { apps: [], allowInstall: false, allowFactoryReset: false, allowShutdown: false, sharedDrive: 'none', startup: 'own' }
+const CLOSED = { apps: [], allowInstall: false, allowFactoryReset: false, allowShutdown: false, allowOwnDrives: false, sharedDrive: 'none', startup: 'own' }
 
 const union = (lists) => [...new Set(lists.flat())]
 const most = {
@@ -53,8 +54,9 @@ function deciding(key, everyone, policies) {
  * `unrestricted` is a role that gets everything (`desktop.unrestricted`).
  * `shared: false` is a session that never gets the shared drive: a guest button
  * is open to whoever finds the page, and these are the organisation's files.
+ * `drives` is whether this session can have S3 drives at all.
  */
-export function resolvePolicy({ everyone, policies = [], unrestricted = false, organization = false, persist = true, shared = true, container = false }) {
+export function resolvePolicy({ everyone, policies = [], unrestricted = false, organization = false, persist = true, shared = true, drives = false, container = false }) {
   const decided = Object.fromEntries(
     SETTINGS.map((key) => [key, most[key](deciding(key, everyone, policies).map(([, value]) => value))]),
   )
@@ -64,6 +66,8 @@ export function resolvePolicy({ everyone, policies = [], unrestricted = false, o
     apps: all.apps === '*' ? '*' : union([all.apps, container ? CONTAINER_APP : [], organization ? ORGANIZATION_APP : []]).sort(),
     startup: all.startup === 'own' ? null : all.startup,
     sharedDrive: shared ? all.sharedDrive : 'none',
+    drives,
+    allowOwnDrives: drives && all.allowOwnDrives,
     persist,
     allowContainer: container,
   }
@@ -99,7 +103,7 @@ export function overreach(next, before, everyone, own) {
     const extra = apps.find((id) => !before.apps?.includes(id) && !own.apps.includes(id))
     if (extra) return extra
   }
-  const words = { allowInstall: 'installing', allowFactoryReset: 'factory reset', allowShutdown: 'shutdown' }
+  const words = { allowInstall: 'installing', allowFactoryReset: 'factory reset', allowShutdown: 'shutdown', allowOwnDrives: 'drives of their own' }
   for (const k of SWITCHES) if (to(k) && !before[k] && !own[k]) return words[k]
   const limit = widest(own.sharedDrive, before.sharedDrive ?? 'none')
   return SHARED_ACCESS.indexOf(to('sharedDrive') ?? 'none') > SHARED_ACCESS.indexOf(limit) ? 'the shared drive' : null

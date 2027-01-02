@@ -61,7 +61,7 @@ test('config: a rescue needs the database and the providers, and nothing else to
   assert.throws(() => loadAccountsConfig({}), /DATABASE_URL/)
 })
 
-const NOTHING = { apps: [], allowInstall: false, allowFactoryReset: false, allowShutdown: false, sharedDrive: 'none', startup: 'own' }
+const NOTHING = { apps: [], allowInstall: false, allowFactoryReset: false, allowShutdown: false, allowOwnDrives: false, sharedDrive: 'none', startup: 'own' }
 /** Everyone's settings, then one object for each policy of theirs: a, b, c. */
 const given = (settings, ...own) => ({
   everyone: { name: 'Everyone', settings },
@@ -69,7 +69,7 @@ const given = (settings, ...own) => ({
 })
 
 test('policy: one that is given decides what it sets, both ways, and leaves the rest', () => {
-  assert.deepEqual(resolvePolicy(given(OPEN)), { ...OPEN, startup: null, persist: true, allowContainer: false })
+  assert.deepEqual(resolvePolicy(given(OPEN)), { ...OPEN, startup: null, drives: false, allowOwnDrives: false, persist: true, allowContainer: false })
   const kiosk = resolvePolicy(given(OPEN, { apps: ['tracker'], allowInstall: false, startup: ['tracker'] }))
   assert.deepEqual(kiosk.apps, ['tracker'])
   assert.deepEqual([kiosk.allowInstall, kiosk.allowShutdown, kiosk.sharedDrive, kiosk.startup], [false, true, 'write', ['tracker']])
@@ -96,6 +96,8 @@ test('policy: a role has everything, and a guest never the shared drive', () => 
   assert.deepEqual([boss.apps, boss.allowInstall, boss.sharedDrive], ['*', true, 'write'])
   assert.equal(resolvePolicy({ ...given(OPEN, { sharedDrive: 'write' }), shared: false }).sharedDrive, 'none')
   assert.equal(resolvePolicy({ ...given(OPEN), unrestricted: true, shared: false }).sharedDrive, 'none')
+  const own = (drives, ...policies) => resolvePolicy({ ...given(...policies), drives }).allowOwnDrives
+  assert.deepEqual([own(true, OPEN), own(true, OPEN, { allowOwnDrives: false }), own(false, OPEN)], [true, false, false])
   assert.equal(resolvePolicy({ ...given(OPEN), persist: false }).persist, false)
   assert.deepEqual(resolvePolicy({ ...given(NOTHING), organization: true }).apps, ['organization'])
 })

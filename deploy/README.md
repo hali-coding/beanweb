@@ -230,7 +230,9 @@ would fail on every push. Both run by hand at any time; prod is manual only.
    # DB_PASSWORD=$(openssl rand -hex 24), SESSION_SECRET=$(openssl rand -base64 48),
    # the AUTH_OKTA_* values from step 5, BOOTSTRAP_ADMIN=group:…
    ```
-   The deploy refuses to run without it, and excludes it from `rsync --delete`.
+   For S3 drives add `DRIVES_KEY=$(openssl rand -base64 32)`, and keep a copy of it
+   somewhere other than the database backups: they hold what it encrypts.
+   The deploy refuses to run without the file, and excludes it from `rsync --delete`.
    Losing `DB_PASSWORD` does not lose data -- the volume keeps it -- but the
    server cannot connect until the old one is back.
 7. **Deploy:** `gh workflow run deploy-proserver-test.yml` then

@@ -12,7 +12,8 @@
  * `AUTH_OKTA_*` and `AUTH_KIOSK_*`. README.md has the full reference.
  */
 
-import { existsSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
+import { parseVaultKey } from './vault.mjs'
 
 /**
  * Whether this build has BeanContainer. An image built with
@@ -70,6 +71,34 @@ const range = (v, fallback) => {
   const m = /^(\d{2,5})-(\d{2,5})$/.exec(v.trim())
   if (!m || Number(m[1]) > Number(m[2]) || Number(m[2]) > 65535) throw new Error(`expected e.g. 18000-18999, got "${v}"`)
   return [Number(m[1]), Number(m[2])]
+}
+
+/** `http://rustfs:9000,https://s3.office.example`. */
+const origins = (v) =>
+  list(v).map((text) => {
+    let url
+    try {
+      url = new URL(text)
+    } catch {
+      throw new Error(`"${text}" is not a URL`)
+    }
+    if (!/^https?:$/.test(url.protocol) || url.href !== `${url.origin}/`) throw new Error(`"${text}" must be only http(s)://host:port`)
+    return url.origin
+  })
+
+/**
+ * DRIVES_KEY, then DRIVES_KEY_PREVIOUS, each also as a file (`_FILE`), for a
+ * mounted secret. Only the keys there are: none at all means no drives.
+ */
+export function readDriveKeys(env) {
+  return ['DRIVES_KEY', 'DRIVES_KEY_PREVIOUS'].flatMap((name) => {
+    try {
+      const text = env[name] || (env[`${name}_FILE`] ? readFileSync(env[`${name}_FILE`], 'utf8') : '')
+      return text ? [parseVaultKey(text)] : []
+    } catch (err) {
+      throw new Error(`${name}: ${err.message}`)
+    }
+  })
 }
 
 const reader = (env, problems) => (name, fn) => {
@@ -251,6 +280,14 @@ export function loadConfig(env = process.env) {
       url: env.CONTAINER_URL || 'http://proshell:8096',
       secret: env.CONTAINER_SECRET ?? '',
     },
+    /** S3 drives (drives.mjs). Nobody has one until there is a key to encrypt theirs with. */
+    drives: {
+      keys: [],
+      /** Endpoints that need not be public, or https. */
+      allowedEndpoints: read('DRIVES_ALLOWED_ENDPOINTS', origins) ?? [],
+      /** For one person. A test is a request to wherever they say. */
+      testsPerMinute: 20,
+    },
     /** Pro apps (docs/pro-apps.md). Everything here is off until configured. */
     apps: {
       /** Whether admins may deploy app services from Coffee Shop. */
@@ -268,6 +305,13 @@ export function loadConfig(env = process.env) {
     },
   }
 
+  try {
+    config.drives.keys = readDriveKeys(env)
+    // Otherwise the old one would quietly go on being used.
+    if (config.drives.keys.length && !env.DRIVES_KEY && !env.DRIVES_KEY_FILE) problems.push('DRIVES_KEY: required with DRIVES_KEY_PREVIOUS')
+  } catch (err) {
+    problems.push(err.message)
+  }
   if (config.containers.enabled && !HAS_CONTAINERS) {
     problems.push('BEANCONTAINER: this server was built without it (WITH_BEANCONTAINER=false)')
   } else if (config.containers.enabled && config.containers.secret.length < 32) {

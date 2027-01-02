@@ -10,6 +10,7 @@ import { THEME_ATTR, type Theme } from '@/lib/theme'
 import { hasType } from '@/lib/fileTypes'
 import { dirname, useFs } from '@/store/fs'
 import { packagesReady, readPayload, usePackages } from '@/store/packages'
+import type { Version } from '@/lib/drives'
 import { useDesktop } from '@/store/desktop'
 import { useCloseGuard } from '@/lib/closeGuards'
 import { saveDocument, versionOf } from '@/lib/documents'
@@ -279,12 +280,12 @@ export function SandboxHost({ windowId, args, pkgId }: AppProps & { pkgId: strin
     if (!manifest) return
     const desktop = useDesktop.getState()
 
-    // The opened document may be on the shared drive: its version is the one
+    // The opened document may be on a drive: its version is the one
     // the package last read or wrote, not the one there by now.
     // Writes go one after another, or the second would name it too early.
     // One picked in a panel starts from what was there when it was picked,
     // which is what the user agreed to open, or to replace.
-    const versions = new Map<string, number>()
+    const versions = new Map<string, Version>()
     if (args?.path) versions.set(args.path, versionOf(args.path))
     const isDocument = (path: string) => path === args?.path || granted.current.has(path)
     let writing: Promise<unknown> = Promise.resolve()

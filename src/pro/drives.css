@@ -1,0 +1,15 @@
+.drive { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; background: var(--panel); color: var(--panel-text); }
+.drive-body { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; gap: 12px; padding: 10px 12px; }
+.drive-body > * { flex-shrink: 0; }
+.drive-fields { display: grid; gap: 8px; margin-bottom: 8px; }
+.drive-note { margin: 6px 0 0; font-size: var(--fs-small); line-height: 14px; color: var(--panel-text-dim); }
+.drive-foot { flex: none; display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px; padding: 8px 12px; }
+.drive-foot > p { flex: 1 1 100%; min-height: 15px; margin: 0; overflow-wrap: anywhere; user-select: text; }
+.drive-list { display: flex; flex-direction: column; margin: 0 0 8px; padding: 0; list-style: none; }
+.drive-list li { display: flex; align-items: center; gap: 8px; padding: 3px 0; }
+.drive-list span { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.drive-list small { font-size: var(--fs-small); color: var(--panel-text-dim); }
+.drive-who { display: grid; gap: 6px; margin: 8px 0; }
+.drive-who label { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.drive-who span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.drive-who label > div { flex: none; display: flex; gap: 6px; }

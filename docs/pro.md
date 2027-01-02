@@ -22,6 +22,8 @@ how BeanWeb's own hosted instances are deployed.
 - **A shared drive.** One folder, `/shared`, that everyone allowed to use it
   sees on their own desktop, with the same files in it. See
   [The shared drive](#the-shared-drive).
+- **S3 buckets as drives.** An organisation's, for everyone or for some groups,
+  and people's own, each a folder in the root. See [S3 drives](#s3-drives).
 - **Groups and policies.** A policy decides which apps a group's members
   see, whether they may install packages, factory-reset their desktop or
   shut it down, and what opens when they sign in.
@@ -117,6 +119,7 @@ PORT=8090
 PUBLIC_ORIGIN=https://desk.example.com
 DB_PASSWORD=…                         # openssl rand -hex 24
 SESSION_SECRET=…                      # openssl rand -base64 48
+DRIVES_KEY=…                          # openssl rand -base64 32; optional, for S3 drives
 
 AUTH_PROVIDERS=okta,guest
 
@@ -227,6 +230,7 @@ more generous one holds, and Everyone's does not count for it.
 | `allowInstall` | May install and remove packages | On if either turns it on |
 | `allowFactoryReset` | May wipe their own desktop | On if either turns it on |
 | `allowShutdown` | *Restart* and *Shut Down* appear in the Be menu | On if either turns it on |
+| `allowOwnDrives` | May add S3 buckets of their own as drives | On if either turns it on |
 | `sharedDrive` | `none`, `read` or `write` | The most that either gives |
 | `startup` | App ids opened at sign-in, or `"own"` for the person's own *Launch at Startup* list | Both lists are opened; a list beats `"own"` |
 
@@ -288,6 +292,62 @@ Some limits to know about:
 - **Text only**, like the rest of the desktop: documents, drawings, programs.
   A file may be up to 2 MiB, and the drive up to `SHARED_QUOTA_BYTES` (16 MiB).
   Each open desktop holds a copy of all of it, so raise that with care.
+
+## S3 drives
+
+A bucket on Amazon S3, Cloudflare R2, MinIO, RustFS or another server that speaks
+S3, shown in the root as a folder by the name you give it.
+
+**Turning it on.** Set `DRIVES_KEY` in `.env` to 32 random bytes in base64
+(`openssl rand -base64 32`) and restart the server. Without it there are no drives.
+**Keep a copy of this key apart from the database backups.** It is what the
+buckets' keys are encrypted with. If it is lost, every drive has to be given its
+keys again; whoever has both it and a backup has the keys.
+
+**An organisation's drive.** *Organization → Drives → New Drive…*, for Administrators.
+Say who has it: everyone, or groups, each to read or to change. People get a new
+one the next time they log in.
+
+**One of your own.** *Preferences → Drives → Add Drive…*, or *Add Drive…* on a
+right-click in the root. Only you can open it. An Administrator can see that it
+is there, and remove it, and not what is in it. The policy setting *Add S3 buckets
+as drives of their own* turns this off, and is on until you change it.
+
+**What to fill in.**
+
+| | Amazon S3 | Cloudflare R2 | MinIO, RustFS |
+|---|---|---|---|
+| Endpoint | `s3.<region>.amazonaws.com` | `<account id>.r2.cloudflarestorage.com` | its address |
+| Region | the bucket's | `auto` | `us-east-1`, unless it was changed |
+
+Use keys that reach this one bucket and nothing else, and *Only this folder in it*
+to show a part of it. *Test Connection* says whether they work before anything is
+kept. It writes a small file and deletes it again, unless the drive is read only.
+
+**The keys** are encrypted before they are stored, each bound to its drive, its owner
+and its endpoint. They are never sent to a browser again: all that is shown is the
+end of the key's id. The server makes every request to the bucket itself. Changing the endpoint
+means entering the keys again.
+
+**Where a drive may be.** Only public `https` addresses, or anyone could use the
+server to look around its own network. To allow a storage server of yours, put its
+exact address in `DRIVES_ALLOWED_ENDPOINTS`, such as `http://10.0.0.5:9000`. The bucket's name
+always goes in the path there.
+
+Some limits to know about:
+
+- **Text only, to open**, and up to 2 MiB a file. Anything else can be downloaded
+  with *Export…*.
+- **It is read when you look.** A folder is fetched when it is opened, and again
+  with *Refresh*. What others change does not appear by itself.
+- **Two people, one file** works as on the shared drive: a save is refused if the file
+  has changed since you opened it. A storage server that cannot check this makes
+  the drive read only. MinIO checks a save, but not a deletion or a new name, so there a
+  change made in the same instant as one of those can be lost.
+- **Folders can be made, and deleted when they are empty, but not renamed.**
+- **Not inside BeanContainer.**
+- Removing a drive, resetting a desktop or deleting a user leaves what is in the
+  bucket alone.
 
 ## BeanContainer
 
