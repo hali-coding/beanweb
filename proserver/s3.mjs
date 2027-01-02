@@ -1,10 +1,11 @@
 import { Agent as HttpAgent } from 'node:http'
 import { Agent as HttpsAgent } from 'node:https'
 import { randomUUID } from 'node:crypto'
+import { setTimeout as sleep } from 'node:timers/promises'
 import {
   CopyObjectCommand, DeleteObjectCommand, GetObjectCommand, HeadObjectCommand, ListObjectsV2Command, PutObjectCommand, S3Client,
 } from '@aws-sdk/client-s3'
-import { HttpError } from './http.mjs'
+import { BEHIND_FAILED, HttpError } from './http.mjs'
 import { AddressRefused, parseEndpoint, publicLookup } from './outbound.mjs'
 import { MAX_SHARED_FILE, sharedName, sharedText } from './shared.mjs'
 
@@ -49,20 +50,25 @@ const REASONS = {
   Unauthorized: 'The storage server does not accept this key.',
   RequestTimeTooSkewed: "This server's clock is wrong, so the storage server refuses it.",
   EntityTooLarge: 'That file is too large for the storage server.',
+  // What R2 says to a key that is too long or too short.
+  InvalidArgument: 'The storage server refused the request. Check that each key is whole and in its own field.',
+  InvalidRegionName: 'The storage server does not know that region.',
+  TooManyRequests: 'The storage server is busy. Try again in a moment.',
   SlowDown: 'The storage server is busy. Try again in a moment.',
   ServiceUnavailable: 'The storage server is busy. Try again in a moment.',
 }
 
 const statusOf = (err) => err?.$metadata?.httpStatusCode
 const isConflict = (err) => statusOf(err) === 412 || err?.name === 'ConditionalRequestConflict'
+const isThrottled = (err) => statusOf(err) === 429 || err?.name === 'SlowDown'
 const isMissing = (err) => statusOf(err) === 404 && err?.name !== 'NoSuchBucket'
 
-/** Whatever went wrong, as a sentence for the person. 502, as it is not this server that failed. */
+/** Whatever went wrong, as a sentence for the person. */
 function told(err) {
   if (err instanceof HttpError) return err
   if (err instanceof AddressRefused) return new HttpError(400, err.message)
   const reason = REASONS[err?.name] ?? (statusOf(err) === 403 ? REASONS.AccessDenied : statusOf(err) === 301 ? REASONS.PermanentRedirect : UNREACHABLE)
-  return new HttpError(502, reason)
+  return new HttpError(BEHIND_FAILED, reason)
 }
 
 const TYPES = {
@@ -269,7 +275,7 @@ export function openBucket(settings, keys, { allowedEndpoints, requestMs = 20_00
       try {
         await remove(keyOf(path), there.ETag)
       } catch {
-        throw new HttpError(502, `It was copied to "${name}", but the one under the old name could not be deleted.`)
+        throw new HttpError(BEHIND_FAILED, `It was copied to "${name}", but the one under the old name could not be deleted.`)
       }
       return { ok: true }
     },
@@ -305,8 +311,23 @@ export function openBucket(settings, keys, { allowedEndpoints, requestMs = 20_00
       await send(new ListObjectsV2Command({ Bucket: bucket, Prefix: prefix, Delimiter: '/', MaxKeys: 1 }))
       if (!write) return { writes: 'denied' }
       const params = { Bucket: bucket, Key: `${prefix}.beanweb-test-${randomUUID()}` }
-      const put = (Body, condition) => send(new PutObjectCommand({ ...params, Body: Buffer.from(Body), ...condition }))
-      const refuses = (attempt) => attempt.then(() => false, (err) => isConflict(err))
+      // R2 takes one write a second to one key, and this makes several. Taken for an
+      // answer, that would make the drive read only, or leave the file there.
+      const patiently = async (command) => {
+        for (let tries = 1; ; tries++) {
+          try {
+            return await send(command())
+          } catch (err) {
+            if (!isThrottled(err) || tries === 4) throw err
+            await sleep(1100)
+          }
+        }
+      }
+      const put = (Body, condition) => patiently(() => new PutObjectCommand({ ...params, Body: Buffer.from(Body), ...condition }))
+      const refuses = (attempt) => attempt.then(() => false, (err) => {
+        if (isThrottled(err)) throw err
+        return isConflict(err)
+      })
       let made
       try {
         made = await put('one', { IfNoneMatch: '*' })
@@ -320,10 +341,13 @@ export function openBucket(settings, keys, { allowedEndpoints, requestMs = 20_00
         safe =
           (await refuses(put('two', { IfNoneMatch: '*' }))) &&
           (await refuses(put('two', { IfMatch: '"00000000000000000000000000000000"' }))) &&
-          (await put('two', { IfMatch: made.ETag }).then(() => true, () => false))
+          (await put('two', { IfMatch: made.ETag }).then(() => true, (err) => {
+            if (isThrottled(err)) throw err
+            return false
+          }))
       } finally {
-        await send(new DeleteObjectCommand(params)).catch(() => {
-          throw new HttpError(502, `The test file "${params.Key}" could not be deleted and is still in the bucket. The key has to be allowed to delete, or the drive read only.`)
+        await patiently(() => new DeleteObjectCommand(params)).catch(() => {
+          throw new HttpError(BEHIND_FAILED, `The test file "${params.Key}" could not be deleted and is still in the bucket. The key has to be allowed to delete, or the drive read only.`)
         })
       }
       return { writes: safe ? 'safe' : 'unsafe' }

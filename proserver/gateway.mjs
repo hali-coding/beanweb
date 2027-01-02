@@ -1,5 +1,5 @@
 import { request as httpRequest } from 'node:http'
-import { HttpError, readBody } from './http.mjs'
+import { BEHIND_FAILED, HttpError, readBody } from './http.mjs'
 
 /**
  * Forwarding one request to an app's service. The checks -- signed in,
@@ -51,7 +51,7 @@ export async function forward(req, res, { upstream, path, identity, timeoutMs = 
     // request, and its buffered answer, for as long as it liked.
     const deadline = setTimeout(() => {
       out.destroy()
-      reject(new HttpError(504, 'the service took too long to answer'))
+      reject(new HttpError(BEHIND_FAILED, 'the service took too long to answer'))
     }, timeoutMs)
     const out = httpRequest(target, { method: req.method, headers }, (up) => {
       const chunks = []
@@ -60,17 +60,17 @@ export async function forward(req, res, { upstream, path, identity, timeoutMs = 
         size += chunk.length
         if (size > MAX_GATEWAY_RESPONSE) {
           up.destroy()
-          reject(new HttpError(502, 'the service answered with more than this server will pass on'))
+          reject(new HttpError(BEHIND_FAILED, 'the service answered with more than this server will pass on'))
           return
         }
         chunks.push(chunk)
       })
       up.on('end', () => resolve({ status: up.statusCode ?? 502, type: up.headers['content-type'], body: Buffer.concat(chunks) }))
-      up.on('error', () => reject(new HttpError(502, 'the service stopped answering')))
+      up.on('error', () => reject(new HttpError(BEHIND_FAILED, 'the service stopped answering')))
     })
     out.on('error', (err) => {
       if (err instanceof HttpError) reject(err)
-      else reject(new HttpError(502, 'the service is not answering'))
+      else reject(new HttpError(BEHIND_FAILED, 'the service is not answering'))
     })
     out.end(body)
   })

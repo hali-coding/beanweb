@@ -247,7 +247,7 @@ describe('the gateway', needsDb, () => {
 
   test('refuses an answer larger than it will pass on', async () => {
     const c = await signIn(app, 'staff')
-    assert.equal((await c.fetch(`${PRO}/apps/${CRM}/huge`)).status, 502)
+    assert.equal((await c.fetch(`${PRO}/apps/${CRM}/huge`)).status, 424)
   })
 
   test('lists a hand-run service as running', async () => {

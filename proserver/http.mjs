@@ -15,6 +15,13 @@ export class HttpError extends Error {
   }
 }
 
+/**
+ * Something behind this server failed, and the message says what. Not 502 or
+ * 504: Cloudflare, which the hosts are behind, puts a page of its own in place
+ * of those, and the person would be told a number.
+ */
+export const BEHIND_FAILED = 424
+
 export function sendJson(res, status, body, headers = {}) {
   const payload = JSON.stringify(body)
   res.writeHead(status, {
