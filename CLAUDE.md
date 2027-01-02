@@ -29,8 +29,9 @@ exceptions for small changes, review fixes or docs.
 
 Before pushing, read `git log --format=%s origin/main..HEAD` and reword any of
 your own unpushed commits that break a rule. Check the PR title when you open
-the PR, and again when its scope changes. No workflow in this repository checks
-this for you.
+the PR, and again when its scope changes. `required.yml` checks that the title has
+a valid type, and the squash merge turns the title into the commit message. Nothing
+checks the rest of these rules for you.
 
 ## Commands
 
