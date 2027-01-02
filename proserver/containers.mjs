@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto'
 import { request } from 'node:http'
 import { WebSocket, WebSocketServer } from 'ws'
 import { signIdentity } from './apps.mjs'
-import { HttpError } from './http.mjs'
+import { BEHIND_FAILED, HttpError } from './http.mjs'
 import { CONTAINER_APP } from './policy.mjs'
 
 /**
@@ -66,7 +66,7 @@ export function createContainers({ config, context, recheckMs = RECHECK_MS }) {
             return down()
           }
           if (res.statusCode === 200) resolve(answer)
-          else reject(new HttpError(res.statusCode === 400 ? 400 : 502, answer.error ?? 'BeanContainer is not working right now.'))
+          else reject(new HttpError(res.statusCode === 400 ? 400 : BEHIND_FAILED, answer.error ?? 'BeanContainer is not working right now.'))
         })
       })
       req.on('timeout', () => req.destroy(new Error('timed out')))

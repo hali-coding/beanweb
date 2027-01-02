@@ -341,6 +341,41 @@ describe('drives', needsBoth, () => {
     assert.deepEqual(seen, [['/b/new', '*']])
   })
 
+  test('a server that takes one write a second to a key, as R2 does, is not read only for it', async () => {
+    let held = null
+    let last = 0
+    let version = 0
+    strange.answer = (req, res) => {
+      req.resume()
+      const no = (status, code) => res.writeHead(status).end(`<Error><Code>${code}</Code></Error>`)
+      if (req.method === 'GET') return res.writeHead(200).end('<ListBucketResult></ListBucketResult>')
+      if (Date.now() - last < 1000) return no(429, 'TooManyRequests')
+      if (req.method === 'PUT' && (req.headers['if-none-match'] ? held : req.headers['if-match'] !== held)) return no(412, 'PreconditionFailed')
+      last = Date.now()
+      held = req.method === 'PUT' ? `"${++version}"` : null
+      res.writeHead(200, { etag: held ?? '' }).end()
+    }
+    const { status, body } = await ada.add({ name: 'slow', endpoint: strange.origin })
+    assert.deepEqual([status, body.writes, held], [200, 'safe', null])
+  })
+
+  test('why there is no connection is told, and its code is in the log', async () => {
+    const keys = { accessKeyId: KEY, secretAccessKey: SECRET }
+    const over = `https://${strange.origin.slice(7)}`
+    strange.answer = (_req, res) => res.end()
+    for (const [endpoint, said, code] of [[over, /does not answer over https/, /s3 test: Error (EPROTO|ERR_SSL_\w+)/], ['https://nowhere.invalid', /No server of that name/, /s3 test: Error (ENOTFOUND|EAI_AGAIN)/]]) {
+      const on = openBucket({ endpoint, region: 'us-east-1', bucket: 'b', prefix: '', pathStyle: true }, keys, { allowedEndpoints: [over] })
+      await assert.rejects(on.test({ write: false }), (err) => err.status === 424 && said.test(err.message))
+      assert.match(logged.at(-1), code)
+    }
+  })
+
+  test('a key in the wrong field is not called a wrong address', async () => {
+    strange.answer = (_req, res) => res.writeHead(400).end('<Error><Code>InvalidArgument</Code><Message>Credential access key has length 53, should be 32</Message></Error>')
+    const { status, body } = await ada.add({ name: 'mixed', endpoint: strange.origin })
+    assert.deepEqual([status, body.error], [424, 'The storage server refused the request. Check that each key is whole and in its own field.'])
+  })
+
   test('a test file that could not be deleted is named', async () => {
     let puts = 0
     strange.answer = (req, res) => {
@@ -352,7 +387,7 @@ describe('drives', needsBoth, () => {
       res.writeHead(200).end('<ListBucketResult></ListBucketResult>')
     }
     const { status, body } = await ada.add({ name: 'keeps', endpoint: strange.origin })
-    assert.equal(status, 502)
+    assert.equal(status, 424)
     assert.match(body.error, /"\.beanweb-test-[0-9a-f-]+" could not be deleted/)
   })
 
@@ -375,7 +410,7 @@ describe('drives', needsBoth, () => {
     strange.answer = (req, res) => res.destroy()
     const keep = { accessKeyId: '', secretAccessKey: '' }
     assert.equal((await root.call('PUT', `/admin/drives/${id}`, { ...org, ...keep, everyone: 'none' })).status, 200)
-    assert.equal((await root.call('PUT', `/admin/drives/${id}`, { ...org, ...keep, bucket: 'another' })).status, 502)
+    assert.equal((await root.call('PUT', `/admin/drives/${id}`, { ...org, ...keep, bucket: 'another' })).status, 424)
     assert.equal((await ada.on(id).list()).status, 404)
   })
 
@@ -419,7 +454,7 @@ describe('drives', needsBoth, () => {
     await new Promise((r) => inside.listen(0, '127.0.0.1', r))
     for (const code of [301, 302, 307, 308]) {
       strange.answer = (_req, res) => res.writeHead(code, { location: `http://127.0.0.1:${inside.address().port}/` }).end()
-      assert.equal((await ada.add({ name: 'turned', endpoint: strange.origin })).status, 502)
+      assert.equal((await ada.add({ name: 'turned', endpoint: strange.origin })).status, 424)
     }
     inside.close()
     assert.equal(reached, 0)
@@ -462,7 +497,7 @@ describe('drives', needsBoth, () => {
 
   test('a wrong key and a missing bucket say so, without the key', async () => {
     const wrong = await ada.add({ name: 'x', secretAccessKey: 'wrong-wrong' })
-    assert.deepEqual([wrong.status, wrong.body.error], [502, 'The storage server does not accept this key.'])
+    assert.deepEqual([wrong.status, wrong.body.error], [424, 'The storage server does not accept this key.'])
     assert.equal((await ada.add({ name: 'x', bucket: 'no-such-bucket-here' })).body.error, 'There is no such bucket on that server.')
     for (const bad of [{ name: 'boot' }, { name: 'a/b' }, { name: '' }, { bucket: 'x.evil.com/y' }, { bucket: '../x' }, { prefix: '../x' }, { region: 'a b' }, { secretAccessKey: '' }, { accessKeyId: 'a\r\nHost: x' }]) {
       assert.equal((await ada.add(bad)).status, 400, JSON.stringify(bad))

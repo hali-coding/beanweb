@@ -332,7 +332,8 @@ means entering the keys again.
 **Where a drive may be.** Only public `https` addresses, or anyone could use the
 server to look around its own network. To allow a storage server of yours, put its
 exact address in `DRIVES_ALLOWED_ENDPOINTS`, such as `http://10.0.0.5:9000`. The bucket's name
-always goes in the path there.
+always goes in the path there. An endpoint without `http://` in front is taken to be
+`https`, and its certificate has to be one the server trusts.
 
 Some limits to know about:
 

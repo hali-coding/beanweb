@@ -23,7 +23,7 @@ test('the deadline covers the whole hop, not only an idle socket', async () => {
   const started = Date.now()
   await assert.rejects(
     forward(req, res, { upstream, path: '/slow', identity: 'x', timeoutMs: 150 }),
-    (err) => err.status === 504,
+    (err) => err.status === 424,
   )
   assert.ok(Date.now() - started < 1000, 'gave up at the deadline')
   for (const t of timers) clearInterval(t)

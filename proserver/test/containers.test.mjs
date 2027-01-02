@@ -225,7 +225,7 @@ describe('BeanContainer', needsDb, () => {
     const { entries } = (await root.client.json('/api/pro/admin/audit')).body
     assert.deepEqual(entries.slice(0, 2).map((e) => [e.action, e.target, e.actor]), [['container.stop', 'a deleted user', 'local:root'], ['container.stop', 'local:ada', 'local:root']])
     broker.down = true
-    assert.equal((await stop(root, ada.key)).status, 502)
+    assert.equal((await stop(root, ada.key)).status, 424)
     assert.equal((await root.client.json('/api/pro/admin/audit')).body.entries.filter((e) => e.action === 'container.stop').length, 2, 'never logged when it was not done')
   })
 
