@@ -8,6 +8,9 @@ updates:
       - /proserver
     schedule:
       interval: weekly
+    commit-message:
+      prefix: build
+      include: scope
     groups:
       npm-minor-and-patch:
         applies-to: version-updates
@@ -27,6 +30,9 @@ updates:
     directory: /
     schedule:
       interval: weekly
+    commit-message:
+      prefix: ci
+      include: scope
     groups:
       github-actions:
         patterns: ['*']
