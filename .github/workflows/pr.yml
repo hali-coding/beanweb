@@ -16,7 +16,7 @@ jobs:
   verify:
     name: App
     # Typecheck, tests and the builds of both editions: see ci in mise.toml.
-    uses: hali-coding/github-workflows/.github/workflows/vite.yml@7c8722bd01932ffa5b06682d0f161795eaa1e052 # v1.1.0
+    uses: hali-coding/github-workflows/.github/workflows/vite.yml@14272fc7322f2c96c5003e6990a40a19d4907d05 # v1.4.0
     with:
       artifact-path: dist
 
