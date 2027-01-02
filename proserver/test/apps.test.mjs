@@ -123,7 +123,7 @@ async function fakeService() {
         res.end('x'.repeat(1024 * 1024 + 10))
         return
       }
-      res.writeHead(req.url.startsWith('/missing') ? 404 : 200, {
+      res.writeHead(req.url.startsWith('/missing') ? 404 : req.url.startsWith('/behind') ? 502 : 200, {
         'Content-Type': 'application/json',
         'Set-Cookie': 'evil=1',
       })
@@ -201,6 +201,13 @@ describe('the gateway', needsDb, () => {
   test("passes the service's own status through", async () => {
     const c = await signIn(app, 'staff')
     assert.equal((await c.fetch(`${PRO}/apps/${CRM}/missing`)).status, 404)
+  })
+
+  test('but not a 502, which would lose its body on the way', async () => {
+    const c = await signIn(app, 'staff')
+    const { status, body } = await c.json(`${PRO}/apps/${CRM}/behind`)
+    assert.equal(status, 424)
+    assert.ok(body)
   })
 
   test('refuses a user whose policy does not include the app', async () => {

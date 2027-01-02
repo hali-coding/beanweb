@@ -65,7 +65,7 @@ export async function forward(req, res, { upstream, path, identity, timeoutMs = 
         }
         chunks.push(chunk)
       })
-      up.on('end', () => resolve({ status: up.statusCode ?? 502, type: up.headers['content-type'], body: Buffer.concat(chunks) }))
+      up.on('end', () => resolve({ status: [undefined, 502, 504].includes(up.statusCode) ? BEHIND_FAILED : up.statusCode, type: up.headers['content-type'], body: Buffer.concat(chunks) }))
       up.on('error', () => reject(new HttpError(BEHIND_FAILED, 'the service stopped answering')))
     })
     out.on('error', (err) => {

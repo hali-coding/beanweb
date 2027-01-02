@@ -67,6 +67,9 @@ await bw.api.post('companies', { name: 'Acme' })          // also put / patch / 
 const raw = await bw.api.request('GET', 'export.csv')    // { status, contentType, body }
 ```
 
+The window gets the service's own status, except that a 502 or 504 arrives as a 424:
+Cloudflare would replace the body of those.
+
 A path is relative to the service's root. It may carry a query string. It
 never carries a scheme, `//`, `..` or a backslash. Bodies are text, at most
 256 KiB going in and 1 MiB coming back.
