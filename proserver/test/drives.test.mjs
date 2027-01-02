@@ -359,6 +359,17 @@ describe('drives', needsBoth, () => {
     assert.deepEqual([status, body.writes, held], [200, 'safe', null])
   })
 
+  test('why there is no connection is told, and its code is in the log', async () => {
+    const keys = { accessKeyId: KEY, secretAccessKey: SECRET }
+    const over = `https://${strange.origin.slice(7)}`
+    strange.answer = (_req, res) => res.end()
+    for (const [endpoint, said, code] of [[over, /does not answer over https/, /s3 test: Error (EPROTO|ERR_SSL_\w+)/], ['https://nowhere.invalid', /No server of that name/, /s3 test: Error (ENOTFOUND|EAI_AGAIN)/]]) {
+      const on = openBucket({ endpoint, region: 'us-east-1', bucket: 'b', prefix: '', pathStyle: true }, keys, { allowedEndpoints: [over] })
+      await assert.rejects(on.test({ write: false }), (err) => err.status === 424 && said.test(err.message))
+      assert.match(logged.at(-1), code)
+    }
+  })
+
   test('a key in the wrong field is not called a wrong address', async () => {
     strange.answer = (_req, res) => res.writeHead(400).end('<Error><Code>InvalidArgument</Code><Message>Credential access key has length 53, should be 32</Message></Error>')
     const { status, body } = await ada.add({ name: 'mixed', endpoint: strange.origin })

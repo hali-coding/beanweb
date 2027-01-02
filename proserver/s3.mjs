@@ -22,7 +22,8 @@ import { MAX_SHARED_FILE, sharedName, sharedText } from './shared.mjs'
  * could stop half way.
  *
  * Nothing thrown from here carries the server's own words, which can quote the
- * access key or say what answers on a port.
+ * access key or say what answers on a port. Why there was no connection is told
+ * in ours: only a public address, or one allowed by name, gets that far.
  */
 
 export const PAGE = 1000
@@ -63,11 +64,20 @@ const isConflict = (err) => statusOf(err) === 412 || err?.name === 'ConditionalR
 const isThrottled = (err) => statusOf(err) === 429 || err?.name === 'SlowDown'
 const isMissing = (err) => statusOf(err) === 404 && err?.name !== 'NoSuchBucket'
 
+/** Why there was no connection, for what the person can do something about. */
+function connectionTrouble({ code } = {}) {
+  if (typeof code !== 'string') return null
+  if (['ENOTFOUND', 'EAI_AGAIN', 'ENODATA'].includes(code)) return 'No server of that name could be found. Check the endpoint.'
+  if (code === 'EPROTO' || code.startsWith('ERR_SSL_')) return 'The server there does not answer over https. Check the endpoint and its port.'
+  if (/CERT|^UNABLE_TO_/.test(code)) return "The storage server's certificate is not one this server trusts, or is for another name."
+  return null
+}
+
 /** Whatever went wrong, as a sentence for the person. */
 function told(err) {
   if (err instanceof HttpError) return err
   if (err instanceof AddressRefused) return new HttpError(400, err.message)
-  const reason = REASONS[err?.name] ?? (statusOf(err) === 403 ? REASONS.AccessDenied : statusOf(err) === 301 ? REASONS.PermanentRedirect : UNREACHABLE)
+  const reason = connectionTrouble(err) ?? REASONS[err?.name] ?? (statusOf(err) === 403 ? REASONS.AccessDenied : statusOf(err) === 301 ? REASONS.PermanentRedirect : UNREACHABLE)
   return new HttpError(BEHIND_FAILED, reason)
 }
 
@@ -362,8 +372,8 @@ export function openBucket(settings, keys, { allowedEndpoints, requestMs = 20_00
           return await run(...args)
         } catch (err) {
           const out = told(err)
-          // Only ever its name, and only if it looks like one: the other server chose it.
-          if (!(err instanceof HttpError)) console.error(`[proserver] s3 ${name}: ${/^\w{1,60}$/.test(err?.name) ? err.name : 'failed'} ${statusOf(err) ?? ''}`)
+          // Only ever names, and only if they look like one: the other server may have chosen them.
+          if (!(err instanceof HttpError)) console.error(`[proserver] s3 ${name}: ${[err?.name, err?.code].filter((w) => /^\w{1,60}$/.test(w ?? '')).join(' ') || 'failed'} ${statusOf(err) ?? ''}`)
           throw out
         }
       },
